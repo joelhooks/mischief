@@ -1,7 +1,9 @@
+// @effect-diagnostics asyncFunction:off -- esbuild compiles the Postbox fixture; the audit helper is the Promise API the Worker calls.
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, FileSystem, Layer, Option, Path, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { build } from "esbuild";
 import { vi } from "vitest";
 
 import {
@@ -9,19 +11,23 @@ import {
   replyAuditLine,
   replySenderRefusal,
 } from "../src/reply-sender.js";
+import { Delivered } from "../src/runs-port.js";
+import { freshCaller } from "./callers.js";
 import { post, prepare, start } from "./workerd.js";
+
+const envelope = {
+  maxAgents: 0,
+  maxDepth: 3,
+  maxSteps: 20,
+  maxThinking: "low",
+  models: ["sol"],
+  names: ["desk/alpha", "desk/beta"],
+  thresholds: { judge: 0.8 },
+};
 
 const askPlanTo = (to: string) => ({
   defaults: { agent: {} },
-  envelope: {
-    maxAgents: 0,
-    maxDepth: 3,
-    maxSteps: 20,
-    maxThinking: "low",
-    models: ["sol"],
-    names: ["desk/alpha", "desk/beta"],
-    thresholds: { judge: 0.8 },
-  },
+  envelope,
   goal: "Ask one desk",
   id: "asks",
   machine: {
@@ -29,20 +35,31 @@ const askPlanTo = (to: string) => ({
     initial: "alpha",
     states: {
       alpha: {
-        meta: {
-          step: {
-            kind: "ask",
-            message: "alpha?",
-            to,
-            writes: "alpha",
-          },
-        },
+        meta: { step: { kind: "ask", message: "alpha?", to, writes: "alpha" } },
         on: { replied: { target: "end" } },
       },
       end: { type: "final" },
     },
   },
 });
+
+const judgePlan = {
+  defaults: { agent: {} },
+  envelope: { ...envelope, names: [] },
+  goal: "One shadow-judged gate",
+  id: "judged",
+  machine: {
+    id: "judged",
+    initial: "gate",
+    states: {
+      end: { type: "final" },
+      gate: {
+        meta: { step: { kind: "judge", question: "Go or stop?" } },
+        on: { go: { target: "end" }, stop: { target: "end" } },
+      },
+    },
+  },
+};
 
 const Refusal = Schema.Struct({
   _tag: Schema.Literal("ReplyRefused"),
@@ -51,7 +68,18 @@ const Refusal = Schema.Struct({
 
 const Report = Schema.Struct({ status: Schema.String });
 
+const statusOf = (body: Schema.Json) =>
+  Schema.decodeUnknownEffect(Report)(body).pipe(
+    Effect.map(({ status }) => status)
+  );
+
 const services = Layer.merge(NodeServices.layer, FetchHttpClient.layer);
+
+const JOURNALED = Schema.encodeSync(Delivered)(
+  Delivered.cases.Journaled.make({})
+);
+
+const DESK_ALPHA = "did:web:desk.alpha.pi.ratking-fleet.invalid";
 
 it.live(
   "over the Worker a caller answers only as itself: another sender is refused, its own name settles its own ask",
@@ -100,9 +128,7 @@ it.live(
 
       const waiting = yield* post(world, "inspectRun", { runId: "bind" });
 
-      expect(
-        (yield* Schema.decodeUnknownEffect(Report)(waiting.body)).status
-      ).toBe("waiting-for-reply");
+      expect(yield* statusOf(waiting.body)).toBe("waiting-for-reply");
 
       const own = yield* post(world, "deliverReply", {
         body: "mine",
@@ -111,47 +137,289 @@ it.live(
       });
 
       expect(own.status).toBe(200);
-      expect((yield* Schema.decodeUnknownEffect(Report)(own.body)).status).toBe(
-        "done"
-      );
+      expect(yield* statusOf(own.body)).toBe("done");
     }).pipe(Effect.scoped, Effect.provide(services)),
   120_000
 );
 
+it.live(
+  "a run owner cannot settle a parked shadow judge as shadow/judge, nor with answerRun; the question is not its to answer",
+  () =>
+    Effect.gen(function* exploit() {
+      const world = yield* prepare(30_000);
+
+      yield* start(world);
+
+      const parked = yield* post(world, "submitPlan", {
+        plan: judgePlan,
+        runId: "judged",
+      });
+
+      expect(yield* statusOf(parked.body)).toBe("waiting-for-reply");
+
+      const forged = yield* post(world, "deliverReply", {
+        body: '{"choice":"go"}',
+        from: "shadow/judge",
+        replyTo: "judged/gate#1",
+      });
+
+      const refusal = yield* Schema.decodeUnknownEffect(Refusal)(forged.body);
+
+      expect(forged.status).toBe(422);
+      expect(refusal.reason).toContain("shadow/judge");
+
+      const answered = yield* post(world, "answerRun", {
+        reply: "go",
+        runId: "judged",
+      });
+
+      expect(answered.status).toBeGreaterThanOrEqual(400);
+
+      const still = yield* post(world, "inspectRun", { runId: "judged" });
+
+      expect(yield* statusOf(still.body)).toBe("waiting-for-reply");
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  120_000
+);
+
+it.live(
+  "two desks, one caller each, share a Worker: each settles its own ask, neither can answer for the other, and an alias of another identity is refused",
+  () =>
+    Effect.gen(function* twoDesks() {
+      const beta = yield* freshCaller("desk.beta.pi");
+
+      const world = yield* prepare(30_000, [beta], undefined, {
+        driverName: "desk.alpha.pi",
+        mailReach: JSON.stringify({
+          [DESK_ALPHA]: ["desk/alpha", "desk/beta"],
+          [beta.did]: ["desk/alpha", "desk/beta"],
+        }),
+      });
+
+      yield* start(world);
+
+      const desks = [
+        ["alpha", world.driver],
+        ["beta", beta],
+      ] as const;
+
+      for (const [desk, caller] of desks) {
+        const submitted = yield* post(
+          world,
+          "submitPlan",
+          { plan: askPlanTo(`desk/${desk}`), runId: `run-${desk}` },
+          caller
+        );
+
+        expect(submitted.status).toBe(200);
+      }
+
+      const crossed = yield* post(
+        world,
+        "deliverReply",
+        { body: "x", from: "desk/alpha", replyTo: "run-beta/alpha#1" },
+        beta
+      );
+
+      const alias = yield* post(world, "deliverReply", {
+        body: "x",
+        from: "ernestine",
+        replyTo: "run-alpha/alpha#1",
+      });
+
+      expect(crossed.status).toBe(422);
+      expect(alias.status).toBe(422);
+
+      for (const [desk, caller] of desks) {
+        const own = yield* post(
+          world,
+          "deliverReply",
+          {
+            body: `${desk} ok`,
+            from: `desk/${desk}`,
+            replyTo: `run-${desk}/alpha#1`,
+          },
+          caller
+        );
+
+        expect(own.status).toBe(200);
+        expect(yield* statusOf(own.body)).toBe("done");
+      }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  120_000
+);
+
+const compileFixture = Effect.gen(function* compile() {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  const outfile = path.join(
+    yield* fs.makeTempDirectoryScoped(),
+    "postbox-deliver-worker.js"
+  );
+
+  yield* Effect.tryPromise(
+    async () =>
+      await build({
+        bundle: true,
+        conditions: ["workerd", "worker", "browser", "import"],
+        entryPoints: [
+          path.resolve(
+            import.meta.dirname,
+            "fixtures/postbox-deliver-worker.ts"
+          ),
+        ],
+        external: ["cloudflare:*"],
+        format: "esm",
+        mainFields: ["module", "main"],
+        outfile,
+        platform: "neutral",
+      })
+  );
+
+  return outfile;
+});
+
+it.live(
+  "a judge reply delivered through the Postbox's own delivery layer still settles the parked judge, with no caller binding",
+  () =>
+    Effect.gen(function* viaPostbox() {
+      const bundle = yield* compileFixture;
+      const world = yield* prepare(30_000, [], undefined, { bundle });
+
+      yield* start(world);
+
+      const parked = yield* post(world, "submitPlan", {
+        plan: judgePlan,
+        runId: "judged",
+      });
+
+      expect(yield* statusOf(parked.body)).toBe("waiting-for-reply");
+
+      const delivered = yield* post(world, "postboxDeliver", {
+        line: {
+          body: '{"choice":"go"}',
+          from: "shadow/judge",
+          messageId: "msg-1",
+          replyTo: "judged/gate#1",
+        },
+        runId: "judged",
+      });
+
+      expect(delivered.body).toStrictEqual(JOURNALED);
+
+      const settled = yield* Effect.gen(function* poll() {
+        for (let turn = 0; turn < 40; turn += 1) {
+          const report = yield* post(world, "inspectRun", { runId: "judged" });
+          const status = yield* statusOf(report.body);
+
+          if (status === "done") {
+            return status;
+          }
+
+          yield* Effect.sleep("250 millis");
+        }
+
+        return "never";
+      });
+
+      expect(settled).toBe("done");
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  120_000
+);
+
+const lineOf = (line: Schema.Json) => JSON.stringify(line);
+
+it("a body that cannot be decoded as a reply line is refused, whatever the sender claims", () => {
+  for (const body of [
+    "not json",
+    lineOf(null),
+    lineOf({ body: "b", from: null, replyTo: "r/a#1" }),
+    lineOf({ body: "b", from: 7, replyTo: "r/a#1" }),
+    lineOf({ body: "b", from: { name: "desk/alpha" }, replyTo: "r/a#1" }),
+    lineOf({ body: "b", from: "desk/alpha", replyTo: 3 }),
+  ]) {
+    const refusal = replySenderRefusal(DESK_ALPHA, body);
+
+    expect(refusal._tag, body).toBe("Some");
+  }
+
+  expect(
+    replySenderRefusal(
+      DESK_ALPHA,
+      lineOf({ body: "b", from: "desk/alpha", replyTo: "r/a#1" })
+    )._tag
+  ).toBe("None");
+});
+
+it("a caller with no fleet name is refused with the reason, even when it names itself", () => {
+  const refusal = replySenderRefusal(
+    "did:plc:abcdefghijklmnopqrstuvwx",
+    lineOf({
+      body: "b",
+      from: "did:plc:abcdefghijklmnopqrstuvwx",
+      replyTo: "r/a#1",
+    })
+  );
+
+  expect(Option.isSome(refusal)).toBe(true);
+  expect(
+    Option.match(refusal, {
+      onNone: () => "",
+      onSome: ({ reason }) => reason,
+    })
+  ).toContain("has no Rat King name");
+});
+
+it("an alias answers as its own identity: the caller's alias matches, another identity's alias is refused", () => {
+  const switchboard = "did:web:switchboard.ratking-fleet.invalid";
+
+  const own = replySenderRefusal(
+    switchboard,
+    lineOf({ body: "b", from: "ernestine", replyTo: "r/a#1" })
+  );
+
+  const foreign = replySenderRefusal(
+    switchboard,
+    lineOf({ body: "b", from: "ship", replyTo: "r/a#1" })
+  );
+
+  const foreignToDesk = replySenderRefusal(
+    DESK_ALPHA,
+    lineOf({ body: "b", from: "ernestine", replyTo: "r/a#1" })
+  );
+
+  expect(own._tag).toBe("None");
+  expect(foreign._tag).toBe("Some");
+  expect(foreignToDesk._tag).toBe("Some");
+});
+
 it.prop(
-  "the audit line carries route, issuer, sender, run and result, and never the reply body",
+  "the audit line carries issuer, sender, run, comparison and result, and never the reply body",
   {
     body: Schema.String.check(Schema.isMinLength(12)),
     from: Schema.String.check(Schema.isMinLength(1)),
-    result: Schema.Literals([
-      "accepted",
-      "already-journaled",
-      "failed",
-      "refused",
-    ]),
-    route: Schema.Literals(["postbox", "public"]),
+    result: Schema.Literals(["accepted", "already-journaled", "refused"]),
   },
-  ({ body, from, result, route }) => {
+  ({ body, from, result }) => {
     const line = replyAuditLine({
       at: "2026-11-29T00:00:00.000Z",
-      comparison: "match",
+      comparison: "mismatch",
       from,
-      issuer: "did:web:desk.alpha.pi.ratking-fleet.invalid",
+      issuer: DESK_ALPHA,
       result,
-      route,
       runId: "run-1",
     });
 
-    expect(line).toContain(JSON.stringify(route));
     expect(line).toContain(JSON.stringify(result));
     expect(line).toContain(JSON.stringify(from));
     expect(line).toContain('"runId":"run-1"');
-    expect(line).toContain("did:web:desk.alpha.pi.ratking-fleet.invalid");
+    expect(line).toContain(DESK_ALPHA);
     expect(line).not.toContain(JSON.stringify(body).slice(1, -1));
   }
 );
 
-const logged = (issuer: string, from: string | undefined) =>
+const logged = (issuer: string, body: string) =>
   Effect.gen(function* capture() {
     const spy = vi.spyOn(console, "log").mockImplementation(() => {});
 
@@ -161,11 +429,7 @@ const logged = (issuer: string, from: string | undefined) =>
         await auditPublicReply(
           "deliverReply",
           issuer,
-          JSON.stringify({
-            body: "SECRET-REPLY-BODY",
-            from,
-            replyTo: "run-1/alpha#1",
-          }),
+          body,
           new Response("{}", { status: 200 })
         );
 
@@ -182,19 +446,21 @@ const logged = (issuer: string, from: string | undefined) =>
     return text;
   });
 
+const replyBody = (from: string | undefined) =>
+  JSON.stringify({
+    body: "SECRET-REPLY-BODY",
+    from,
+    replyTo: "run-1/alpha#1",
+  });
+
 it.live(
   "a logged public reply names route, issuer, sender, comparison, time, run and result, and never the body",
   () =>
     Effect.gen(function* record() {
-      const text = yield* logged(
-        "did:web:desk.alpha.pi.ratking-fleet.invalid",
-        "desk/alpha"
-      );
+      const text = yield* logged(DESK_ALPHA, replyBody("desk/alpha"));
 
       expect(text).toContain('"route":"public"');
-      expect(text).toContain(
-        '"issuer":"did:web:desk.alpha.pi.ratking-fleet.invalid"'
-      );
+      expect(text).toContain(`"issuer":"${DESK_ALPHA}"`);
       expect(text).toContain('"from":"desk/alpha"');
       expect(text).toContain('"comparison":"match"');
       expect(text).toMatch(/"at":"\d{4}-\d\d-\d\dT[\d:.]+Z"/u);
@@ -205,32 +471,29 @@ it.live(
 );
 
 it.live(
-  "the logged comparison is the bind's own: a different sender is a mismatch, a missing one is no-from, an alias of the caller's name is a match",
+  "the logged comparison is the bind's own: mismatch, no-from, an alias match, no fleet name, and an undecodable body",
   () =>
     Effect.gen(function* comparisons() {
-      const mismatch = yield* logged(
-        "did:web:desk.alpha.pi.ratking-fleet.invalid",
-        "shadow/judge"
-      );
-
-      const none = yield* logged(
-        "did:web:desk.alpha.pi.ratking-fleet.invalid",
-        undefined
-      );
+      const mismatch = yield* logged(DESK_ALPHA, replyBody("shadow/judge"));
+      const none = yield* logged(DESK_ALPHA, replyBody(undefined));
 
       const alias = yield* logged(
         "did:web:switchboard.ratking-fleet.invalid",
-        "ernestine"
+        replyBody("ernestine")
       );
+
+      const nameless = yield* logged(
+        "did:plc:abcdefgh",
+        replyBody("desk/alpha")
+      );
+
+      const broken = yield* logged(DESK_ALPHA, "not json SECRET-REPLY-BODY");
 
       expect(mismatch).toContain('"comparison":"mismatch"');
       expect(none).toContain('"comparison":"no-from"');
       expect(alias).toContain('"comparison":"match"');
-      expect(
-        replySenderRefusal(
-          "did:web:switchboard.ratking-fleet.invalid",
-          JSON.stringify({ from: "ernestine", replyTo: "r/a#1" })
-        )._tag
-      ).toBe("None");
+      expect(nameless).toContain('"comparison":"no-fleet-name"');
+      expect(broken).toContain('"comparison":"undecodable"');
+      expect(broken).not.toContain("SECRET-REPLY-BODY");
     })
 );

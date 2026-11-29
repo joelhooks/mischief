@@ -18,7 +18,12 @@ const decodeLine = Schema.decodeUnknownOption(
   )
 );
 
-export type SenderComparison = "match" | "mismatch" | "no-from";
+export type SenderComparison =
+  | "match"
+  | "mismatch"
+  | "no-fleet-name"
+  | "no-from"
+  | "undecodable";
 
 const ownName = (did: string) =>
   Option.map(
@@ -30,37 +35,61 @@ export const senderComparison = (
   did: string,
   from: string | undefined
 ): SenderComparison => {
+  const own = ownName(did);
+
+  if (Option.isNone(own)) {
+    return "no-fleet-name";
+  }
+
   if (from === undefined) {
     return "no-from";
   }
 
-  return Option.exists(ownName(did), (own) => own === canonicalName(from))
-    ? "match"
-    : "mismatch";
+  return own.value === canonicalName(from) ? "match" : "mismatch";
+};
+
+const reasonFor = (
+  comparison: SenderComparison,
+  who: string,
+  from: string | undefined
+) => {
+  if (comparison === "no-fleet-name") {
+    return `the authenticated caller ${who} has no Rat King name, so it cannot answer an ask over the Worker. Call from an identity enrolled in the fleet with a name, such as desk/alpha. Nothing changed.`;
+  }
+
+  if (comparison === "no-from") {
+    return `this call names no sender. Over the Worker a reply is accepted only from the authenticated caller, ${who}. Send the same call with from set to ${who}, if the ask was addressed to ${who}. Nothing changed.`;
+  }
+
+  if (comparison === "undecodable") {
+    return `the body is not a reply line: it must be JSON with body and replyTo strings and, if from is present, a string. Send { body, replyTo, from } with from the caller's own Rat King name, ${who}. Nothing changed.`;
+  }
+
+  return `this reply says it is from ${from}, but the authenticated caller is ${who}. Over the Worker a caller can answer only as itself. ${from} answers by mailing Mischief's Postbox, or by calling deliverReply itself with from set to ${from}. Nothing changed.`;
 };
 
 export const replySenderRefusal = (did: string, body: string) => {
   const line = decodeLine(body);
 
-  if (Option.isNone(line)) {
+  const comparison = Option.match(line, {
+    onNone: (): SenderComparison => "undecodable",
+    onSome: ({ from }) => senderComparison(did, from),
+  });
+
+  if (comparison === "match") {
     return Option.none<ReplyRefused>();
   }
 
-  const own = ownName(did);
-  const { from, replyTo = "" } = line.value;
+  const { from, replyTo = "" } = Option.getOrElse(line, () => ({
+    from: undefined,
+    replyTo: "",
+  }));
 
-  if (senderComparison(did, from) === "match") {
-    return Option.none<ReplyRefused>();
-  }
-
-  const who = Option.getOrElse(own, () => did);
+  const who = Option.getOrElse(ownName(did), () => did);
 
   return Option.some(
     new ReplyRefused({
-      reason:
-        from === undefined
-          ? `this call names no sender. Over the Worker a reply is accepted only from the authenticated caller, ${who}. Send the same call with from set to ${who} if the ask was addressed to ${who}.`
-          : `this reply says it is from ${from}, but the authenticated caller is ${who}. Over the Worker a caller can answer only as itself. ${from} answers by mailing Mischief's Postbox, or by calling deliverReply itself with from set to ${from}. Nothing changed.`,
+      reason: reasonFor(comparison, who, from),
       replyTo,
     })
   );
@@ -91,13 +120,7 @@ export const bodyRefusal = (
   return Option.none();
 };
 
-export type ReplyRoute = "postbox" | "public";
-
-export type ReplyResult =
-  | "accepted"
-  | "already-journaled"
-  | "failed"
-  | "refused";
+export type ReplyResult = "accepted" | "already-journaled" | "refused";
 
 export const replyAuditLine = (entry: {
   readonly at: string;
@@ -105,7 +128,6 @@ export const replyAuditLine = (entry: {
   readonly from: string | undefined;
   readonly issuer: string;
   readonly result: ReplyResult;
-  readonly route: ReplyRoute;
   readonly runId: string | undefined;
 }) =>
   `deliverReply ${JSON.stringify({
@@ -114,7 +136,7 @@ export const replyAuditLine = (entry: {
     from: entry.from ?? null,
     issuer: entry.issuer,
     result: entry.result,
-    route: entry.route,
+    route: "public",
     runId: entry.runId ?? null,
   })}`;
 
@@ -141,19 +163,24 @@ const resultOf = async (response: Response): Promise<ReplyResult> => {
 };
 
 const logReply = Effect.fn("reply.audit")(function* logReply(entry: {
-  readonly from: string | undefined;
+  readonly body: string;
   readonly issuer: string;
   readonly result: ReplyResult;
-  readonly route: ReplyRoute;
-  readonly runId: string | undefined;
 }) {
   const now = yield* DateTime.now;
+  const line = decodeFrom(entry.body);
+  const from = Option.getOrUndefined(line)?.from;
 
   yield* Effect.logInfo(
     replyAuditLine({
-      ...entry,
       at: DateTime.formatIso(now),
-      comparison: senderComparison(entry.issuer, entry.from),
+      comparison: Option.isNone(line)
+        ? "undecodable"
+        : senderComparison(entry.issuer, from),
+      from,
+      issuer: entry.issuer,
+      result: entry.result,
+      runId: Option.getOrUndefined(runIdOf(entry.body)),
     })
   );
 });
@@ -166,39 +193,9 @@ export const auditPublicReply = async (
 ) => {
   if (capability === "deliverReply") {
     await Effect.runPromise(
-      logReply({
-        from: Option.getOrUndefined(decodeFrom(body))?.from,
-        issuer,
-        result: await resultOf(response),
-        route: "public",
-        runId: Option.getOrUndefined(runIdOf(body)),
-      })
+      logReply({ body, issuer, result: await resultOf(response) })
     );
   }
 
   return response;
 };
-
-export const postboxReplyAudit = (
-  objectName: string,
-  line: { readonly from?: string | undefined },
-  result: ReplyResult
-) => {
-  const cut = objectName.lastIndexOf("/");
-
-  return logReply({
-    from: line.from,
-    issuer: objectName.slice(0, cut),
-    result,
-    route: "postbox",
-    runId: objectName.slice(cut + 1),
-  });
-};
-
-const DELIVERED_RESULTS = new Map<string, ReplyResult>([
-  ["AlreadyJournaled", "already-journaled"],
-  ["Journaled", "accepted"],
-]);
-
-export const deliveredResult = (tag: string): ReplyResult =>
-  DELIVERED_RESULTS.get(tag) ?? "refused";

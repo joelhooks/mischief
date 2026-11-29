@@ -4,9 +4,8 @@ import { Effect, Layer, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 import { FetchHttpClient } from "effect/http";
 
+import { freshCaller } from "./callers.js";
 import { bearer, getJson, post, prepare, start } from "./workerd.js";
-
-const DESKS = ["alpha", "beta"] as const;
 
 const askPlan = {
   defaults: { agent: {} },
@@ -52,6 +51,40 @@ const askPlan = {
   },
 };
 
+const askPlanFor = (desk: string) => ({
+  ...askPlan,
+  envelope: { ...askPlan.envelope, names: [`desk/${desk}`] },
+  machine: {
+    id: "asks",
+    initial: "first",
+    states: {
+      end: { type: "final" },
+      first: {
+        meta: {
+          step: {
+            kind: "ask",
+            message: "first?",
+            to: `desk/${desk}`,
+            writes: "first",
+          },
+        },
+        on: { replied: { target: "second" } },
+      },
+      second: {
+        meta: {
+          step: {
+            kind: "ask",
+            message: "second?",
+            to: `desk/${desk}`,
+            writes: "second",
+          },
+        },
+        on: { replied: { target: "end" } },
+      },
+    },
+  },
+});
+
 const ReportSchema = Schema.Struct({
   awaiting: Schema.optionalKey(
     Schema.Array(Schema.Struct({ messageId: Schema.String }))
@@ -81,51 +114,83 @@ it.live.prop(
   },
   ({ runIds }) =>
     Effect.gen(function* property() {
-      const world = yield* prepare(30_000, [], undefined, {
+      const beta = yield* freshCaller("desk.beta.pi");
+
+      const world = yield* prepare(30_000, [beta], undefined, {
         driverName: "desk.alpha.pi",
-        mayMail: ["desk/alpha"],
+        mailReach: JSON.stringify({
+          "did:web:desk.alpha.pi.ratking-fleet.invalid": ["desk/alpha"],
+          [beta.did]: ["desk/beta"],
+        }),
       });
 
       yield* start(world);
 
-      for (const runId of runIds) {
-        const submitted = decodeReport(
-          (yield* post(world, "submitPlan", { plan: askPlan, runId })).body
-        );
+      const desks = [
+        ["alpha", world.driver],
+        ["beta", beta],
+      ] as const;
 
-        expect(submitted.status).toBe("waiting-for-reply");
-      }
-
-      for (const desk of DESKS) {
+      for (const [desk, caller] of desks) {
         for (const runId of runIds) {
-          const waiting = decodeReport(
-            (yield* post(world, "inspectRun", { runId })).body
+          const submitted = decodeReport(
+            (yield* post(
+              world,
+              "submitPlan",
+              { plan: askPlanFor(desk), runId: `${desk}-${runId}` },
+              caller
+            )).body
           );
 
-          const replyTo = waiting.awaiting?.[0]?.messageId ?? "";
-
-          expect(replyTo.startsWith(`${runId}/`)).toBe(true);
-
-          const delivered = yield* post(world, "deliverReply", {
-            body: `${runId} ${desk} ok`,
-            from: "desk/alpha",
-            replyTo,
-          });
-
-          expect(delivered.status).toBe(200);
+          expect(submitted.status).toBe("waiting-for-reply");
         }
       }
 
-      for (const runId of runIds) {
-        const final = decodeReport(
-          (yield* post(world, "inspectRun", { runId })).body
-        );
+      for (const [desk, caller] of desks) {
+        for (const runId of runIds) {
+          for (const step of ["first", "second"]) {
+            const waiting = decodeReport(
+              (yield* post(
+                world,
+                "inspectRun",
+                { runId: `${desk}-${runId}` },
+                caller
+              )).body
+            );
 
-        expect(final.status).toBe("done");
-        expect(final.docs).toMatchObject({
-          alpha: `${runId} alpha ok`,
-          beta: `${runId} beta ok`,
-        });
+            const replyTo = waiting.awaiting?.[0]?.messageId ?? "";
+
+            expect(replyTo.startsWith(`${desk}-${runId}/`)).toBe(true);
+
+            const delivered = yield* post(
+              world,
+              "deliverReply",
+              {
+                body: `${runId} ${desk} ${step}`,
+                from: `desk/${desk}`,
+                replyTo,
+              },
+              caller
+            );
+
+            expect(delivered.status).toBe(200);
+          }
+
+          const final = decodeReport(
+            (yield* post(
+              world,
+              "inspectRun",
+              { runId: `${desk}-${runId}` },
+              caller
+            )).body
+          );
+
+          expect(final.status).toBe("done");
+          expect(final.docs).toMatchObject({
+            first: `${runId} ${desk} first`,
+            second: `${runId} ${desk} second`,
+          });
+        }
       }
 
       const spec = yield* Schema.decodeUnknownEffect(SpecSchema)(

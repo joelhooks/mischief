@@ -5,8 +5,6 @@ import { DurableObject } from "cloudflare:workers";
 import { Clock, Effect, Exit, Layer, Option, Schema, Scope } from "effect";
 import { FetchHttpClient } from "effect/http";
 
-import { withDeadline } from "./call-deadline.js";
-import { decodeDelivery } from "./decode-delivery.js";
 import { routeDeskWake } from "./desk-wake-mail.js";
 import type { DeskWake } from "./desk-wake-mail.js";
 import { Mailroom, SendVerdict } from "./mailroom-port.js";
@@ -14,6 +12,7 @@ import type { WatchMail } from "./mailroom-port.js";
 import { openMailroom } from "./mailroom.js";
 import { resolvePeonAddress } from "./peon-address.js";
 import { peonMailHost, peonReplies, receivePeonMail } from "./peon-mail.js";
+import { planRunDelivery } from "./plan-run-delivery.js";
 import type { Env } from "./plan-run-object.js";
 import { PostboxFailed } from "./postbox-failed.js";
 import { readBatch } from "./postbox-inbox.js";
@@ -25,9 +24,6 @@ import { readerMarks } from "./postbox-reader-marks.js";
 import { PostboxReader } from "./postbox-reader.js";
 import type { OpenMailroom } from "./postbox-reader.js";
 import { DESK, postbox } from "./postbox.js";
-import { deliveredResult, postboxReplyAudit } from "./reply-sender.js";
-import { Runs } from "./runs-port.js";
-import type { ReplyLine } from "./runs-port.js";
 import { dayTotals, dayWarning, tally } from "./think-tally.js";
 
 export const POSTBOX_NAME = "mischief/worker";
@@ -224,45 +220,7 @@ export class Postbox extends DurableObject<Env> {
     }).pipe(Effect.provide(Layer.merge(FetchHttpClient.layer, webCrypto)));
   }
 
-  private readonly runs = Layer.succeed(
-    Runs,
-    Runs.of({
-      deliver: (objectName: string, line: ReplyLine) =>
-        Effect.tryPromise({
-          catch: () =>
-            new PostboxFailed({ reason: `run ${objectName} did not answer` }),
-          try: async () => {
-            const run = this.env.PLAN_RUN.get(
-              this.env.PLAN_RUN.idFromName(objectName)
-            );
-
-            const response = await run.fetch(
-              new Request("https://mischief.internal/deliverReply", {
-                body: JSON.stringify(line),
-                headers: { "content-type": "application/json" },
-                method: "POST",
-              })
-            );
-
-            return { body: await response.text(), status: response.status };
-          },
-        }).pipe(
-          withDeadline("PlanRun.deliverReply"),
-          Effect.catchTag("ObjectCallTimedOut", ({ message }) =>
-            Effect.fail(
-              new PostboxFailed({ reason: `run ${objectName}: ${message}` })
-            )
-          ),
-          Effect.flatMap(({ body, status }) =>
-            decodeDelivery(objectName, status, body)
-          ),
-          Effect.tap((delivered) =>
-            postboxReplyAudit(objectName, line, deliveredResult(delivered._tag))
-          ),
-          Effect.tapError(() => postboxReplyAudit(objectName, line, "failed"))
-        ),
-    })
-  );
+  private readonly runs = planRunDelivery(this.env.PLAN_RUN);
 
   async replyPeon(to: string, messageId: string, peonId: string, text: string) {
     await Effect.runPromise(

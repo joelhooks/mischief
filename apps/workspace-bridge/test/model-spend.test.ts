@@ -5,7 +5,6 @@ import {
   ConfigProvider,
   Deferred,
   Effect,
-  Exit,
   Fiber,
   Layer,
   Predicate,
@@ -470,15 +469,7 @@ for (const scenario of ["restart", "persistent"] as const) {
 
         yield* TestClock.adjust("1 second");
 
-        const finished = yield* TestClock.withLive(
-          Fiber.join(prompt).pipe(Effect.timeout("1 second"), Effect.exit)
-        );
-
-        if (Exit.isFailure(finished)) {
-          yield* TestClock.adjust("10 seconds");
-        }
-
-        const response = yield* finished;
+        const response = yield* Fiber.join(prompt);
 
         expect(response.status).toBe(scenario === "restart" ? 200 : 503);
         expect(yield* Ref.get(calls)).toBe(scenario === "restart" ? 1 : 0);

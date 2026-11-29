@@ -51,6 +51,8 @@ import { Boxes } from "./dist/box/manager.js";
 import { spendRoutes } from "./dist/box/spend-http.js";
 import { SpendLedger } from "./dist/box/spend-ledger.js";
 const [, file, fixtureBearer] = process.argv;
+process.stdin.once("end", () => process.exit(0));
+process.stdin.resume();
 const unused = () => Effect.die("Unexpected lifecycle action");
 const boxes = Layer.succeed(Boxes, Boxes.of({
   act: unused, create: unused, inspect: unused, tail: unused,
@@ -130,7 +132,7 @@ it.live(
               `${dir}/spend.sqlite`,
               Redacted.value(key),
             ],
-            { extendEnv: false }
+            { extendEnv: false, forceKillAfter: "250 millis", stdin: "pipe" }
           )
         );
 
@@ -138,8 +140,7 @@ it.live(
           Stream.decodeText(),
           Stream.splitLines,
           Stream.runHead,
-          Effect.flatMap(Effect.fromOption),
-          Effect.timeout("5 seconds")
+          Effect.flatMap(Effect.fromOption)
         );
 
         const client = transport.pipe(
@@ -277,7 +278,15 @@ it.live(
       expect(deniedAfterRefund.status).toBe(429);
       expect(yield* deniedAfterRefund.text).toContain("SpendCap");
       expect(yield* Ref.get(upstreamCalls)).toBe(4);
+
+      return restarted.child;
     }).pipe(
+      Effect.scoped,
+      Effect.tap(
+        Effect.fnUntraced(function* assertExited(child) {
+          expect(yield* child.isRunning).toBe(false);
+        })
+      ),
       Effect.provide(Layer.merge(NodeServices.layer, FetchHttpClient.layer)),
       Effect.provideService(Tracer.DisablePropagation, true)
     )

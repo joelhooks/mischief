@@ -101,8 +101,50 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer))
 );
 
+const rateLedger = (file: string, rate: number) =>
+  SpendLedger.layer(
+    file,
+    { browser: { dailyTokens: 2_000_000, ratePerMin: rate } },
+    () => Effect.void
+  );
+
+const fillWindow = Effect.fnUntraced(function* fillWindow(rate: number) {
+  const ledger = yield* SpendLedger;
+
+  const permits = yield* Effect.forEach(
+    Array.from({ length: rate + 3 }),
+    () => ledger.admit(browser, 1),
+    { concurrency: "unbounded" }
+  );
+
+  expect(permits.filter((permit) => permit.status === "metered")).toHaveLength(
+    rate
+  );
+  expect(permits.filter((permit) => permit.status === "denied")).toHaveLength(
+    3
+  );
+});
+
+const checkWindow = Effect.fnUntraced(function* checkWindow(
+  beforeMidnight: number
+) {
+  const ledger = yield* SpendLedger;
+  yield* TestClock.adjust(beforeMidnight);
+  expect(yield* ledger.admit(browser, 1)).toEqual({
+    status: "denied",
+    reason: "rate",
+  });
+  yield* TestClock.adjust(59_999 - beforeMidnight);
+  expect(yield* ledger.admit(browser, 1)).toEqual({
+    status: "denied",
+    reason: "rate",
+  });
+  yield* TestClock.adjust(1);
+  expect((yield* ledger.admit(browser, 1)).status).toBe("metered");
+});
+
 it.effect.prop(
-  "rolling request limits survive a restart and midnight; a rejected attempt never extends the window",
+  "rolling request limits cross midnight and rejected attempts never extend the window",
   {
     rate: Arbitrary.schema(
       Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 24 }))
@@ -112,54 +154,27 @@ it.effect.prop(
     ),
   },
   ({ rate, beforeMidnight }) =>
-    Effect.gen(function* rolling() {
-      const fs = yield* FileSystem.FileSystem;
+    TestClock.setTime(86_400_000 - beforeMidnight).pipe(
+      Effect.andThen(fillWindow(rate)),
+      Effect.andThen(checkWindow(beforeMidnight)),
+      Effect.provide(rateLedger(":memory:", rate))
+    )
+);
 
-      const dir = yield* fs.makeTempDirectoryScoped({
-        prefix: "model-rate-test-",
-      });
+it.effect("the rolling window survives reopening the SQLite ledger", () =>
+  Effect.gen(function* restartRateWindow() {
+    const fs = yield* FileSystem.FileSystem;
 
-      const layer = () =>
-        SpendLedger.layer(
-          `${dir}/rate.sqlite`,
-          { browser: { dailyTokens: 2_000_000, ratePerMin: rate } },
-          () => Effect.void
-        );
+    const dir = yield* fs.makeTempDirectoryScoped({
+      prefix: "model-rate-test-",
+    });
 
-      yield* TestClock.setTime(86_400_000 - beforeMidnight);
+    const layer = () => rateLedger(`${dir}/rate.sqlite`, 3);
 
-      yield* Effect.gen(function* fillWindow() {
-        const ledger = yield* SpendLedger;
-
-        const permits = yield* Effect.all(
-          Array.from({ length: rate + 3 }, () => ledger.admit(browser, 1)),
-          { concurrency: "unbounded" }
-        );
-
-        expect(
-          permits.filter((permit) => permit.status === "metered")
-        ).toHaveLength(rate);
-        expect(
-          permits.filter((permit) => permit.status === "denied")
-        ).toHaveLength(3);
-      }).pipe(Effect.provide(layer()));
-
-      yield* Effect.gen(function* restartedWindow() {
-        const ledger = yield* SpendLedger;
-        yield* TestClock.adjust(beforeMidnight);
-        expect(yield* ledger.admit(browser, 1)).toEqual({
-          status: "denied",
-          reason: "rate",
-        });
-        yield* TestClock.adjust(59_999 - beforeMidnight);
-        expect(yield* ledger.admit(browser, 1)).toEqual({
-          status: "denied",
-          reason: "rate",
-        });
-        yield* TestClock.adjust(1);
-        expect((yield* ledger.admit(browser, 1)).status).toBe("metered");
-      }).pipe(Effect.provide(layer()));
-    }).pipe(Effect.provide(NodeServices.layer))
+    yield* TestClock.setTime(86_399_000);
+    yield* fillWindow(3).pipe(Effect.provide(layer()));
+    yield* checkWindow(1000).pipe(Effect.provide(layer()));
+  }).pipe(Effect.provide(NodeServices.layer))
 );
 
 it.effect.prop(

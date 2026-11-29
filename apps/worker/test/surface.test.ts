@@ -16,7 +16,7 @@ const askPlan = {
     maxSteps: 20,
     maxThinking: "low",
     models: ["sol"],
-    names: DESKS.map((desk) => `desk/${desk}`),
+    names: ["desk/alpha"],
     thresholds: { judge: 0.8 },
   },
   goal: "Ask two desks in turn",
@@ -41,7 +41,7 @@ const askPlan = {
           step: {
             kind: "ask",
             message: "beta?",
-            to: "desk/beta",
+            to: "desk/alpha",
             writes: "beta",
           },
         },
@@ -82,7 +82,8 @@ it.live.prop(
   ({ runIds }) =>
     Effect.gen(function* property() {
       const world = yield* prepare(30_000, [], undefined, {
-        mayMail: DESKS.map((desk) => `desk/${desk}`),
+        driverName: "desk.alpha.pi",
+        mayMail: ["desk/alpha"],
       });
 
       yield* start(world);
@@ -107,7 +108,7 @@ it.live.prop(
 
           const delivered = yield* post(world, "deliverReply", {
             body: `${runId} ${desk} ok`,
-            from: `desk/${desk}`,
+            from: "desk/alpha",
             replyTo,
           });
 
@@ -197,7 +198,9 @@ it.live(
   "on the shadow host, parallel judges park the run until shadow/judge answers each one by replyTo",
   () =>
     Effect.gen(function* gates() {
-      const world = yield* prepare(30_000);
+      const world = yield* prepare(30_000, [], undefined, {
+        driverName: "shadow.judge.pi",
+      });
 
       yield* start(world);
 

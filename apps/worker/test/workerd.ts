@@ -200,6 +200,7 @@ export const prepare = (
     readonly stepKinds?: string;
     readonly mayMail?: readonly string[];
     readonly mailReach?: string;
+    readonly driverName?: string;
     readonly peons?: boolean;
     readonly peonReaders?: readonly string[];
     readonly watchOwners?: readonly string[];
@@ -207,7 +208,7 @@ export const prepare = (
   } = {}
 ) =>
   Effect.gen(function* prepareWorkerd() {
-    const driver = yield* freshCaller("driver");
+    const driver = yield* freshCaller(options.driverName ?? "driver");
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const app = yield* appDir;

@@ -25,6 +25,7 @@ import { readerMarks } from "./postbox-reader-marks.js";
 import { PostboxReader } from "./postbox-reader.js";
 import type { OpenMailroom } from "./postbox-reader.js";
 import { DESK, postbox } from "./postbox.js";
+import { deliveredResult, postboxReplyAudit } from "./reply-sender.js";
 import { Runs } from "./runs-port.js";
 import type { ReplyLine } from "./runs-port.js";
 import { dayTotals, dayWarning, tally } from "./think-tally.js";
@@ -254,7 +255,11 @@ export class Postbox extends DurableObject<Env> {
           ),
           Effect.flatMap(({ body, status }) =>
             decodeDelivery(objectName, status, body)
-          )
+          ),
+          Effect.tap((delivered) =>
+            postboxReplyAudit(objectName, line, deliveredResult(delivered._tag))
+          ),
+          Effect.tapError(() => postboxReplyAudit(objectName, line, "failed"))
         ),
     })
   );

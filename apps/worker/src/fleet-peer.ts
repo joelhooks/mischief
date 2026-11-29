@@ -1,0 +1,184 @@
+import { Identity, importSigning } from "@rat-king/mailbox-client";
+import {
+  base64url,
+  Document,
+  serviceToken,
+} from "@rat-king/mailbox-client/auth";
+import { Clock, Effect, Option, Predicate, Schema } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+
+import type { Env } from "./plan-run-object.js";
+
+export const GET_PEER = "sh.mschf.ratking.mailbox.getPeerDocument";
+
+export const RESOLVE_NAME = "sh.mschf.ratking.identity.resolveRecipient";
+
+const IdentityJson = Schema.fromJsonString(Identity);
+
+const NameRoute = Schema.fromJsonString(
+  Schema.Struct({
+    chain: Schema.Array(Schema.String),
+    did: Schema.optionalKey(Schema.String),
+    name: Schema.String,
+  })
+);
+
+const PeerDocument = Schema.fromJsonString(
+  Schema.Struct({ document: Schema.Json })
+);
+
+const hasPrivateMember = (value: Schema.Json): boolean => {
+  if (
+    value === null ||
+    Predicate.isString(value) ||
+    Predicate.isNumber(value) ||
+    Predicate.isBoolean(value)
+  ) {
+    return false;
+  }
+
+  return (
+    Object.hasOwn(value, "d") ||
+    Object.values<Schema.Json>(value).some(hasPrivateMember)
+  );
+};
+
+const PublicDocument = Schema.Json.check(
+  Schema.makeFilter((value) => !hasPrivateMember(value))
+).pipe(Schema.decodeTo(Document));
+
+export class FleetPeerRefused extends Schema.TaggedError<FleetPeerRefused>()(
+  "FleetPeerRefused",
+  { reason: Schema.String, status: Schema.Literals([401, 503]) }
+) {}
+
+export const fleetUnavailable = (reason: string) =>
+  new FleetPeerRefused({ reason, status: 503 });
+
+const fleetUnauthorized = (reason: string) =>
+  new FleetPeerRefused({ reason, status: 401 });
+
+const lookupFailed = () => fleetUnavailable("Rat King lookup failed");
+
+const signedQuery = Effect.fn("FleetAdmission.query")(function* signedQuery(
+  env: Env,
+  nsid: string,
+  param: readonly [string, string]
+) {
+  const identity = Schema.decodeUnknownOption(IdentityJson)(
+    env.MISCHIEF_IDENTITY
+  );
+
+  const endpoint = env.MISCHIEF_MAILBOX_URL;
+  const service = env.MISCHIEF_MAILBOX_DID;
+
+  if (
+    Option.isNone(identity) ||
+    endpoint === undefined ||
+    endpoint === "" ||
+    service === undefined ||
+    service === ""
+  ) {
+    return yield* fleetUnavailable(
+      "Mischief's Rat King lookup identity or endpoint is not configured"
+    );
+  }
+
+  const url = yield* Effect.try({
+    catch: lookupFailed,
+    try: () => new URL(`/xrpc/${nsid}`, endpoint),
+  });
+
+  url.searchParams.set(...param);
+
+  const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+
+  const token = yield* importSigning(identity.value).pipe(
+    Effect.flatMap((key) =>
+      serviceToken(
+        {
+          aud: `${service.replace(/#mailbox$/u, "")}#mailbox`,
+          exp: now + 60,
+          iat: now,
+          iss: identity.value.did,
+          jti: base64url(crypto.getRandomValues(new Uint8Array(16))),
+          lxm: nsid,
+        },
+        key
+      )
+    ),
+    Effect.mapError(() =>
+      fleetUnavailable("Mischief could not sign the Rat King lookup")
+    )
+  );
+
+  const response = yield* HttpClientRequest.get(url.href).pipe(
+    HttpClientRequest.bearerToken(token),
+    HttpClient.execute,
+    Effect.mapError(() =>
+      fleetUnavailable("Mischief could not reach Rat King for the lookup")
+    )
+  );
+
+  if (response.status === 410) {
+    return yield* fleetUnauthorized("the Rat King name is retired");
+  }
+
+  if (response.status === 404) {
+    return yield* fleetUnauthorized(
+      "Rat King did not find the name or its document"
+    );
+  }
+
+  if (response.status !== 200) {
+    return yield* lookupFailed();
+  }
+
+  return yield* response.text.pipe(Effect.mapError(lookupFailed));
+});
+
+export const lookupFleetPeer = Effect.fn("FleetAdmission.lookup")(
+  function* lookupFleetPeer(env: Env, did: string, name: string) {
+    const route = yield* signedQuery(env, RESOLVE_NAME, ["name", name]).pipe(
+      Effect.flatMap(Schema.decodeEffect(NameRoute)),
+      Effect.catchTag("SchemaError", () =>
+        fleetUnavailable("Rat King returned invalid name standing")
+      )
+    );
+
+    if (
+      route.did !== did ||
+      route.name !== name ||
+      route.chain.length !== 1 ||
+      route.chain[0] !== name
+    ) {
+      return yield* fleetUnauthorized(
+        "the Rat King name does not resolve directly to this DID (unknown, retired or redirected)"
+      );
+    }
+
+    const document = yield* signedQuery(env, GET_PEER, ["did", did]).pipe(
+      Effect.flatMap(Schema.decodeEffect(PeerDocument)),
+      Effect.flatMap(({ document: raw }) =>
+        Schema.decodeEffect(PublicDocument)(raw)
+      ),
+      Effect.catchTag("SchemaError", () =>
+        fleetUnauthorized(
+          "Rat King did not return a valid public DID document; private members are forbidden"
+        )
+      )
+    );
+
+    return document.id === did
+      ? document
+      : yield* fleetUnauthorized(
+          "Rat King's DID document id does not match the issuer"
+        );
+  },
+  Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+  Effect.provide(FetchHttpClient.layer),
+  Effect.timeoutOrElse({
+    duration: 3000,
+    orElse: () => fleetUnavailable("Rat King lookup timed out"),
+  })
+);

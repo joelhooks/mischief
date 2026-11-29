@@ -70,8 +70,32 @@ The plan driver reads `MISCHIEF_ONLINE_PLAN` in [`plan.ts:37`](./plan.ts#L37) an
 
 Keep the desk's original manifest unchanged. It verifies file integrity, not origin, and cannot tell you whether an issuer is missing. If either desk-produced input or the manifest is missing, stop and ask the rats-nest desk for the handoff. Do not recapture the snapshot yourself.
 
+## Request-time admission on celld
+
+`MISCHIEF_FLEET_ADMISSION=off` is the default and uses only the existing caller file. After separate approval, `MISCHIEF_FLEET_ADMISSION=on` lets Mischief authenticate unlisted fleet callers against Rat King using the existing `MISCHIEF_IDENTITY`, `MISCHIEF_MAILBOX_DID`, and `MISCHIEF_MAILBOX_URL` bindings. Leave `MISCHIEF_FLEET_DEFAULTS` empty to use the shipped matrix, or set this JSON explicitly:
+
+```json
+{
+  "everyone": [
+    "submitPlan",
+    "inspectRun",
+    "createSchedule",
+    "inspectSchedule",
+    "completeSchedule",
+    "thinkStatus",
+    "inspectDeskWake",
+    "openApi"
+  ],
+  "desks": ["armWatch"]
+}
+```
+
+The singleton fleet-directory object caps provider lookups at four per deployment, shares work per DID, and sends a 503 with retry guidance when full. It keeps at most 1,024 decisions in memory: public documents for ten minutes, refusals for one. Rat King remains authoritative. Its `getPeerDocument` can still return a retired name's public key, so Mischief also requires a direct Rat King name route to the same DID. A hot positive entry can outlive a retirement or key rotation by up to ten minutes. Set the flag back to `off` for immediate rollback on the next approved config rollout; leave the object binding and migration in place. A custom celld entry must export `FleetDirectory` from `planRunWorker` alongside its other classes.
+
+With admission on, new non-ephemeral desks and workers no longer need routine caller-file refreshes for default access. Keep explicit entries for exceptions, pinned keys, and wider grants: they always win, even when Rat King is unavailable. The refresh procedure above still applies when changing explicit callers or running with the flag off.
+
 ## Document-only caller access
 
-Document-only callers can use `submitPlan`, `inspectRun`, schedules, `thinkStatus`, `inspectDeskWake`, and `openApi`. Mail is self-only and the per-caller think cap applies. Peon box capabilities return HTTP 403; watches return `NotGranted`.
+Document-only callers can use `submitPlan`, `inspectRun`, schedules, `thinkStatus`, `inspectDeskWake`, and `openApi`. Mail is self-only and the per-caller think cap applies. Peon box capabilities are not included. Listed callers need an explicit watch grant. For request-time callers, only Muster-style desk names get `armWatch`, and they can address watch notifications only to their own name.
 
 The bundle stays at `$RUN_DIR/snapshot`. Use `$RUN_DIR/callers.json` for the reviewed plan and any separately approved deploy. For rollback, set `MISCHIEF_CALLERS_FILE` to `$RUN_DIR/previous-callers.json`, set `MISCHIEF_PLAN_OUT` to `$RUN_DIR/rollback-plan.json`, and run the same offline plan before seeking approval.

@@ -39,11 +39,13 @@ const previousMigrations = [
 const bindingsWithWatch = [
   ...previousBindings,
   { class_name: "WatchObject", name: "WATCH" },
+  { class_name: "FleetDirectory", name: "FLEET_DIRECTORY" },
 ];
 
 const migrationsWithWatch = [
   ...previousMigrations,
   { new_sqlite_classes: ["WatchObject"], tag: "v7-watch" },
+  { new_sqlite_classes: ["FleetDirectory"], tag: "v8-fleet-directory" },
 ];
 
 const ConfigurationSchema = Schema.fromJsonString(
@@ -79,10 +81,13 @@ it.effect(
       expect(configuration.durable_objects.bindings).toEqual(bindingsWithWatch);
       expect(configuration.migrations).toEqual(migrationsWithWatch);
       expect(configuration.vars.MISCHIEF_PEON_BOXES).toBe("off");
+      expect(configuration.vars.MISCHIEF_FLEET_ADMISSION).toBe("off");
       expect(Object.keys(configuration.vars).toSorted()).toEqual([
         "MISCHIEF_CALLERS",
         "MISCHIEF_CALLER_THINKS",
         "MISCHIEF_DID",
+        "MISCHIEF_FLEET_ADMISSION",
+        "MISCHIEF_FLEET_DEFAULTS",
         "MISCHIEF_GUARD_MS",
         "MISCHIEF_HOLD_ALARM_TO",
         "MISCHIEF_JUDGE",
@@ -150,11 +155,13 @@ it.effect(
         ...previousBindings,
         { class_name: "DeskWaker", name: "DESK_WAKER" },
         { class_name: "WatchObject", name: "WATCH" },
+        { class_name: "FleetDirectory", name: "FLEET_DIRECTORY" },
       ]);
       expect(configuration.migrations).toEqual([
         ...previousMigrations,
         { new_sqlite_classes: ["DeskWaker"], tag: "v6-desk-waker" },
         { new_sqlite_classes: ["WatchObject"], tag: "v7-watch" },
+        { new_sqlite_classes: ["FleetDirectory"], tag: "v8-fleet-directory" },
       ]);
     }).pipe(Effect.provide(NodeServices.layer)),
   60_000

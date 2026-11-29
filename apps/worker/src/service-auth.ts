@@ -29,11 +29,19 @@ export const authenticate = Effect.fn("Mischief.authenticate")(
       skewSeconds: SKEW_SECONDS,
     }).pipe(
       Effect.catchTag("XrpcFailure", (failure) =>
-        Effect.fail(
-          new AuthRefused({
-            reason: `${failure.message ?? failure.error} (this request calls ${request.lxm} on ${request.audience}). ${MINT}`,
-          })
-        )
+        failure.error === "FleetAdmissionUnavailable" ||
+        failure.error === "FleetAdmissionRefused"
+          ? Effect.fail(
+              new AuthRefused({
+                reason: failure.message ?? failure.error,
+                unavailable: failure.error === "FleetAdmissionUnavailable",
+              })
+            )
+          : Effect.fail(
+              new AuthRefused({
+                reason: `${failure.message ?? failure.error} (this request calls ${request.lxm} on ${request.audience}). ${MINT}`,
+              })
+            )
       )
     );
 

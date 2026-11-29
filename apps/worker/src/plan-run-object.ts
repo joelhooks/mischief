@@ -49,6 +49,7 @@ import {
   alarmOnHolds,
   mailOnce,
 } from "./escalation.js";
+import type { FleetDirectory } from "./fleet-directory-object.js";
 import {
   fixJudgeAtFirstSubmit,
   forgetUnlessStored,
@@ -73,6 +74,9 @@ import type { WatchObject } from "./watch-object.js";
 const TELEMETRY_DESK = "pi-durable/desk";
 
 export interface Env {
+  readonly FLEET_DIRECTORY?: DurableObjectNamespace<FleetDirectory>;
+  readonly MISCHIEF_FLEET_ADMISSION?: string;
+  readonly MISCHIEF_FLEET_DEFAULTS?: string;
   readonly WATCH?: DurableObjectNamespace<WatchObject>;
   readonly MISCHIEF_WATCH_HTTP_HOSTS?: string;
   readonly DESK_WAKER?: DurableObjectNamespace<DeskWaker>;

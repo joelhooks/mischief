@@ -77,9 +77,16 @@ const listWatches = Effect.fn("Watch.list")(function* listWatchPage(
   }
 });
 
-const watchServices = (env: Env, owner: string): Watches["Service"] => {
+const watchServices = (
+  env: Env,
+  owner: string,
+  fleetName?: string
+): Watches["Service"] => {
   const grant = Effect.suspend(() => {
-    if (!peonGranted(env.MISCHIEF_PEON_GRANTS, owner, "armWatch")) {
+    if (
+      fleetName === undefined &&
+      !peonGranted(env.MISCHIEF_PEON_GRANTS, owner, "armWatch")
+    ) {
       return Effect.fail(
         watchRefusal(
           "NotGranted",
@@ -97,6 +104,18 @@ const watchServices = (env: Env, owner: string): Watches["Service"] => {
     armWatch: ({ requestId, ...definition }) =>
       Effect.gen(function* armWatchForCaller() {
         const binding = yield* grant;
+
+        if (
+          fleetName !== undefined &&
+          [...definition.notify.to, ...definition.notify.cc].some(
+            (name) => name !== fleetName
+          )
+        ) {
+          return yield* watchRefusal(
+            "NotGranted",
+            "Fleet defaults allow watch mail only to your own name. Set notify.to and notify.cc to your own name only, then retry armWatch."
+          );
+        }
 
         const refusal = validateWatch(
           definition,
@@ -144,13 +163,18 @@ const watchServices = (env: Env, owner: string): Watches["Service"] => {
   });
 };
 
-export const serveWatch = async (request: Request, env: Env, owner: string) => {
+export const serveWatch = async (
+  request: Request,
+  env: Env,
+  owner: string,
+  fleetName?: string
+) => {
   const { handler, dispose } = HttpRouter.toWebHandler(
     HttpApiBuilder.layer(http.api).pipe(
       Layer.provide(http.layer),
       Layer.provide(
         Layer.merge(
-          Layer.succeed(Watches, watchServices(env, owner)),
+          Layer.succeed(Watches, watchServices(env, owner, fleetName)),
           HttpServer.layerServices
         )
       )

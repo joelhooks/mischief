@@ -44,6 +44,7 @@ export const {
   Schedule,
   ServiceTokenLedger,
   CallerThinks,
+  FleetDirectory,
   Peon,
   PeonTemplates,
 } = worker;

@@ -103,7 +103,8 @@ const configOf = (
   boxPort: number | undefined,
   peonReaders: readonly string[],
   watchOwners: readonly string[] | undefined,
-  watchMail: { readonly port: number; readonly identity: string } | undefined
+  watchMail: { readonly port: number; readonly identity: string } | undefined,
+  fleetAdmission: "on" | "off" | undefined
 ) => `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
@@ -125,6 +126,8 @@ const worker :Workerd.Worker = (
     (className = "Postbox", uniqueKey = "mischief-postbox", enableSql = true),
     (className = "Schedule", uniqueKey = "mischief-schedule", enableSql = true),
     (className = "CallerThinks", uniqueKey = "mischief-caller-thinks", enableSql = true),
+    ${fleetAdmission === undefined ? "" : '(className = "FleetDirectory", uniqueKey = "mischief-fleet-directory", enableSql = true),'}
+
     ${watchOwners === undefined ? "" : '(className = "WatchObject", uniqueKey = "mischief-watch", enableSql = true),'}
     ${boxPort === undefined ? "" : '(className = "Peon", uniqueKey = "mischief-peon", enableSql = true), (className = "PeonTemplates", uniqueKey = "mischief-peon-templates", enableSql = true),'}
   ],
@@ -135,6 +138,7 @@ const worker :Workerd.Worker = (
     (name = "POSTBOX", durableObjectNamespace = "Postbox"),
     (name = "SCHEDULE", durableObjectNamespace = "Schedule"),
     (name = "CALLER_THINKS", durableObjectNamespace = "CallerThinks"),
+    ${fleetAdmission === undefined ? "" : `(name = "FLEET_DIRECTORY", durableObjectNamespace = "FleetDirectory"), (name = "MISCHIEF_FLEET_ADMISSION", text = "${fleetAdmission}"),`}
     ${watchOwners === undefined ? "" : '(name = "WATCH", durableObjectNamespace = "WatchObject"), (name = "MISCHIEF_WATCH_HTTP_HOSTS", text = "checks.example.invalid"),'}
     ${
       boxPort === undefined
@@ -197,6 +201,7 @@ export const prepare = (
   jevKey?: string,
   options: {
     readonly bundle?: string;
+    readonly fleetAdmission?: "on" | "off";
     readonly stepKinds?: string;
     readonly mayMail?: readonly string[];
     readonly mailReach?: string;
@@ -246,7 +251,8 @@ export const prepare = (
         boxPort,
         options.peonReaders ?? [],
         options.watchOwners,
-        options.watchMail
+        options.watchMail,
+        options.fleetAdmission
       ) + (boxPort === undefined ? "" : boxConfig)
     );
 

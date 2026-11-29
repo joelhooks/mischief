@@ -1,0 +1,30 @@
+// @effect-diagnostics asyncFunction:off -- Durable Object RPC is a Promise API.
+import { DurableObject } from "cloudflare:workers";
+import { Effect, Result } from "effect";
+
+import { fleetLookupCache } from "./fleet-lookup-cache.js";
+import { lookupFleetPeer } from "./fleet-peer.js";
+import type { Env } from "./plan-run-object.js";
+
+export const FLEET_DIRECTORY = "fleet-admission";
+
+export class FleetDirectory extends DurableObject<Env> {
+  private readonly lookup = fleetLookupCache(
+    async (did, name) =>
+      await Effect.runPromise(
+        lookupFleetPeer(this.env, did, name).pipe(
+          Effect.result,
+          Effect.map((result) =>
+            Result.isSuccess(result)
+              ? { document: result.success }
+              : { reason: result.failure.reason, status: result.failure.status }
+          )
+        )
+      ),
+    Date.now
+  );
+
+  async peer(did: string, name: string) {
+    return await this.lookup(did, name);
+  }
+}

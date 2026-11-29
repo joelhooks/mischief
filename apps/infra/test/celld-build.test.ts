@@ -83,6 +83,7 @@ it.effect(
       expect(configuration.vars.MISCHIEF_PEON_BOXES).toBe("off");
       expect(configuration.vars.MISCHIEF_FLEET_ADMISSION).toBe("off");
       expect(Object.keys(configuration.vars).toSorted()).toEqual([
+        "MISCHIEF_ADMISSION_RESERVED_NAMES",
         "MISCHIEF_CALLERS",
         "MISCHIEF_CALLER_THINKS",
         "MISCHIEF_DID",
@@ -120,7 +121,10 @@ it.effect(
     Effect.gen(function* enabled() {
       const defaults = '{"everyone":["inspectSchedule"],"desks":["armWatch"]}';
 
+      const reserved = "example/control,example/alias";
+
       const provider = ConfigProvider.fromEnvRecord({
+        MISCHIEF_ADMISSION_RESERVED_NAMES: reserved,
         MISCHIEF_FLEET_ADMISSION: "on",
         MISCHIEF_FLEET_DEFAULTS: defaults,
       });
@@ -132,6 +136,9 @@ it.effect(
       const configuration = yield* decodeConfiguration(prepared.configuration);
       expect(configuration.vars.MISCHIEF_FLEET_ADMISSION).toBe("on");
       expect(configuration.vars.MISCHIEF_FLEET_DEFAULTS).toBe(defaults);
+      expect(configuration.vars.MISCHIEF_ADMISSION_RESERVED_NAMES).toBe(
+        reserved
+      );
       expect(configuration.durable_objects.bindings).toEqual(bindingsWithWatch);
       expect(configuration.migrations).toEqual(migrationsWithWatch);
       expect(prepared.bundle).toMatch(/export \{[^}]*\bFleetDirectory\b/u);

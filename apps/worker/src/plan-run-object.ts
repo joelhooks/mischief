@@ -77,6 +77,7 @@ export interface Env {
   readonly FLEET_DIRECTORY?: DurableObjectNamespace<FleetDirectory>;
   readonly MISCHIEF_FLEET_ADMISSION?: string;
   readonly MISCHIEF_FLEET_DEFAULTS?: string;
+  readonly MISCHIEF_ADMISSION_RESERVED_NAMES?: string;
   readonly WATCH?: DurableObjectNamespace<WatchObject>;
   readonly MISCHIEF_WATCH_HTTP_HOSTS?: string;
   readonly DESK_WAKER?: DurableObjectNamespace<DeskWaker>;

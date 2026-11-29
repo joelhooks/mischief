@@ -8,6 +8,7 @@ import { OBJECT_HEADER } from "../../src/postbox-mail.js";
 import worker from "../../src/worker.js";
 
 export {
+  DeskWaker,
   PlanRun,
   Schedule,
   Postbox,

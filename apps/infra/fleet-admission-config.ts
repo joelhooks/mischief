@@ -1,6 +1,7 @@
 import { Config, Effect, Schema } from "effect";
 
 import {
+  DEFAULT_ADMISSION_RESERVED_NAMES,
   DEFAULT_FLEET_GRANTS,
   FleetDefaults,
 } from "../worker/src/fleet-defaults.ts";
@@ -22,5 +23,13 @@ export const fleetAdmissionVars = Effect.gen(function* fleetAdmissionVars() {
     });
   }
 
-  return { MISCHIEF_FLEET_ADMISSION: mode, MISCHIEF_FLEET_DEFAULTS: defaults };
+  const reserved = yield* Config.String(
+    "MISCHIEF_ADMISSION_RESERVED_NAMES"
+  ).pipe(Config.withDefault(DEFAULT_ADMISSION_RESERVED_NAMES));
+
+  return {
+    MISCHIEF_FLEET_ADMISSION: mode,
+    MISCHIEF_FLEET_DEFAULTS: defaults,
+    MISCHIEF_ADMISSION_RESERVED_NAMES: reserved,
+  };
 });

@@ -326,6 +326,12 @@ it.live(
       const underscore = yield* freshCaller("example.ops_team-desk.pi");
       const switchboard = yield* freshCaller("switchboard");
       const phone = yield* freshCaller("joel-iphone");
+
+      const reserved = yield* Effect.forEach(
+        ["operator", "ship", "mischief.worker.pi", "fixture-system"],
+        (name) => freshCaller(name)
+      );
+
       const alarmTarget = yield* freshCaller("sample.desk.pi");
       const otherDesk = yield* freshCaller("another.desk.pi");
 
@@ -337,6 +343,7 @@ it.live(
         underscore,
         switchboard,
         phone,
+        ...reserved,
         alarmTarget,
         otherDesk,
       ]);
@@ -348,6 +355,7 @@ it.live(
         fleetAdmission: "on",
         fleetDefaults: "",
         holdAlarmTo: "sample/desk",
+        admissionReservedNames: "fixture-system",
         mailReach: JSON.stringify({ [desk.did]: ["example/worker"] }),
         watchMail: mail,
         watchOwners: [],
@@ -364,6 +372,11 @@ it.live(
 
       expect((yield* spec(world, switchboard)).status).toBe(401);
       expect((yield* spec(world, phone)).status).toBe(401);
+
+      for (const caller of reserved) {
+        expect((yield* spec(world, caller)).status).toBe(401);
+      }
+
       expect((yield* spec(world, alarmTarget)).status).toBe(401);
       expect(mail.queries).toEqual([]);
 
@@ -394,6 +407,28 @@ it.live(
       expect(accepted.map(({ status }) => status)).toEqual([
         200, 200, 200, 200, 200, 200,
       ]);
+      expect(
+        (yield* postStored(
+          world,
+          "inspectDeskWake",
+          { name: "another/desk" },
+          desk
+        )).status
+      ).toBe(403);
+      expect(
+        (yield* postStored(
+          world,
+          "inspectDeskWake",
+          { name: "example/ops-desk2" },
+          desk
+        )).body
+      ).toMatchObject({ state: "asleep" });
+      expect(
+        (yield* postStored(world, "thinkStatus", {}, desk)).body
+      ).toMatchObject({ host: { model: "redacted", wired: false } });
+      expect(
+        (yield* postStored(world, "thinkStatus", {}, listed)).body
+      ).toMatchObject({ host: { model: "faux", wired: true } });
       expect((yield* spec(world, bare)).status).toBe(200);
       const armed = yield* postStored(world, "armWatch", own, desk);
       expect(armed.status).toBe(200);
@@ -490,9 +525,31 @@ it.live(
       expect(
         (yield* postStored(world, "reviseRun", revision, desk)).status
       ).toBe(422);
+
+      const foreignRevision = {
+        ...revision,
+        plan: {
+          ...questionPlan,
+          envelope: { ...questionPlan.envelope, names: ["another/desk"] },
+        },
+      };
+
+      const refusedRevision = yield* postStored(
+        world,
+        "reviseRun",
+        foreignRevision,
+        worker
+      );
+
+      expect(refusedRevision.status).toBe(403);
+      expect(JSON.stringify(refusedRevision.body)).toContain("outside caller");
+      expect(
+        (yield* postStored(world, "extendRun", { runId, maxSteps: 99 }, worker))
+          .status
+      ).toBe(403);
       expect(
         (yield* postStored(world, "pauseRun", { runId }, worker)).status
-      ).toBe(200);
+      ).toBe(403);
       expect((yield* post(world, "resumeRun", { runId }, worker)).status).toBe(
         200
       );
@@ -577,10 +634,14 @@ it.live(
 
       expect(
         (yield* postStored(world, "deliverReply", verdict, desk)).status
-      ).toBe(422);
+      ).toBe(403);
       expect(
-        (yield* post(world, "deliverReply", verdict, worker)).body
-      ).toMatchObject({ status: "done" });
+        (yield* postStored(world, "deliverReply", verdict, worker)).status
+      ).toBe(403);
+      expect(
+        (yield* postStored(world, "inspectRun", { runId: judgeRun }, worker))
+          .body
+      ).toMatchObject({ status: "waiting-for-reply" });
 
       const malformed = yield* postStored(
         world,
@@ -751,6 +812,50 @@ it.live(
 );
 
 it.live(
+  "custom fleet defaults replace built-ins; invalid defaults fail closed",
+  () =>
+    Effect.gen(function* customDefaults() {
+      const desk = yield* freshCaller("custom.desk.pi");
+      const mail = yield* mailboxFixture([desk]);
+      const bundle = yield* mailPolicyBundle;
+
+      const custom = yield* prepare(30_000, [], undefined, {
+        bundle,
+        fleetAdmission: "on",
+        fleetDefaults: '{"everyone":["openApi"],"desks":[]}',
+        watchMail: mail,
+      });
+
+      const logs: string[] = [];
+      yield* start(custom, logs);
+      expect((yield* spec(custom, desk)).status).toBe(200);
+      expect((yield* postStored(custom, "thinkStatus", {}, desk)).status).toBe(
+        403
+      );
+
+      const invalid = yield* prepare(30_000, [], undefined, {
+        bundle,
+        fleetAdmission: "on",
+        fleetDefaults: '{"everyone":["deliverReply"],"desks":[]}',
+        watchMail: mail,
+      });
+
+      yield* start(invalid);
+      expect((yield* spec(invalid, desk)).status).toBe(503);
+      expect((yield* spec(invalid, invalid.driver)).status).toBe(200);
+      const captured = logs.join("");
+      expect(captured).toMatch(
+        /Fleet caller admitted[^\n]*name: 'custom\/desk'[^\n]*reason: 'verified and granted'/u
+      );
+      expect(captured).toMatch(
+        /Fleet caller refused[^\n]*name: 'custom\/desk'[^\n]*reason: 'not granted'/u
+      );
+      expect(captured).not.toContain("publicKeyJwk");
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
   "production cannot probe Rat King while registration is pending",
   () =>
     Effect.gen(function* pending() {
@@ -776,12 +881,12 @@ it.live(
 );
 
 it.live(
-  "a rotated key refetches once and a subsequent retirement invalidates its cache",
+  "a rotated key refetches once and rejected signatures cannot spend another lookup",
   () =>
     Effect.gen(function* rotation() {
       const caller = yield* freshCaller("rotate.desk.pi");
       const rotated = yield* freshCaller("rotate.desk.pi");
-      const afterRetirement = yield* freshCaller("rotate.desk.pi");
+      const rejected = yield* freshCaller("rotate.desk.pi");
       const mail = yield* mailboxFixture([caller]);
       const bundle = yield* mailPolicyBundle;
 
@@ -797,15 +902,17 @@ it.live(
       expect((yield* spec(world, rotated)).status).toBe(200);
       expect((yield* spec(world, rotated)).status).toBe(200);
       expect(mail.mailboxWakes).toEqual([caller.did, rotated.did]);
-      mail.retiredNames.add("rotate/desk");
-      expect((yield* spec(world, afterRetirement)).status).toBe(401);
-      expect((yield* spec(world, rotated)).status).toBe(401);
+
+      for (let i = 0; i < 12; i += 1) {
+        expect((yield* spec(world, rejected)).status).toBe(401);
+      }
+
+      expect((yield* spec(world, rotated)).status).toBe(200);
       expect(mail.queries).toEqual([
         "rotate/desk",
         caller.did,
         "rotate/desk",
         rotated.did,
-        "rotate/desk",
       ]);
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000

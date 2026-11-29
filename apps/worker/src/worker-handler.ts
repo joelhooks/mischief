@@ -1,9 +1,5 @@
 // @effect-diagnostics asyncFunction:off -- the Worker's fetch handler is a Promise API.
-import {
-  peonCapabilityNames,
-  runCapabilities,
-  watchCapabilityNames,
-} from "@mischief/core";
+import { peonCapabilityNames, watchCapabilityNames } from "@mischief/core";
 import { mischiefApiSpec } from "@mischief/plan-run";
 import { Documents, staticResolver } from "@rat-king/mailbox-client/auth";
 import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
@@ -25,7 +21,11 @@ import {
   SCHEDULE_CAPABILITIES,
   scheduleIdOf,
 } from "./schedule-address.js";
-import { authenticate, NSID_PREFIX } from "./service-auth.js";
+import {
+  authenticate,
+  CachedKeyRejected,
+  NSID_PREFIX,
+} from "./service-auth.js";
 import type { AuthRefused } from "./service-auth.js";
 import { thinkStatusHttp } from "./think-status-http.js";
 import { thinkTelemetry } from "./think-telemetry.js";
@@ -62,15 +62,19 @@ const fleetDecision = (name: string, reason?: string) => {
   Effect.runSync(
     Effect.logInfo(
       reason === undefined ? "Fleet caller admitted" : "Fleet caller refused"
-    ).pipe(Effect.annotateLogs({ name, reason }))
+    ).pipe(
+      Effect.annotateLogs({ name, reason: reason ?? "verified and granted" })
+    )
   );
 };
 
-const RUN_CONTROL: ReadonlySet<string> = new Set(
-  runCapabilities.flatMap(({ contract }) =>
-    contract.name === "submitPlan" ? [] : [contract.name]
-  )
-);
+const RUN_CONTROL: ReadonlySet<string> = new Set([
+  "inspectRun",
+  "answerRun",
+  "abortRun",
+  "resumeRun",
+  "reviseRun",
+]);
 
 const fleetCapabilityRefusal = (
   config: string | undefined,
@@ -151,7 +155,7 @@ const admit = async (
 
   const caller =
     Result.isFailure(first) &&
-    first.failure.signatureRejected === true &&
+    first.failure instanceof CachedKeyRejected &&
     cachedFor !== undefined
       ? await attempt(cachedFor)
       : first;
@@ -163,7 +167,13 @@ const admit = async (
       fleetDecision(fleetName, "service authentication failed");
     }
 
-    return { refusal: refused(caller.failure) };
+    return {
+      refusal: refused(
+        caller.failure instanceof CachedKeyRejected
+          ? caller.failure.refusal
+          : caller.failure
+      ),
+    };
   }
 
   if (resolved !== undefined) {
@@ -188,6 +198,11 @@ const admit = async (
 
   return { fleetName, issuer: caller.success.iss };
 };
+
+const reachChecked = (capability: string, fleet: boolean) =>
+  capability === "submitPlan" ||
+  capability === "createSchedule" ||
+  (fleet && capability === "reviseRun");
 
 declare const __BUNDLE_COMMIT__: string;
 
@@ -253,7 +268,7 @@ export default {
     }
 
     if (capability === "inspectDeskWake") {
-      return await serveDeskWake(request, env, issuer);
+      return await serveDeskWake(request, env, issuer, fleetName);
     }
 
     if (watchCapabilityNames.has(capability)) {
@@ -270,6 +285,7 @@ export default {
           cliproxyKey: env.MISCHIEF_CLIPROXY_KEY,
           cliproxyUrl: env.MISCHIEF_CLIPROXY_URL,
           model: env.MISCHIEF_MODEL,
+          redactHost: fleetName !== undefined,
           readDay: (day) =>
             Effect.promise(
               async () =>
@@ -296,7 +312,7 @@ export default {
     const body = await request.text();
     const fleetMail = fleetName !== undefined;
 
-    if (capability === "submitPlan" || capability === "createSchedule") {
+    if (reachChecked(capability, fleetMail)) {
       const reason = submissionReachReason(
         issuer,
         body,

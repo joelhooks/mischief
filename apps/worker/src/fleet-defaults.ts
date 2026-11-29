@@ -35,6 +35,9 @@ export const DEFAULT_FLEET_GRANTS = JSON.stringify({
   desks: ["armWatch"],
 });
 
+export const DEFAULT_ADMISSION_RESERVED_NAMES =
+  "claude-bridge-owner,cliproxy-owner,joel-iphone,mailbox,operator,pennywise-owner,rubicon-fitness-owner,servo,ship,switchboard,titan";
+
 const DESK = /^[a-z0-9-]+\/(?:[a-z0-9-]+-)?desk[0-9]*$/u;
 
 export const fleetGrants = (config: string | undefined, name: string) =>

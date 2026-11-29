@@ -8,7 +8,7 @@ import type { FleetPeer } from "../src/fleet-lookup-cache.js";
 
 const missing = { reason: "unknown", status: 401 } as const;
 
-const publicPeer = (id: string): FleetPeer => ({
+const publicPeer = (id: string) => ({
   document: {
     authentication: [],
     id,
@@ -80,7 +80,7 @@ it.effect.prop(
 );
 
 it.effect.prop(
-  "cold misses consume a shared burst budget and refill at four per second",
+  "cold misses consume a shared burst budget and refill at two per second",
   {
     extras: Arbitrary.schema(
       Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 48 }))
@@ -100,29 +100,29 @@ it.effect.prop(
         () => now
       );
 
-      for (let index = 0; index < 16 + extras; index += 1) {
+      for (let index = 0; index < 8 + extras; index += 1) {
         const did = `burst-${index}`;
 
         const result = yield* Effect.promise(
           async () => await directory.peer(did, did)
         );
 
-        expect(result.source).toBe(index < 16 ? "lookup" : "busy");
+        expect(result.source).toBe(index < 8 ? "lookup" : "busy");
       }
 
-      expect(calls).toBe(16);
+      expect(calls).toBe(8);
       expect(
         (yield* Effect.promise(
           async () => await directory.peer("burst-0", "burst-0")
         )).source
       ).toBe("cache");
-      now = 249;
+      now = 499;
       expect(
         (yield* Effect.promise(
           async () => await directory.peer("refill", "refill")
         )).source
       ).toBe("busy");
-      now = 250;
+      now = 500;
       expect(
         (yield* Effect.promise(
           async () => await directory.peer("refill", "refill")
@@ -133,7 +133,58 @@ it.effect.prop(
           async () => await directory.peer("extra", "extra")
         )).source
       ).toBe("busy");
-      expect(calls).toBe(17);
+      expect(calls).toBe(9);
+    })
+);
+
+it.effect.prop(
+  "verified replacements keep the one-minute refresh cooldown",
+  {
+    retries: Arbitrary.schema(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 40 }))
+    ),
+  },
+  ({ retries }) =>
+    Effect.gen(function* cooldown() {
+      const did = "rotate";
+      const { document } = publicPeer(did);
+      let now = 100;
+      let calls = 0;
+
+      const directory = fleetLookupCache(
+        async () => {
+          calls += 1;
+
+          return await Promise.resolve(publicPeer(did));
+        },
+        () => now
+      );
+
+      directory.verified(document, 600_000);
+      expect(
+        (yield* Effect.promise(
+          async () => await directory.peer(did, did, 600_000)
+        )).source
+      ).toBe("lookup");
+      directory.verified(document, 600_100);
+      now = 60_099;
+
+      for (let index = 0; index < retries; index += 1) {
+        expect(
+          (yield* Effect.promise(
+            async () => await directory.peer(did, did, 600_100)
+          )).source
+        ).toBe("cache");
+      }
+
+      expect(calls).toBe(1);
+      now = 60_100;
+      expect(
+        (yield* Effect.promise(
+          async () => await directory.peer(did, did, 600_100)
+        )).source
+      ).toBe("lookup");
+      expect(calls).toBe(2);
     })
 );
 

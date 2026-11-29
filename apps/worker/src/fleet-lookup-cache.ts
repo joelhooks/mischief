@@ -13,9 +13,11 @@ const MAX_ENTRIES = 1024;
 
 const LOOKUP_LIMIT = 4;
 
-const COLD_BURST = 16;
+const COLD_BURST = 8;
 
-const REFILL_MS = 250;
+const REFILL_MS = 500;
+
+const REFRESH_COOLDOWN_MS = 60_000;
 
 export const fleetLookupCache = (
   lookup: (did: string, name: string) => Promise<FleetPeer>,
@@ -23,7 +25,11 @@ export const fleetLookupCache = (
 ) => {
   const cache = new Map<
     string,
-    { readonly expiresAt: number; readonly peer: FleetPeer }
+    {
+      readonly expiresAt: number;
+      readonly peer: FleetPeer;
+      refreshAfter?: number;
+    }
   >();
 
   const inFlight = new Map<
@@ -46,6 +52,7 @@ export const fleetLookupCache = (
       return;
     }
 
+    const refreshAfter = entries.get(did)?.refreshAfter;
     entries.delete(did);
 
     if (entries.size >= MAX_ENTRIES) {
@@ -56,7 +63,12 @@ export const fleetLookupCache = (
       }
     }
 
-    entries.set(did, { expiresAt, peer });
+    entries.set(
+      did,
+      refreshAfter === undefined
+        ? { expiresAt, peer }
+        : { expiresAt, peer, refreshAfter }
+    );
   };
 
   let tokens = COLD_BURST;
@@ -87,7 +99,7 @@ export const fleetLookupCache = (
     if (
       cached !== undefined &&
       cached.expiresAt > now() &&
-      cached.expiresAt !== refresh
+      (cached.expiresAt !== refresh || (cached.refreshAfter ?? 0) > now())
     ) {
       return {
         peer: cached.peer,
@@ -110,6 +122,10 @@ export const fleetLookupCache = (
         },
         source: "busy",
       };
+    }
+
+    if (cached !== undefined && cached.expiresAt === refresh) {
+      cached.refreshAfter = now() + REFRESH_COOLDOWN_MS;
     }
 
     const settled = lookup(did, name)

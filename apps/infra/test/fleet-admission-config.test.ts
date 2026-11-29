@@ -25,8 +25,10 @@ it.effect(
         yield* vars({
           MISCHIEF_FLEET_ADMISSION: "on",
           MISCHIEF_FLEET_DEFAULTS: custom,
+          MISCHIEF_ADMISSION_RESERVED_NAMES: "fixture/operator",
         })
       ).toEqual({
+        MISCHIEF_ADMISSION_RESERVED_NAMES: "fixture/operator",
         MISCHIEF_FLEET_ADMISSION: "on",
         MISCHIEF_FLEET_DEFAULTS: custom,
       });

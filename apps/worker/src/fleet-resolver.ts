@@ -8,6 +8,7 @@ import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
 import { Effect, Option } from "effect";
 
 import { ephemeralClass } from "./ephemeral-name.js";
+import { DEFAULT_ADMISSION_RESERVED_NAMES } from "./fleet-defaults.js";
 import { FLEET_DIRECTORY } from "./fleet-directory-object.js";
 import { canonicalName } from "./fleet-names.js";
 import type { Env } from "./plan-run-object.js";
@@ -39,15 +40,21 @@ const refused = (
     Effect.andThen(Effect.fail(fleetRefusal(status, reason, source === "busy")))
   );
 
-const needsExplicitEntry = (name: string, alarms: string | undefined) => {
+const needsExplicitEntry = (name: string, env: Env) => {
   const canonical = canonicalName(name);
 
   return (
-    canonical === "switchboard" ||
-    canonical === "joel-iphone" ||
-    alarms
-      ?.split(",")
-      .some((target) => canonicalName(target.trim()) === canonical) === true
+    canonical === "mischief/worker" ||
+    [
+      DEFAULT_ADMISSION_RESERVED_NAMES,
+      env.MISCHIEF_ADMISSION_RESERVED_NAMES,
+      env.MISCHIEF_HOLD_ALARM_TO,
+    ].some(
+      (names) =>
+        names
+          ?.split(",")
+          .some((target) => canonicalName(target.trim()) === canonical) === true
+    )
   );
 };
 
@@ -81,7 +88,7 @@ export const fleetResolver = (
         );
       }
 
-      if (needsExplicitEntry(name.value, env.MISCHIEF_HOLD_ALARM_TO)) {
+      if (needsExplicitEntry(name.value, env)) {
         return yield* refused(
           name.value,
           401,

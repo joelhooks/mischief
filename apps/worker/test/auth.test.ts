@@ -6,6 +6,11 @@ import * as Arbitrary from "effect/Arbitrary";
 import { FetchHttpClient } from "effect/http";
 
 import {
+  AuthRefused,
+  CachedKeyRejected,
+  serviceAuthRefusal,
+} from "../src/service-auth.js";
+import {
   bearer,
   freshCaller,
   MISCHIEF_DID,
@@ -15,6 +20,27 @@ import {
   start,
 } from "./workerd.js";
 import type { Caller, Workerd } from "./workerd.js";
+
+it("classifies verification failures by phase and error code, not their prose", () => {
+  const request = {
+    audience: "synthetic",
+    authorization: null,
+    lxm: "synthetic",
+  };
+
+  const failure = {
+    error: "AuthRequired",
+    message: "signature bytes did not verify",
+    status: 401,
+  };
+
+  expect(serviceAuthRefusal(request, true, failure)).toBeInstanceOf(
+    CachedKeyRejected
+  );
+  expect(serviceAuthRefusal(request, false, failure)).toBeInstanceOf(
+    AuthRefused
+  );
+});
 
 const P256_ORDER =
   0xff_ff_ff_ff_00_00_00_00_ff_ff_ff_ff_ff_ff_ff_ff_bc_e6_fa_ad_a7_17_9e_84_f3_b9_ca_c2_fc_63_25_51n;

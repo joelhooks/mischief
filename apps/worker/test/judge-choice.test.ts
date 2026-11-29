@@ -90,7 +90,9 @@ it.live.prop(
   },
   ({ cases }) =>
     Effect.gen(function* judgeChoice() {
-      const world = yield* prepare(30_000);
+      const world = yield* prepare(30_000, [], undefined, {
+        driverName: "shadow.judge.pi",
+      });
 
       yield* start(world);
 

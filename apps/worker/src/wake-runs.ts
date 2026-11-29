@@ -10,7 +10,7 @@ import type { SqlStorage } from "@mischief/plan-run";
 import { Effect, Option, Schema } from "effect";
 
 import { withDeadline } from "./call-deadline.js";
-import { fleetMailOnly, markFleetMail } from "./fleet-mail-policy.js";
+import { markFleetMail } from "./fleet-mail-policy.js";
 import { OBJECT_HEADER, objectOf } from "./postbox-mail.js";
 
 export const SUBMIT_WAIT_MS = 5000;
@@ -85,7 +85,8 @@ const unanswered = (
 export const wakeRuns = <Id>(
   objects: RunObjects<Id>,
   storage: SqlStorage,
-  keepAlive: (pending: Promise<unknown>) => void
+  keepAlive: (pending: Promise<unknown>) => void,
+  selfOnly: () => boolean = () => false
 ): WakeRuns["Service"] => {
   const scheduleFor = Effect.suspend(() =>
     Option.match(objectOf(storage), {
@@ -120,7 +121,7 @@ export const wakeRuns = <Id>(
               "content-type": "application/json",
               [OBJECT_HEADER]: `${owner}/${runId}`,
             }),
-            fleetMailOnly(storage)
+            selfOnly()
           ),
           method: "POST",
         })

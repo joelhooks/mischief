@@ -33,14 +33,12 @@ export const scheduleNotices = (ports: NoticePorts) =>
           callerMailOnce(ports)(scheduleId, target, key, text),
       }).pipe(
         Effect.andThen(
-          ports.selfOnly?.() === true
-            ? Effect.void
-            : mailOnce(ports)(
-                scheduleId,
-                "pi-durable/desk",
-                Option.contains(to, "pi-durable/desk") ? key : `${key}:desk`,
-                text
-              )
+          mailOnce(ports)(
+            scheduleId,
+            "pi-durable/desk",
+            Option.contains(to, "pi-durable/desk") ? key : `${key}:desk`,
+            text
+          )
         )
       );
     },

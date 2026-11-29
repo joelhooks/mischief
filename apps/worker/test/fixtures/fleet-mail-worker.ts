@@ -1,3 +1,8 @@
+import { Layer } from "effect";
+
+import { FleetDirectory as Directory } from "../../src/fleet-directory-object.js";
+import { lookupFleetPeer } from "../../src/fleet-peer.js";
+import { FleetRegistration } from "../../src/fleet-registration.js";
 import { OBJECT_HEADER } from "../../src/postbox-mail.js";
 // @effect-diagnostics asyncFunction:off -- This workerd test fixture calls Durable Objects through fetch.
 import worker from "../../src/worker.js";
@@ -8,8 +13,14 @@ export {
   Postbox,
   ServiceTokenLedger,
   CallerThinks,
-  FleetDirectory,
+  WatchObject,
 } from "../../src/worker.js";
+
+export class FleetDirectory extends Directory {
+  protected override readonly registration = Layer.succeed(FleetRegistration, {
+    peer: (did, name) => lookupFleetPeer(this.env, did, name),
+  });
+}
 
 export default {
   async fetch(request: Request, env: Parameters<typeof worker.fetch>[1]) {

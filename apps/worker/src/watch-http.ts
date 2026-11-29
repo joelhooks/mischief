@@ -138,7 +138,14 @@ const watchServices = (
         );
       }),
     listWatches: (input) =>
-      grant.pipe(Effect.flatMap((binding) => listWatches(binding, input))),
+      grant.pipe(
+        Effect.flatMap((binding) =>
+          listWatches(
+            binding,
+            fleetName === undefined ? input : { ...input, owner }
+          )
+        )
+      ),
     inspectWatch: ({ watchId }) =>
       grant.pipe(
         Effect.flatMap((binding) =>

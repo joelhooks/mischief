@@ -79,6 +79,64 @@ it.effect.prop(
     })
 );
 
+it.effect.prop(
+  "cold misses consume a shared burst budget and refill at four per second",
+  {
+    extras: Arbitrary.schema(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 48 }))
+    ),
+  },
+  ({ extras }) =>
+    Effect.gen(function* bucket() {
+      let now = 0;
+      let calls = 0;
+
+      const directory = fleetLookupCache(
+        async () => {
+          calls += 1;
+
+          return await Promise.resolve(missing);
+        },
+        () => now
+      );
+
+      for (let index = 0; index < 16 + extras; index += 1) {
+        const did = `burst-${index}`;
+
+        const result = yield* Effect.promise(
+          async () => await directory.peer(did, did)
+        );
+
+        expect(result.source).toBe(index < 16 ? "lookup" : "busy");
+      }
+
+      expect(calls).toBe(16);
+      expect(
+        (yield* Effect.promise(
+          async () => await directory.peer("burst-0", "burst-0")
+        )).source
+      ).toBe("cache");
+      now = 249;
+      expect(
+        (yield* Effect.promise(
+          async () => await directory.peer("refill", "refill")
+        )).source
+      ).toBe("busy");
+      now = 250;
+      expect(
+        (yield* Effect.promise(
+          async () => await directory.peer("refill", "refill")
+        )).source
+      ).toBe("lookup");
+      expect(
+        (yield* Effect.promise(
+          async () => await directory.peer("extra", "extra")
+        )).source
+      ).toBe("busy");
+      expect(calls).toBe(17);
+    })
+);
+
 it.effect(
   "expires negative decisions after one minute and public documents after ten",
   () =>

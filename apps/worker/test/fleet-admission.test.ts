@@ -44,6 +44,13 @@ const mailboxFixture = (documents: readonly Caller[]) =>
     });
 
     const queries: string[] = [];
+    const mailboxWakes: string[] = [];
+    const sent: string[] = [];
+    const retiredNames = new Set(["retired"]);
+
+    const peers = new Map(
+      documents.map((caller) => [caller.did, caller.document])
+    );
 
     const authorizations: {
       readonly authorization: string | null;
@@ -67,7 +74,7 @@ const mailboxFixture = (documents: readonly Caller[]) =>
       if (nsid === RESOLVE_NAME) {
         queries.push(name);
 
-        if (name === "retired") {
+        if (retiredNames.has(name)) {
           response.writeHead(410).end(JSON.stringify({ error: "Retired" }));
 
           return;
@@ -97,6 +104,25 @@ const mailboxFixture = (documents: readonly Caller[]) =>
         return;
       }
 
+      if (nsid.endsWith(".send")) {
+        request.setEncoding("utf-8");
+        let body = "";
+        request.on("data", (chunk: string) => {
+          body += chunk;
+        });
+        request.on("end", () => {
+          sent.push(body);
+          response.writeHead(409).end(
+            JSON.stringify({
+              error: "Conflict",
+              message: "Already accepted in the fixture",
+            })
+          );
+        });
+
+        return;
+      }
+
       if (nsid !== GET_PEER) {
         response.writeHead(404).end("{}");
 
@@ -105,9 +131,7 @@ const mailboxFixture = (documents: readonly Caller[]) =>
 
       queries.push(did ?? "");
 
-      const document = documents.find(
-        (candidate) => candidate.did === did
-      )?.document;
+      const document = did === null ? undefined : peers.get(did);
 
       if (did === "did:web:timeout.ratking-fleet.invalid") {
         return;
@@ -123,12 +147,12 @@ const mailboxFixture = (documents: readonly Caller[]) =>
       }
 
       if (document === undefined) {
-        response
-          .writeHead(404)
-          .end(JSON.stringify({ error: "DocumentNotFound" }));
+        response.writeHead(404).end(JSON.stringify({ error: "NotRegistered" }));
 
         return;
       }
+
+      mailboxWakes.push(document.id);
 
       if (did === "did:web:mismatch.ratking-fleet.invalid") {
         response.end(
@@ -154,7 +178,21 @@ const mailboxFixture = (documents: readonly Caller[]) =>
         return;
       }
 
-      response.end(JSON.stringify({ document }));
+      response.end(
+        JSON.stringify({
+          document: {
+            ...document,
+            keyAgreement: [`${document.id}#encryption`],
+            verificationMethod: [
+              ...document.verificationMethod,
+              ...document.verificationMethod.map((method) => ({
+                ...method,
+                id: `${document.id}#encryption`,
+              })),
+            ],
+          },
+        })
+      );
     });
 
     const port = yield* Effect.acquireRelease(
@@ -203,7 +241,16 @@ const mailboxFixture = (documents: readonly Caller[]) =>
       )
     );
 
-    return { identity, port, queries, verifyTokens };
+    return {
+      identity,
+      port,
+      queries,
+      verifyTokens,
+      mailboxWakes,
+      retiredNames,
+      peers,
+      sent,
+    };
   });
 
 const spec = (world: Workerd, caller: Caller) =>
@@ -239,6 +286,20 @@ const questionPlan = {
   },
 };
 
+const judgePlan = {
+  ...questionPlan,
+  machine: {
+    ...questionPlan.machine,
+    states: {
+      ...questionPlan.machine.states,
+      question: {
+        meta: { step: { kind: "judge", question: "Finish the plan?" } },
+        on: { no: { target: "done" }, yes: { target: "done" } },
+      },
+    },
+  },
+};
+
 const watch = {
   condition: {
     type: "peon",
@@ -264,6 +325,9 @@ it.live(
       const bareDeskSuffix = yield* freshCaller("worker-desk");
       const underscore = yield* freshCaller("example.ops_team-desk.pi");
       const switchboard = yield* freshCaller("switchboard");
+      const phone = yield* freshCaller("joel-iphone");
+      const alarmTarget = yield* freshCaller("sample.desk.pi");
+      const otherDesk = yield* freshCaller("another.desk.pi");
 
       const mail = yield* mailboxFixture([
         desk,
@@ -272,11 +336,18 @@ it.live(
         bareDeskSuffix,
         underscore,
         switchboard,
+        phone,
+        alarmTarget,
+        otherDesk,
       ]);
 
+      const bundle = yield* mailPolicyBundle;
+
       const world = yield* prepare(30_000, [listed], undefined, {
+        bundle,
         fleetAdmission: "on",
         fleetDefaults: "",
+        holdAlarmTo: "sample/desk",
         mailReach: JSON.stringify({ [desk.did]: ["example/worker"] }),
         watchMail: mail,
         watchOwners: [],
@@ -292,6 +363,8 @@ it.live(
       expect(mail.queries).toEqual([]);
 
       expect((yield* spec(world, switchboard)).status).toBe(401);
+      expect((yield* spec(world, phone)).status).toBe(401);
+      expect((yield* spec(world, alarmTarget)).status).toBe(401);
       expect(mail.queries).toEqual([]);
 
       const badAudience = yield* bearer(desk, "openApi", {
@@ -335,6 +408,29 @@ it.live(
       expect(
         (yield* postStored(world, "inspectWatch", { watchId }, desk)).status
       ).toBe(200);
+
+      const other = yield* postStored(
+        world,
+        "armWatch",
+        { ...watch, notify: { to: ["another/desk"], cc: [] } },
+        otherDesk
+      );
+
+      const otherId = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ watchId: Schema.String })
+      )(other.body);
+
+      expect(
+        (yield* postStored(
+          world,
+          "listWatches",
+          { owner: otherDesk.did },
+          desk
+        )).body
+      ).toMatchObject({ watches: [{ watchId }] });
+      expect(
+        (yield* postStored(world, "inspectWatch", otherId, desk)).body
+      ).toMatchObject({ code: "NotOwner" });
       expect(
         (yield* postStored(
           world,
@@ -387,6 +483,23 @@ it.live(
         )).status
       ).toBe(200);
 
+      const revision = { runId, plan: questionPlan, dryRun: true };
+      expect(
+        (yield* postStored(world, "reviseRun", revision, worker)).status
+      ).toBe(200);
+      expect(
+        (yield* postStored(world, "reviseRun", revision, desk)).status
+      ).toBe(422);
+      expect(
+        (yield* postStored(world, "pauseRun", { runId }, worker)).status
+      ).toBe(200);
+      expect((yield* post(world, "resumeRun", { runId }, worker)).status).toBe(
+        200
+      );
+      expect(
+        (yield* postStored(world, "resumeRun", { runId }, desk)).status
+      ).toBe(422);
+
       const foreignAnswer = yield* postStored(
         world,
         "answerRun",
@@ -435,7 +548,7 @@ it.live(
         const response = yield* postStored(
           world,
           capability,
-          { escalateTo: "example/worker" },
+          { escalateTo: "example/worker", plan: questionPlan },
           desk
         );
 
@@ -443,11 +556,51 @@ it.live(
         expect(JSON.stringify(response.body)).toContain("outside caller");
       }
 
+      const judgeRun = "fleet-shadow-judge";
+      expect(
+        (yield* post(
+          world,
+          "submitPlan",
+          { plan: judgePlan, judge: "shadow", runId: judgeRun },
+          worker
+        )).body
+      ).toMatchObject({
+        status: "waiting-for-reply",
+        awaiting: [{ to: "shadow/judge" }],
+      });
+
+      const verdict = {
+        body: '{"choice":"yes"}',
+        from: "shadow/judge",
+        replyTo: `${judgeRun}/question#1`,
+      };
+
+      expect(
+        (yield* postStored(world, "deliverReply", verdict, desk)).status
+      ).toBe(422);
+      expect(
+        (yield* post(world, "deliverReply", verdict, worker)).body
+      ).toMatchObject({ status: "done" });
+
+      const malformed = yield* postStored(
+        world,
+        "submitPlan",
+        { runId: "null-recipient", plan: questionPlan, escalateTo: null },
+        desk
+      );
+
+      expect(malformed.status).toBe(403);
+      expect(JSON.stringify(malformed.body)).toContain(
+        "recipients are malformed"
+      );
+
       expect(mail.queries).toEqual([
         "example/ops-desk2",
         desk.did,
         "reserved-test",
         bare.did,
+        "another/desk",
+        otherDesk.did,
         "example/worker",
         worker.did,
         "worker-desk",
@@ -456,6 +609,47 @@ it.live(
         underscore.did,
       ]);
       yield* mail.verifyTokens;
+      expect(mail.sent).toEqual([]);
+      const to = "example/ops-desk2";
+
+      const askPlan = {
+        ...questionPlan,
+        envelope: { ...questionPlan.envelope, names: [to] },
+        machine: {
+          ...questionPlan.machine,
+          states: {
+            ...questionPlan.machine.states,
+            question: {
+              meta: {
+                step: {
+                  kind: "ask",
+                  to,
+                  message: "Is this ready?",
+                  writes: "reply",
+                },
+              },
+              on: { replied: { target: "done" } },
+            },
+          },
+        },
+      };
+
+      const ask = yield* post(
+        world,
+        "submitPlan",
+        { runId: "self-ask", plan: askPlan },
+        desk
+      );
+
+      expect(
+        ask.body,
+        JSON.stringify([ask.body, mail.queries, mail.sent.length])
+      ).toMatchObject({
+        status: "waiting-for-reply",
+        awaiting: [{ to }],
+      });
+      expect(mail.sent).toHaveLength(1);
+      expect(mail.sent[0]).toContain(desk.did);
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
 );
@@ -557,6 +751,67 @@ it.live(
 );
 
 it.live(
+  "production cannot probe Rat King while registration is pending",
+  () =>
+    Effect.gen(function* pending() {
+      const desk = yield* freshCaller("example.desk.pi");
+      const mail = yield* mailboxFixture([desk]);
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+      const result = yield* spec(world, desk);
+      expect(result.status).toBe(503);
+      expect(JSON.stringify(result.body)).toContain(
+        "pending Rat King's no-wake registration lookup"
+      );
+      expect(mail.queries).toEqual([]);
+      expect(mail.mailboxWakes).toEqual([]);
+      expect((yield* spec(world, world.driver)).status).toBe(200);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "a rotated key refetches once and a subsequent retirement invalidates its cache",
+  () =>
+    Effect.gen(function* rotation() {
+      const caller = yield* freshCaller("rotate.desk.pi");
+      const rotated = yield* freshCaller("rotate.desk.pi");
+      const afterRetirement = yield* freshCaller("rotate.desk.pi");
+      const mail = yield* mailboxFixture([caller]);
+      const bundle = yield* mailPolicyBundle;
+
+      const world = yield* prepare(30_000, [], undefined, {
+        bundle,
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+      expect((yield* spec(world, caller)).status).toBe(200);
+      mail.peers.set(rotated.did, rotated.document);
+      expect((yield* spec(world, rotated)).status).toBe(200);
+      expect((yield* spec(world, rotated)).status).toBe(200);
+      expect(mail.mailboxWakes).toEqual([caller.did, rotated.did]);
+      mail.retiredNames.add("rotate/desk");
+      expect((yield* spec(world, afterRetirement)).status).toBe(401);
+      expect((yield* spec(world, rotated)).status).toBe(401);
+      expect(mail.queries).toEqual([
+        "rotate/desk",
+        caller.did,
+        "rotate/desk",
+        rotated.did,
+        "rotate/desk",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
   "the Worker fails closed on unavailable, invalid, unknown and retired peers; ephemeral and flag-off requests never look up a peer",
   () =>
     Effect.gen(function* refuses() {
@@ -583,7 +838,10 @@ it.live(
         watchMail: mail,
       });
 
+      const bundle = yield* mailPolicyBundle;
+
       const on = yield* prepare(30_000, [], undefined, {
+        bundle,
         fleetAdmission: "on",
         watchMail: mail,
       });
@@ -620,6 +878,8 @@ it.live(
       }
 
       expect(mail.queries).not.toContain(retired.did);
+      expect(mail.mailboxWakes).not.toContain(unknown.did);
+      expect(mail.mailboxWakes).toContain(mismatch.did);
       const count = mail.queries.length;
       expect((yield* spec(on, unknown)).status).toBe(401);
       expect(mail.queries).toHaveLength(count);

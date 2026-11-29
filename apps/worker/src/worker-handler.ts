@@ -1,5 +1,9 @@
 // @effect-diagnostics asyncFunction:off -- the Worker's fetch handler is a Promise API.
-import { peonCapabilityNames, watchCapabilityNames } from "@mischief/core";
+import {
+  peonCapabilityNames,
+  runCapabilities,
+  watchCapabilityNames,
+} from "@mischief/core";
 import { mischiefApiSpec } from "@mischief/plan-run";
 import { Documents, staticResolver } from "@rat-king/mailbox-client/auth";
 import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
@@ -9,6 +13,7 @@ import { serveDeskWake } from "./desk-waker-http.js";
 import { fleetGrants } from "./fleet-defaults.js";
 import { markFleetMail, submissionReachReason } from "./fleet-mail-policy.js";
 import { fleetResolver } from "./fleet-resolver.js";
+import type { ResolvedFleetPeer } from "./fleet-resolver.js";
 import { servePeon } from "./peon-http.js";
 import type { Env } from "./plan-run-object.js";
 import { OBJECT_HEADER } from "./postbox-mail.js";
@@ -34,11 +39,12 @@ const CallersFromJson = Schema.fromJsonString(Documents);
 const servicesFor = (
   env: Env,
   callers: DocumentsValue,
-  onResolved: (name: string, remember: () => Promise<void>) => void
+  onResolved: (peer: ResolvedFleetPeer) => void,
+  refresh?: number
 ) =>
   Layer.merge(
     env.MISCHIEF_FLEET_ADMISSION === "on"
-      ? fleetResolver(env, callers, onResolved)
+      ? fleetResolver(env, callers, onResolved, refresh)
       : staticResolver(callers),
     replayLedger((issuer) => env.SERVICE_TOKENS.getByName(issuer), READ_ONLY)
   );
@@ -46,7 +52,10 @@ const servicesFor = (
 const refused = (error: AuthRefused) =>
   Response.json(
     { error: error.reason },
-    { status: error.unavailable === true ? 503 : 401 }
+    {
+      status: error.unavailable === true ? 503 : 401,
+      headers: error.busy === true ? { "Retry-After": "1" } : {},
+    }
   );
 
 const fleetDecision = (name: string, reason?: string) => {
@@ -57,13 +66,11 @@ const fleetDecision = (name: string, reason?: string) => {
   );
 };
 
-const RUN_CONTROL: ReadonlySet<string> = new Set([
-  "answerRun",
-  "abortRun",
-  "reviseRun",
-  "deliverReply",
-  "resumeRun",
-]);
+const RUN_CONTROL: ReadonlySet<string> = new Set(
+  runCapabilities.flatMap(({ contract }) =>
+    contract.name === "submitPlan" ? [] : [contract.name]
+  )
+);
 
 const fleetCapabilityRefusal = (
   config: string | undefined,
@@ -113,22 +120,41 @@ const admit = async (
   callers: DocumentsValue,
   capability: string
 ) => {
-  let resolved: { name: string; remember: () => Promise<void> } | undefined;
+  let resolved: ResolvedFleetPeer | undefined;
 
-  const caller = await Effect.runPromise(
+  const verify = () =>
     authenticate({
       audience: `${did}#mischief`,
       authorization: request.headers.get("authorization"),
       lxm: `${NSID_PREFIX}${capability}`,
-    }).pipe(
-      Effect.result,
-      Effect.provide(
-        servicesFor(env, callers, (name, remember) => {
-          resolved = { name, remember };
-        })
+    });
+
+  const attempt = async (refresh?: number) =>
+    await Effect.runPromise(
+      verify().pipe(
+        Effect.result,
+        Effect.provide(
+          servicesFor(
+            env,
+            callers,
+            (peer) => {
+              resolved = peer;
+            },
+            refresh
+          )
+        )
       )
-    )
-  );
+    );
+
+  const first = await attempt();
+  const cachedFor = resolved?.cachedFor;
+
+  const caller =
+    Result.isFailure(first) &&
+    first.failure.signatureRejected === true &&
+    cachedFor !== undefined
+      ? await attempt(cachedFor)
+      : first;
 
   const fleetName = resolved?.name;
 

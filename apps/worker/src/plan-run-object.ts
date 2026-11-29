@@ -49,11 +49,7 @@ import {
   mailOnce,
 } from "./escalation.js";
 import type { FleetDirectory } from "./fleet-directory-object.js";
-import {
-  fleetMailOnly,
-  rememberFleetMail,
-  submissionReachReason,
-} from "./fleet-mail-policy.js";
+import { fleetMailPolicy, submissionReachReason } from "./fleet-mail-policy.js";
 import {
   fixJudgeAtFirstSubmit,
   forgetUnlessStored,
@@ -179,6 +175,7 @@ const judgeFor = (env: Env, storage: DurableObjectStorage) => {
 };
 
 export class PlanRun extends DurableObject<Env> {
+  private readonly fleetMail = fleetMailPolicy(this.ctx.storage);
   private readonly runtime: Runtime;
 
   constructor(
@@ -277,7 +274,7 @@ export class PlanRun extends DurableObject<Env> {
 
     const mailPorts = {
       mailReach: () => env.MISCHIEF_MAIL_REACH,
-      selfOnly: () => fleetMailOnly(ctx.storage),
+      selfOnly: this.fleetMail.selfOnly,
       objectName: () => objectOf(ctx.storage),
       postbox,
       storage: ctx.storage,
@@ -377,7 +374,7 @@ export class PlanRun extends DurableObject<Env> {
         reachableMail(
           () => objectOf(ctx.storage),
           () => env.MISCHIEF_MAIL_REACH,
-          () => fleetMailOnly(ctx.storage)
+          this.fleetMail.selfOnly
         ).pipe(
           Layer.provide(
             env.MISCHIEF_IDENTITY === undefined || env.MISCHIEF_IDENTITY === ""
@@ -415,7 +412,7 @@ export class PlanRun extends DurableObject<Env> {
       return await this.runtime.fetch(request);
     }
 
-    rememberFleetMail(this.ctx.storage, request);
+    this.fleetMail.remember(request);
     const body = await request.clone().text();
     const object = objectOf(this.ctx.storage);
 
@@ -427,7 +424,7 @@ export class PlanRun extends DurableObject<Env> {
           name.slice(0, name.lastIndexOf("/")),
           body,
           this.env.MISCHIEF_MAIL_REACH,
-          fleetMailOnly(this.ctx.storage)
+          this.fleetMail.selfOnly()
         ),
     });
 

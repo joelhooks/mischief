@@ -30,15 +30,20 @@ export const authenticate = Effect.fn("Mischief.authenticate")(
     }).pipe(
       Effect.catchTag("XrpcFailure", (failure) =>
         failure.error === "FleetAdmissionUnavailable" ||
+        failure.error === "FleetAdmissionBusy" ||
         failure.error === "FleetAdmissionRefused"
           ? Effect.fail(
               new AuthRefused({
                 reason: failure.message ?? failure.error,
-                unavailable: failure.error === "FleetAdmissionUnavailable",
+                unavailable: failure.status === 503,
+                busy: failure.error === "FleetAdmissionBusy",
               })
             )
           : Effect.fail(
               new AuthRefused({
+                signatureRejected:
+                  failure.error === "AuthRequired" &&
+                  failure.message === "AuthRequired",
                 reason: `${failure.message ?? failure.error} (this request calls ${request.lxm} on ${request.audience}). ${MINT}`,
               })
             )

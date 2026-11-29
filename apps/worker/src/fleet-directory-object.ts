@@ -4,16 +4,19 @@ import { DurableObject } from "cloudflare:workers";
 import { Effect, Result } from "effect";
 
 import { fleetLookupCache } from "./fleet-lookup-cache.js";
-import { lookupFleetPeer } from "./fleet-peer.js";
+import { FleetRegistration } from "./fleet-registration.js";
 import type { Env } from "./plan-run-object.js";
 
 export const FLEET_DIRECTORY = "fleet-admission";
 
 export class FleetDirectory extends DurableObject<Env> {
+  protected readonly registration = FleetRegistration.pending;
+
   private readonly lookup = fleetLookupCache(
     async (did, name) =>
       await Effect.runPromise(
-        lookupFleetPeer(this.env, did, name).pipe(
+        FleetRegistration.use(({ peer }) => peer(did, name)).pipe(
+          Effect.provide(this.registration),
           Effect.result,
           Effect.map((result) =>
             Result.isSuccess(result)
@@ -25,8 +28,8 @@ export class FleetDirectory extends DurableObject<Env> {
     Date.now
   );
 
-  async peer(did: string, name: string) {
-    return await this.lookup.peer(did, name);
+  async peer(did: string, name: string, refresh?: number) {
+    return await this.lookup.peer(did, name, refresh);
   }
 
   verified(document: typeof Document.Type, expiresAt: number) {

@@ -13,6 +13,10 @@ const MAX_ENTRIES = 1024;
 
 const LOOKUP_LIMIT = 4;
 
+const COLD_BURST = 16;
+
+const REFILL_MS = 250;
+
 export const fleetLookupCache = (
   lookup: (did: string, name: string) => Promise<FleetPeer>,
   now: () => number
@@ -55,16 +59,41 @@ export const fleetLookupCache = (
     entries.set(did, { expiresAt, peer });
   };
 
-  const peer = async (did: string, name: string) => {
+  let tokens = COLD_BURST;
+  let last = now();
+
+  const charge = () => {
+    const at = Math.max(last, now());
+    tokens = Math.min(COLD_BURST, tokens + (at - last) / REFILL_MS);
+    last = at;
+
+    if (tokens < 1) {
+      return false;
+    }
+
+    tokens -= 1;
+
+    return true;
+  };
+
+  const peer = async (did: string, name: string, refresh?: number) => {
     const cached = cache.get(did);
     const negative = negatives.get(did);
 
-    if (cached !== undefined && cached.expiresAt > now()) {
-      return { peer: cached.peer, source: "cache" };
-    }
-
     if (negative !== undefined && negative.expiresAt > now()) {
       return { peer: negative.peer, source: "cache" };
+    }
+
+    if (
+      cached !== undefined &&
+      cached.expiresAt > now() &&
+      cached.expiresAt !== refresh
+    ) {
+      return {
+        peer: cached.peer,
+        cachedFor: cached.expiresAt,
+        source: "cache",
+      };
     }
 
     const pending = inFlight.get(did);
@@ -73,10 +102,10 @@ export const fleetLookupCache = (
       return { ...(await pending), source: "single-flight" };
     }
 
-    if (inFlight.size >= LOOKUP_LIMIT) {
+    if (inFlight.size >= LOOKUP_LIMIT || !charge()) {
       return {
         peer: {
-          reason: "Rat King lookups are at capacity",
+          reason: "Mischief's local fleet lookup capacity is busy",
           status: 503 as const,
         },
         source: "busy",
@@ -88,6 +117,7 @@ export const fleetLookupCache = (
         const expiresAt = now() + PUBLIC_TTL_MS;
 
         if ("status" in result && result.status === 401) {
+          cache.delete(did);
           remember(negatives, did, result, now() + REFUSED_TTL_MS);
         }
 
@@ -105,7 +135,9 @@ export const fleetLookupCache = (
   return {
     peer,
     verified: (document: typeof Document.Type, expiresAt: number) => {
-      remember(cache, document.id, { document }, expiresAt);
+      if ((negatives.get(document.id)?.expiresAt ?? 0) <= now()) {
+        remember(cache, document.id, { document }, expiresAt);
+      }
     },
   };
 };

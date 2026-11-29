@@ -9,16 +9,24 @@ import { Effect, Option } from "effect";
 
 import { ephemeralClass } from "./ephemeral-name.js";
 import { FLEET_DIRECTORY } from "./fleet-directory-object.js";
+import { canonicalName } from "./fleet-names.js";
 import type { Env } from "./plan-run-object.js";
 
-const fleetRefusal = (status: 401 | 503, reason: string) =>
+const fleetRefusal = (status: 401 | 503, reason: string, busy = false) =>
   new ServiceAuthFailure({
-    error:
-      status === 503 ? "FleetAdmissionUnavailable" : "FleetAdmissionRefused",
-    message: `${reason}. ${status === 503 ? "Check Rat King and retry with a fresh signed request" : "Use a registered, non-ephemeral fleet identity and retry with a fresh signed request"}.`,
+    error: busy ? "FleetAdmissionBusy" : refusalCode(status),
+    message: `${reason}. ${retryGuide(status)}.`,
     response: {},
     status,
   });
+
+const refusalCode = (status: 401 | 503) =>
+  status === 503 ? "FleetAdmissionUnavailable" : "FleetAdmissionRefused";
+
+const retryGuide = (status: 401 | 503) =>
+  status === 503
+    ? "Wait, then retry with a fresh signed request"
+    : "Use a registered, non-ephemeral fleet identity and retry with a fresh signed request";
 
 const refused = (
   name: string,
@@ -28,13 +36,32 @@ const refused = (
 ) =>
   Effect.logInfo("Fleet caller refused").pipe(
     Effect.annotateLogs({ name, reason, source }),
-    Effect.andThen(Effect.fail(fleetRefusal(status, reason)))
+    Effect.andThen(Effect.fail(fleetRefusal(status, reason, source === "busy")))
   );
+
+const needsExplicitEntry = (name: string, alarms: string | undefined) => {
+  const canonical = canonicalName(name);
+
+  return (
+    canonical === "switchboard" ||
+    canonical === "joel-iphone" ||
+    alarms
+      ?.split(",")
+      .some((target) => canonicalName(target.trim()) === canonical) === true
+  );
+};
+
+export interface ResolvedFleetPeer {
+  readonly name: string;
+  readonly cachedFor: number | undefined;
+  readonly remember: () => Promise<void>;
+}
 
 export const fleetResolver = (
   env: Env,
   callers: DocumentsValue,
-  onResolved: (name: string, remember: () => Promise<void>) => void
+  onResolved: (peer: ResolvedFleetPeer) => void,
+  refresh?: number
 ) =>
   documentResolver(
     Effect.fn("FleetAdmission.resolve")(function* resolve(did) {
@@ -54,11 +81,11 @@ export const fleetResolver = (
         );
       }
 
-      if (name.value === "switchboard") {
+      if (needsExplicitEntry(name.value, env.MISCHIEF_HOLD_ALARM_TO)) {
         return yield* refused(
           name.value,
           401,
-          "switchboard needs an explicit caller entry",
+          "operator names need an explicit caller entry",
           "name"
         );
       }
@@ -78,7 +105,9 @@ export const fleetResolver = (
         catch: () =>
           fleetRefusal(503, "Mischief's fleet directory did not answer"),
         try: async () =>
-          await directory.getByName(FLEET_DIRECTORY).peer(did, name.value),
+          await directory
+            .getByName(FLEET_DIRECTORY)
+            .peer(did, name.value, refresh),
       }).pipe(
         Effect.timeoutOrElse({
           duration: 5000,
@@ -111,12 +140,16 @@ export const fleetResolver = (
 
       const { document } = result.peer;
 
-      onResolved(name.value, async () => {
-        if ("expiresAt" in result && result.expiresAt !== undefined) {
-          await directory
-            .getByName(FLEET_DIRECTORY)
-            .verified(document, result.expiresAt);
-        }
+      onResolved({
+        name: name.value,
+        cachedFor: "cachedFor" in result ? result.cachedFor : undefined,
+        remember: async () => {
+          if ("expiresAt" in result && result.expiresAt !== undefined) {
+            await directory
+              .getByName(FLEET_DIRECTORY)
+              .verified(document, result.expiresAt);
+          }
+        },
       });
 
       return document;

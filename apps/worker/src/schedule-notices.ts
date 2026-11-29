@@ -7,6 +7,7 @@ import { nameFor } from "./fleet-names.js";
 import type { PostboxRpc } from "./postbox-mail.js";
 
 export interface NoticePorts {
+  readonly selfOnly?: () => boolean;
   readonly mailReach?: () => string | undefined;
   readonly objectName: () => Option.Option<string>;
   readonly postbox: () => Pick<PostboxRpc, "seal" | "send">;
@@ -32,12 +33,14 @@ export const scheduleNotices = (ports: NoticePorts) =>
           callerMailOnce(ports)(scheduleId, target, key, text),
       }).pipe(
         Effect.andThen(
-          mailOnce(ports)(
-            scheduleId,
-            "pi-durable/desk",
-            Option.contains(to, "pi-durable/desk") ? key : `${key}:desk`,
-            text
-          )
+          ports.selfOnly?.() === true
+            ? Effect.void
+            : mailOnce(ports)(
+                scheduleId,
+                "pi-durable/desk",
+                Option.contains(to, "pi-durable/desk") ? key : `${key}:desk`,
+                text
+              )
         )
       );
     },

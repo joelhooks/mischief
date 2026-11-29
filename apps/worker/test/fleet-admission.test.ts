@@ -3,19 +3,23 @@ import { createServer } from "node:http";
 
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
+import { UnknownRun } from "@mischief/core";
 import {
   authenticateClaims,
   ReplayAuthority,
   staticResolver,
 } from "@rat-king/mailbox-client/auth";
-import { Clock, Effect, Layer, Schema } from "effect";
-import { FetchHttpClient } from "effect/http";
+import { Clock, Effect, FileSystem, Layer, Path, Schema } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { build } from "esbuild";
 
 import { GET_PEER, RESOLVE_NAME } from "../src/fleet-peer.js";
+import { OBJECT_HEADER } from "../src/postbox-mail.js";
 import {
   bearer,
   freshCaller,
   getJson,
+  post,
   postStored,
   prepare,
   start,
@@ -109,7 +113,10 @@ const mailboxFixture = (documents: readonly Caller[]) =>
         return;
       }
 
-      if (did === "did:web:lookup-error.ratking-fleet.invalid") {
+      if (
+        did === "did:web:lookup-error.ratking-fleet.invalid" &&
+        queries.filter((entry) => entry === did).length === 1
+      ) {
         response.writeHead(502).end("{}");
 
         return;
@@ -206,6 +213,32 @@ const spec = (world: Workerd, caller: Caller) =>
     )
   );
 
+const questionPlan = {
+  defaults: { agent: {} },
+  envelope: {
+    maxAgents: 1,
+    maxDepth: 3,
+    maxSteps: 10,
+    maxThinking: "low",
+    models: ["sol"],
+    names: [],
+    thresholds: { judge: 0.8 },
+  },
+  goal: "Wait for an owner answer",
+  id: "owner-question",
+  machine: {
+    id: "owner-question",
+    initial: "question",
+    states: {
+      done: { type: "final" },
+      question: {
+        meta: { step: { kind: "ask-joel", question: "Finish the plan?" } },
+        on: { no: { target: "done" }, yes: { target: "done" } },
+      },
+    },
+  },
+};
+
 const watch = {
   condition: {
     type: "peon",
@@ -228,10 +261,22 @@ it.live(
       const listed = yield* freshCaller("listed.desk.pi");
       const worker = yield* freshCaller("example.worker.pi");
       const bare = yield* freshCaller("reserved-test");
-      const mail = yield* mailboxFixture([desk, worker, bare]);
+      const bareDeskSuffix = yield* freshCaller("worker-desk");
+      const underscore = yield* freshCaller("example.ops_team-desk.pi");
+      const switchboard = yield* freshCaller("switchboard");
+
+      const mail = yield* mailboxFixture([
+        desk,
+        worker,
+        bare,
+        bareDeskSuffix,
+        underscore,
+        switchboard,
+      ]);
 
       const world = yield* prepare(30_000, [listed], undefined, {
         fleetAdmission: "on",
+        fleetDefaults: "",
         mailReach: JSON.stringify({ [desk.did]: ["example/worker"] }),
         watchMail: mail,
         watchOwners: [],
@@ -246,25 +291,78 @@ it.live(
       ).toMatchObject({ code: "NotGranted" });
       expect(mail.queries).toEqual([]);
 
-      const [wrongKey, ...accepted] = yield* Effect.all(
-        [
-          spec(world, { ...desk, key: worker.key }),
-          ...Array.from({ length: 6 }, () => spec(world, desk)),
-        ],
+      expect((yield* spec(world, switchboard)).status).toBe(401);
+      expect(mail.queries).toEqual([]);
+
+      const badAudience = yield* bearer(desk, "openApi", {
+        aud: "did:web:wrong.example.invalid#mischief",
+      });
+
+      expect((yield* getJson(world, "/openapi.json", badAudience)).status).toBe(
+        401
+      );
+      expect(mail.queries).toEqual([]);
+      const forged = { ...desk, key: worker.key };
+      expect((yield* spec(world, forged)).status).toBe(401);
+      expect((yield* spec(world, forged)).status).toBe(401);
+      expect(mail.queries).toEqual([
+        "example/ops-desk2",
+        desk.did,
+        "example/ops-desk2",
+        desk.did,
+      ]);
+      mail.queries.length = 0;
+
+      const accepted = yield* Effect.all(
+        Array.from({ length: 6 }, () => spec(world, desk)),
         { concurrency: "unbounded" }
       );
 
-      expect(
-        wrongKey?.status,
-        JSON.stringify([wrongKey?.body, mail.queries])
-      ).toBe(401);
       expect(accepted.map(({ status }) => status)).toEqual([
         200, 200, 200, 200, 200, 200,
       ]);
       expect((yield* spec(world, bare)).status).toBe(200);
-      expect((yield* postStored(world, "armWatch", own, desk)).status).toBe(
-        200
+      const armed = yield* postStored(world, "armWatch", own, desk);
+      expect(armed.status).toBe(200);
+
+      const { watchId } = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ watchId: Schema.String })
+      )(armed.body);
+
+      expect(
+        (yield* postStored(world, "listWatches", {}, desk)).body
+      ).toMatchObject({ watches: [{ watchId }] });
+      expect(
+        (yield* postStored(world, "inspectWatch", { watchId }, desk)).status
+      ).toBe(200);
+      expect(
+        (yield* postStored(
+          world,
+          "cancelWatch",
+          { watchId, requestId: "cancel-fleet" },
+          desk
+        )).status
+      ).toBe(200);
+
+      const second = yield* postStored(
+        world,
+        "armWatch",
+        { ...own, requestId: "fleet-watch-complete" },
+        desk
       );
+
+      const complete = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ watchId: Schema.String })
+      )(second.body);
+
+      expect(
+        (yield* postStored(
+          world,
+          "completeWatch",
+          { ...complete, requestId: "complete-fleet" },
+          desk
+        )).status
+      ).toBe(200);
       expect(
         (yield* postStored(
           world,
@@ -273,9 +371,59 @@ it.live(
           desk
         )).body
       ).toMatchObject({ code: "NotGranted" });
-      expect((yield* postStored(world, "armWatch", own, worker)).status).toBe(
-        403
+
+      for (const caller of [worker, bareDeskSuffix, underscore]) {
+        const refused = yield* postStored(world, "listWatches", {}, caller);
+        expect(refused.body).toMatchObject({ error: "NotGranted" });
+      }
+
+      const runId = "fleet-owner-run";
+      expect(
+        (yield* post(
+          world,
+          "submitPlan",
+          { runId, plan: questionPlan },
+          worker
+        )).status
+      ).toBe(200);
+
+      const foreignAnswer = yield* postStored(
+        world,
+        "answerRun",
+        { runId, reply: "yes" },
+        desk
       );
+
+      const foreignAbort = yield* postStored(
+        world,
+        "abortRun",
+        { runId },
+        desk
+      );
+
+      expect(
+        (yield* Schema.decodeUnknownEffect(UnknownRun)(foreignAnswer.body))
+          .runId
+      ).toBe(runId);
+      expect(
+        (yield* Schema.decodeUnknownEffect(UnknownRun)(foreignAbort.body)).runId
+      ).toBe(runId);
+      expect(
+        (yield* post(world, "answerRun", { runId, reply: "yes" }, worker)).body
+      ).toMatchObject({ status: "done" });
+      const aborted = "fleet-owner-abort";
+      expect(
+        (yield* post(
+          world,
+          "submitPlan",
+          { runId: aborted, plan: questionPlan },
+          worker
+        )).status
+      ).toBe(200);
+      expect(
+        (yield* postStored(world, "abortRun", { runId: aborted }, worker))
+          .status
+      ).toBe(200);
       expect((yield* postStored(world, "spawnPeon", {}, worker)).status).toBe(
         403
       );
@@ -302,8 +450,108 @@ it.live(
         bare.did,
         "example/worker",
         worker.did,
+        "worker-desk",
+        bareDeskSuffix.did,
+        "example/ops_team-desk",
+        underscore.did,
       ]);
       yield* mail.verifyTokens;
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+const mailPolicyBundle = Effect.gen(function* buildMailFixture() {
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const dir = yield* fs.makeTempDirectoryScoped();
+  const outfile = path.join(dir, "mail-worker.js");
+  yield* Effect.promise(
+    // @effect-diagnostics-next-line asyncFunction:off -- esbuild exposes a Promise API.
+    async () =>
+      await build({
+        bundle: true,
+        conditions: ["workerd", "worker", "browser", "import"],
+        define: { __BUNDLE_COMMIT__: '"test"', __BUNDLE_VERSION__: '"test"' },
+        entryPoints: [
+          path.resolve(import.meta.dirname, "fixtures/fleet-mail-worker.ts"),
+        ],
+        external: ["cloudflare:*", "node:*"],
+        format: "esm",
+        logLevel: "warning",
+        mainFields: ["module", "main"],
+        outfile,
+        platform: "neutral",
+      })
+  );
+
+  return outfile;
+});
+
+it.live(
+  "fleet-created runs and schedules keep self-only mail inside their objects without an admission header",
+  () =>
+    Effect.gen(function* selfOnlyObjects() {
+      const desk = yield* freshCaller("example.desk.pi");
+      const mail = yield* mailboxFixture([desk]);
+      const bundle = yield* mailPolicyBundle;
+
+      const world = yield* prepare(30_000, [], undefined, {
+        bundle,
+        fleetAdmission: "on",
+        watchMail: mail,
+        mailReach: JSON.stringify({
+          [desk.did]: ["example/desk", "example/worker"],
+        }),
+      });
+
+      yield* start(world);
+
+      const objectRequest = (
+        capability: string,
+        id: string,
+        payload: Schema.Json
+      ) =>
+        HttpClientRequest.post(
+          `http://127.0.0.1:${world.port}/test/${capability}`
+        ).pipe(
+          HttpClientRequest.setHeader(OBJECT_HEADER, `${desk.did}/${id}`),
+          HttpClientRequest.bodyJsonUnsafe(payload),
+          HttpClient.execute,
+          Effect.flatMap((response) =>
+            response.text.pipe(
+              Effect.map((body) => ({ body, status: response.status }))
+            )
+          )
+        );
+
+      for (const [capability, input] of [
+        ["submitPlan", { plan: questionPlan, runId: "policy" }],
+        [
+          "createSchedule",
+          {
+            plan: questionPlan,
+            scheduleId: "policy",
+            every: "1 minute",
+            maxWakes: 1,
+          },
+        ],
+      ] as const) {
+        expect((yield* postStored(world, capability, input, desk)).status).toBe(
+          200
+        );
+
+        for (const recipient of ["example/worker", "shadow/judge"]) {
+          const direct = yield* objectRequest(capability, "policy", {
+            ...input,
+            escalateTo: recipient,
+          });
+
+          expect(direct.status).toBe(403);
+          expect(direct.body).toContain(
+            "Fleet admission permits only the caller's own name"
+          );
+        }
+      }
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
 );
@@ -324,6 +572,7 @@ it.live(
 
       const mail = yield* mailboxFixture([
         retired,
+        failing,
         redirected,
         mismatch,
         privateKey,
@@ -374,6 +623,8 @@ it.live(
       const count = mail.queries.length;
       expect((yield* spec(on, unknown)).status).toBe(401);
       expect(mail.queries).toHaveLength(count);
+      expect((yield* spec(on, failing)).status).toBe(200);
+      expect(mail.queries.slice(count)).toEqual(["lookup-error", failing.did]);
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
 );

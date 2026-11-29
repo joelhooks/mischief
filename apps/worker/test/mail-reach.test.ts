@@ -132,6 +132,68 @@ it.effect.prop(
     })
 );
 
+it.effect.prop(
+  "fleet mail permits only self even for queued envelopes and shadow recipients",
+  {
+    encrypted: Arbitrary.schema(Schema.Boolean),
+    target: Arbitrary.schema(
+      Schema.Literals(["agent-graph/driver", "shadow/judge", "other/desk"])
+    ),
+  },
+  ({ encrypted, target }) =>
+    Effect.gen(function* fleetMail() {
+      const allowed = target === "agent-graph/driver";
+
+      const recipientDid = allowed
+        ? DID
+        : `did:web:${target.replace("/", ".")}.pi.ratking-fleet.invalid`;
+
+      const sealed = {
+        envelope: JSON.stringify(
+          encrypted ? { aad: { recipientDid } } : { to: target }
+        ),
+        messageId: "pending",
+      };
+
+      const sent: string[] = [];
+
+      const layer = reachableMail(
+        () => Option.some(OBJECT),
+        () => JSON.stringify({ [DID]: [target] }),
+        () => true
+      ).pipe(
+        Layer.provide(
+          Layer.succeed(
+            Mail,
+            Mail.of({
+              seal: () => Effect.succeed(sealed),
+              send: (_call, message) =>
+                Effect.sync(() => {
+                  sent.push(message.messageId);
+                }),
+            })
+          )
+        )
+      );
+
+      yield* Mail.use((mail) =>
+        Effect.gen(function* verifyReach() {
+          expect(
+            Result.isSuccess(
+              yield* Effect.result(
+                mail.seal({ ...CALL, message: "test", to: target })
+              )
+            )
+          ).toBe(allowed);
+          expect(
+            Result.isSuccess(yield* Effect.result(mail.send(CALL, sealed)))
+          ).toBe(allowed);
+          expect(sent).toEqual(allowed ? [sealed.messageId] : []);
+        })
+      ).pipe(Effect.provide(layer));
+    })
+);
+
 const planFor = (to: string, extra: readonly string[] = []) => ({
   defaults: { agent: {} },
   envelope: {

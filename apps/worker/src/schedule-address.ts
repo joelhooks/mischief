@@ -1,10 +1,14 @@
 import { Option, Schema } from "effect";
 
-export const SCHEDULE_CAPABILITIES: ReadonlySet<string> = new Set([
+export const ScheduleCapability = Schema.Literals([
   "createSchedule",
   "inspectSchedule",
   "completeSchedule",
 ]);
+
+export const SCHEDULE_CAPABILITIES: ReadonlySet<string> = new Set(
+  ScheduleCapability.literals
+);
 
 const decodeAddress = Schema.decodeUnknownOption(
   Schema.fromJsonString(

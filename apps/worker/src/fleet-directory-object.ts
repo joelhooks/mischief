@@ -1,4 +1,5 @@
 // @effect-diagnostics asyncFunction:off -- Durable Object RPC is a Promise API.
+import type { Document } from "@rat-king/mailbox-client/auth";
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Result } from "effect";
 
@@ -25,6 +26,10 @@ export class FleetDirectory extends DurableObject<Env> {
   );
 
   async peer(did: string, name: string) {
-    return await this.lookup(did, name);
+    return await this.lookup.peer(did, name);
+  }
+
+  verified(document: typeof Document.Type, expiresAt: number) {
+    this.lookup.verified(document, expiresAt);
   }
 }

@@ -17,7 +17,6 @@ import {
   redriveAttemptsLayer,
   stepKindsFrom,
   thinkConcurrencyLayer,
-  submitMailReachReason,
 } from "@mischief/core";
 import type { Callable, ThinkReceipt } from "@mischief/core";
 import { makePlanRun, mailOutboxSql } from "@mischief/plan-run";
@@ -50,6 +49,11 @@ import {
   mailOnce,
 } from "./escalation.js";
 import type { FleetDirectory } from "./fleet-directory-object.js";
+import {
+  fleetMailOnly,
+  rememberFleetMail,
+  submissionReachReason,
+} from "./fleet-mail-policy.js";
 import {
   fixJudgeAtFirstSubmit,
   forgetUnlessStored,
@@ -273,6 +277,7 @@ export class PlanRun extends DurableObject<Env> {
 
     const mailPorts = {
       mailReach: () => env.MISCHIEF_MAIL_REACH,
+      selfOnly: () => fleetMailOnly(ctx.storage),
       objectName: () => objectOf(ctx.storage),
       postbox,
       storage: ctx.storage,
@@ -371,7 +376,8 @@ export class PlanRun extends DurableObject<Env> {
         judgeFor(env, ctx.storage),
         reachableMail(
           () => objectOf(ctx.storage),
-          () => env.MISCHIEF_MAIL_REACH
+          () => env.MISCHIEF_MAIL_REACH,
+          () => fleetMailOnly(ctx.storage)
         ).pipe(
           Layer.provide(
             env.MISCHIEF_IDENTITY === undefined || env.MISCHIEF_IDENTITY === ""
@@ -409,6 +415,7 @@ export class PlanRun extends DurableObject<Env> {
       return await this.runtime.fetch(request);
     }
 
+    rememberFleetMail(this.ctx.storage, request);
     const body = await request.clone().text();
     const object = objectOf(this.ctx.storage);
 
@@ -416,10 +423,11 @@ export class PlanRun extends DurableObject<Env> {
       onNone: () =>
         "this run has no submitting caller identity. Resubmit it through the Worker so mail reach can be checked",
       onSome: (name) =>
-        submitMailReachReason(
+        submissionReachReason(
           name.slice(0, name.lastIndexOf("/")),
           body,
-          this.env.MISCHIEF_MAIL_REACH
+          this.env.MISCHIEF_MAIL_REACH,
+          fleetMailOnly(this.ctx.storage)
         ),
     });
 

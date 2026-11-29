@@ -32,7 +32,7 @@ it.effect.prop(
       const calls: string[] = [];
       const gate = Promise.withResolvers<FleetPeer>();
 
-      const lookup = fleetLookupCache(
+      const { peer: lookup } = fleetLookupCache(
         async (did) => {
           calls.push(did);
 
@@ -75,7 +75,7 @@ it.effect.prop(
       ).toEqual({ peer: missing, source: "cache" });
       expect(
         yield* Effect.promise(async () => await lookup("caller-4", "caller-4"))
-      ).toEqual({ peer: missing, source: "lookup" });
+      ).toMatchObject({ peer: missing, source: "lookup" });
     })
 );
 
@@ -85,7 +85,7 @@ it.effect(
     Effect.gen(function* expiry() {
       let now = 0;
 
-      const lookup = fleetLookupCache(
+      const { peer: lookup, verified } = fleetLookupCache(
         async (did) =>
           await Promise.resolve(did === "missing" ? missing : publicPeer(did)),
         () => now
@@ -95,6 +95,19 @@ it.effect(
         Effect.promise(async () => await lookup(did, did));
 
       expect((yield* read("public")).source).toBe("lookup");
+      const candidate = yield* read("public");
+      expect(candidate.source).toBe("lookup");
+
+      const proof = yield* "expiresAt" in candidate &&
+      "document" in candidate.peer
+        ? Effect.succeed({
+            document: candidate.peer.document,
+            expiresAt: candidate.expiresAt,
+          })
+        : Effect.die("expected an uncached public document");
+
+      verified(proof.document, proof.expiresAt);
+
       expect((yield* read("missing")).source).toBe("lookup");
 
       now = 59_999;

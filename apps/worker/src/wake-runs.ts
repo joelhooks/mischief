@@ -10,6 +10,7 @@ import type { SqlStorage } from "@mischief/plan-run";
 import { Effect, Option, Schema } from "effect";
 
 import { withDeadline } from "./call-deadline.js";
+import { fleetMailOnly, markFleetMail } from "./fleet-mail-policy.js";
 import { OBJECT_HEADER, objectOf } from "./postbox-mail.js";
 
 export const SUBMIT_WAIT_MS = 5000;
@@ -114,10 +115,13 @@ export const wakeRuns = <Id>(
       .fetch(
         new Request(`https://mischief.internal/${capability}`, {
           body: JSON.stringify(body),
-          headers: {
-            "content-type": "application/json",
-            [OBJECT_HEADER]: `${owner}/${runId}`,
-          },
+          headers: markFleetMail(
+            new Headers({
+              "content-type": "application/json",
+              [OBJECT_HEADER]: `${owner}/${runId}`,
+            }),
+            fleetMailOnly(storage)
+          ),
           method: "POST",
         })
       );

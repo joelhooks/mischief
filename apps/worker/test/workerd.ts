@@ -104,7 +104,8 @@ const configOf = (
   peonReaders: readonly string[],
   watchOwners: readonly string[] | undefined,
   watchMail: { readonly port: number; readonly identity: string } | undefined,
-  fleetAdmission: "on" | "off" | undefined
+  fleetAdmission: "on" | "off" | undefined,
+  fleetDefaults: string | undefined
 ) => `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
@@ -139,6 +140,7 @@ const worker :Workerd.Worker = (
     (name = "SCHEDULE", durableObjectNamespace = "Schedule"),
     (name = "CALLER_THINKS", durableObjectNamespace = "CallerThinks"),
     ${fleetAdmission === undefined ? "" : `(name = "FLEET_DIRECTORY", durableObjectNamespace = "FleetDirectory"), (name = "MISCHIEF_FLEET_ADMISSION", text = "${fleetAdmission}"),`}
+    ${fleetDefaults === undefined ? "" : `(name = "MISCHIEF_FLEET_DEFAULTS", text = ${JSON.stringify(fleetDefaults)}),`}
     ${watchOwners === undefined ? "" : '(name = "WATCH", durableObjectNamespace = "WatchObject"), (name = "MISCHIEF_WATCH_HTTP_HOSTS", text = "checks.example.invalid"),'}
     ${
       boxPort === undefined
@@ -202,6 +204,7 @@ export const prepare = (
   options: {
     readonly bundle?: string;
     readonly fleetAdmission?: "on" | "off";
+    readonly fleetDefaults?: string;
     readonly stepKinds?: string;
     readonly mayMail?: readonly string[];
     readonly mailReach?: string;
@@ -252,7 +255,8 @@ export const prepare = (
         options.peonReaders ?? [],
         options.watchOwners,
         options.watchMail,
-        options.fleetAdmission
+        options.fleetAdmission,
+        options.fleetDefaults
       ) + (boxPort === undefined ? "" : boxConfig)
     );
 

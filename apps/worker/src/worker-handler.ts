@@ -1,9 +1,5 @@
 // @effect-diagnostics asyncFunction:off -- the Worker's fetch handler is a Promise API.
-import {
-  peonCapabilityNames,
-  submitMailReachReason,
-  watchCapabilityNames,
-} from "@mischief/core";
+import { peonCapabilityNames, watchCapabilityNames } from "@mischief/core";
 import { mischiefApiSpec } from "@mischief/plan-run";
 import { Documents, staticResolver } from "@rat-king/mailbox-client/auth";
 import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
@@ -11,6 +7,7 @@ import { Effect, Layer, Option, Result, Schema } from "effect";
 
 import { serveDeskWake } from "./desk-waker-http.js";
 import { fleetGrants } from "./fleet-defaults.js";
+import { markFleetMail, submissionReachReason } from "./fleet-mail-policy.js";
 import { fleetResolver } from "./fleet-resolver.js";
 import { servePeon } from "./peon-http.js";
 import type { Env } from "./plan-run-object.js";
@@ -37,7 +34,7 @@ const CallersFromJson = Schema.fromJsonString(Documents);
 const servicesFor = (
   env: Env,
   callers: DocumentsValue,
-  onResolved: (name: string) => void
+  onResolved: (name: string, remember: () => Promise<void>) => void
 ) =>
   Layer.merge(
     env.MISCHIEF_FLEET_ADMISSION === "on"
@@ -60,6 +57,14 @@ const fleetDecision = (name: string, reason?: string) => {
   );
 };
 
+const RUN_CONTROL: ReadonlySet<string> = new Set([
+  "answerRun",
+  "abortRun",
+  "reviseRun",
+  "deliverReply",
+  "resumeRun",
+]);
+
 const fleetCapabilityRefusal = (
   config: string | undefined,
   name: string,
@@ -79,7 +84,11 @@ const fleetCapabilityRefusal = (
     );
   }
 
-  if (!grants.value.has(capability)) {
+  if (
+    !grants.value.has(capability) &&
+    !(grants.value.has("armWatch") && watchCapabilityNames.has(capability)) &&
+    !(grants.value.has("inspectRun") && RUN_CONTROL.has(capability))
+  ) {
     fleetDecision(name, "not granted");
 
     return Response.json(
@@ -104,7 +113,7 @@ const admit = async (
   callers: DocumentsValue,
   capability: string
 ) => {
-  let fleetName: string | undefined;
+  let resolved: { name: string; remember: () => Promise<void> } | undefined;
 
   const caller = await Effect.runPromise(
     authenticate({
@@ -114,12 +123,14 @@ const admit = async (
     }).pipe(
       Effect.result,
       Effect.provide(
-        servicesFor(env, callers, (name) => {
-          fleetName = name;
+        servicesFor(env, callers, (name, remember) => {
+          resolved = { name, remember };
         })
       )
     )
   );
+
+  const fleetName = resolved?.name;
 
   if (Result.isFailure(caller)) {
     if (fleetName !== undefined) {
@@ -129,10 +140,18 @@ const admit = async (
     return { refusal: refused(caller.failure) };
   }
 
-  if (fleetName !== undefined) {
+  if (resolved !== undefined) {
+    try {
+      await resolved.remember();
+    } catch {
+      Effect.runSync(
+        Effect.logWarning("Verified fleet document was not cached")
+      );
+    }
+
     const refusal = fleetCapabilityRefusal(
       env.MISCHIEF_FLEET_DEFAULTS,
-      fleetName,
+      resolved.name,
       capability
     );
 
@@ -143,9 +162,6 @@ const admit = async (
 
   return { fleetName, issuer: caller.success.iss };
 };
-
-const mailReachConfig = (env: Env, fleetName: string | undefined) =>
-  fleetName === undefined ? env.MISCHIEF_MAIL_REACH : "{}";
 
 declare const __BUNDLE_COMMIT__: string;
 
@@ -252,12 +268,14 @@ export default {
     }
 
     const body = await request.text();
+    const fleetMail = fleetName !== undefined;
 
     if (capability === "submitPlan" || capability === "createSchedule") {
-      const reason = submitMailReachReason(
+      const reason = submissionReachReason(
         issuer,
         body,
-        mailReachConfig(env, fleetName)
+        env.MISCHIEF_MAIL_REACH,
+        fleetMail
       );
 
       if (reason !== undefined) {
@@ -277,10 +295,13 @@ export default {
       return await env.SCHEDULE.get(env.SCHEDULE.idFromName(name)).fetch(
         new Request(request.url, {
           body,
-          headers: {
-            "content-type": "application/json",
-            [OBJECT_HEADER]: name,
-          },
+          headers: markFleetMail(
+            new Headers({
+              "content-type": "application/json",
+              [OBJECT_HEADER]: name,
+            }),
+            fleetMail
+          ),
           method: request.method,
         })
       );
@@ -299,10 +320,13 @@ export default {
     return await run.fetch(
       new Request(request.url, {
         body,
-        headers: {
-          "content-type": "application/json",
-          [OBJECT_HEADER]: `${issuer}/${runId.value}`,
-        },
+        headers: markFleetMail(
+          new Headers({
+            "content-type": "application/json",
+            [OBJECT_HEADER]: `${issuer}/${runId.value}`,
+          }),
+          fleetMail
+        ),
         method: request.method,
       })
     );

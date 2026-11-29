@@ -1,6 +1,6 @@
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { Cause, Effect, Exit, Path, Schema } from "effect";
+import { Cause, ConfigProvider, Effect, Exit, Path, Schema } from "effect";
 
 import { buildWorker, INSTANCE } from "../celld-build.ts";
 import type { BuildInput } from "../celld-build.ts";
@@ -110,6 +110,31 @@ it.effect(
       expect(prepared.bundle).toMatch(/export \{[^}]*\bPeonTemplates\b/u);
       expect(prepared.bundle).toMatch(/export \{[^}]*\bWatchObject\b/u);
       expect(prepared.bundle).not.toMatch(/from "node:/u);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  60_000
+);
+
+it.effect(
+  "an explicit opt-in emits the requested fleet defaults with the same directory migration",
+  () =>
+    Effect.gen(function* enabled() {
+      const defaults = '{"everyone":["inspectSchedule"],"desks":["armWatch"]}';
+
+      const provider = ConfigProvider.fromEnvRecord({
+        MISCHIEF_FLEET_ADMISSION: "on",
+        MISCHIEF_FLEET_DEFAULTS: defaults,
+      });
+
+      const prepared = yield* buildWorker(buildInput).pipe(
+        Effect.provide(ConfigProvider.layer(provider))
+      );
+
+      const configuration = yield* decodeConfiguration(prepared.configuration);
+      expect(configuration.vars.MISCHIEF_FLEET_ADMISSION).toBe("on");
+      expect(configuration.vars.MISCHIEF_FLEET_DEFAULTS).toBe(defaults);
+      expect(configuration.durable_objects.bindings).toEqual(bindingsWithWatch);
+      expect(configuration.migrations).toEqual(migrationsWithWatch);
+      expect(prepared.bundle).toMatch(/export \{[^}]*\bFleetDirectory\b/u);
     }).pipe(Effect.provide(NodeServices.layer)),
   60_000
 );

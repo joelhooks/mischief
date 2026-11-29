@@ -34,7 +34,7 @@ const refused = (
 export const fleetResolver = (
   env: Env,
   callers: DocumentsValue,
-  onResolved: (name: string) => void
+  onResolved: (name: string, remember: () => Promise<void>) => void
 ) =>
   documentResolver(
     Effect.fn("FleetAdmission.resolve")(function* resolve(did) {
@@ -50,6 +50,15 @@ export const fleetResolver = (
           name.value,
           401,
           "ephemeral names are not admitted",
+          "name"
+        );
+      }
+
+      if (name.value === "switchboard") {
+        return yield* refused(
+          name.value,
+          401,
+          "switchboard needs an explicit caller entry",
           "name"
         );
       }
@@ -100,8 +109,16 @@ export const fleetResolver = (
         Effect.annotateLogs({ name: name.value, source: result.source })
       );
 
-      onResolved(name.value);
+      const { document } = result.peer;
 
-      return result.peer.document;
+      onResolved(name.value, async () => {
+        if ("expiresAt" in result && result.expiresAt !== undefined) {
+          await directory
+            .getByName(FLEET_DIRECTORY)
+            .verified(document, result.expiresAt);
+        }
+      });
+
+      return document;
     })
   );

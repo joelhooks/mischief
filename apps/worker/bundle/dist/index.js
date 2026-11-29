@@ -90109,8 +90109,17 @@ var decodeLine2 = Schema124.decodeUnknownOption(
     })
   )
 );
+var reservedNames = /* @__PURE__ */ new Set([
+  ...Object.keys(RESERVED),
+  ...Object.values(RESERVED).flatMap(
+    (entry3) => "aliases" in entry3 ? entry3.aliases : []
+  )
+]);
 var ownName = (did2) => Option66.map(
-  Option66.orElse(nameFor(did2), () => callerName(did2)),
+  Option66.orElse(
+    nameFor(did2),
+    () => Option66.filter(callerName(did2), (name) => !reservedNames.has(name))
+  ),
   canonicalName
 );
 var senderComparison = (did2, from4) => {
@@ -90131,16 +90140,17 @@ var reasonFor = (comparison, who, from4) => {
     return `this call names no sender. Over the Worker a reply is accepted only from the authenticated caller, ${who}. Send the same call with from set to ${who}, if the ask was addressed to ${who}. Nothing changed.`;
   }
   if (comparison === "undecodable") {
-    return `the body is not a reply line: it must be JSON with body and replyTo strings and, if from is present, a string. Send { body, replyTo, from } with from the caller's own Rat King name, ${who}. Nothing changed.`;
+    return `the body is not a reply line: it must be a JSON object whose from and replyTo, when present, are strings. Send { body, replyTo, from } with from the caller's own Rat King name, ${who}. Nothing changed.`;
   }
   return `this reply says it is from ${from4}, but the authenticated caller is ${who}. Over the Worker a caller can answer only as itself. ${from4} answers by mailing Mischief's Postbox, or by calling deliverReply itself with from set to ${from4}. Nothing changed.`;
 };
+var comparisonOf = (did2, line) => Option66.match(line, {
+  onNone: () => "undecodable",
+  onSome: ({ from: from4 }) => senderComparison(did2, from4)
+});
 var replySenderRefusal = (did2, body) => {
   const line = decodeLine2(body);
-  const comparison = Option66.match(line, {
-    onNone: () => "undecodable",
-    onSome: ({ from: from5 }) => senderComparison(did2, from5)
-  });
+  const comparison = comparisonOf(did2, line);
   if (comparison === "match") {
     return Option66.none();
   }
@@ -90180,11 +90190,6 @@ var replyAuditLine = (entry3) => `deliverReply ${JSON.stringify({
   route: "public",
   runId: entry3.runId ?? null
 })}`;
-var decodeFrom = Schema124.decodeUnknownOption(
-  Schema124.fromJsonString(
-    Schema124.Struct({ from: Schema124.optionalKey(Schema124.String) })
-  )
-);
 var decodeTag = Schema124.decodeUnknownOption(
   Schema124.fromJsonString(Schema124.Struct({ _tag: Schema124.String }))
 );
@@ -90197,12 +90202,12 @@ var resultOf2 = async (response) => {
 };
 var logReply = Effect91.fn("reply.audit")(function* logReply2(entry3) {
   const now = yield* DateTime8.now;
-  const line = decodeFrom(entry3.body);
+  const line = decodeLine2(entry3.body);
   const from4 = Option66.getOrUndefined(line)?.from;
   yield* Effect91.logInfo(
     replyAuditLine({
       at: DateTime8.formatIso(now),
-      comparison: Option66.isNone(line) ? "undecodable" : senderComparison(entry3.issuer, from4),
+      comparison: comparisonOf(entry3.issuer, line),
       from: from4,
       issuer: entry3.issuer,
       result: entry3.result,
@@ -90511,7 +90516,12 @@ var worker_handler_default = {
     }
     const runId2 = runIdOf(body);
     if (Option68.isNone(runId2)) {
-      return Response.json({ error: NO_RUN_ID }, { status: 400 });
+      return await auditPublicReply(
+        capability,
+        caller.success.iss,
+        body,
+        Response.json({ error: NO_RUN_ID }, { status: 400 })
+      );
     }
     const run2 = env.PLAN_RUN.get(
       env.PLAN_RUN.idFromName(`${caller.success.iss}/${runId2.value}`)

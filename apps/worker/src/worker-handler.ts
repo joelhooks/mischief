@@ -177,7 +177,12 @@ export default {
     const runId = runIdOf(body);
 
     if (Option.isNone(runId)) {
-      return Response.json({ error: NO_RUN_ID }, { status: 400 });
+      return await auditPublicReply(
+        capability,
+        caller.success.iss,
+        body,
+        Response.json({ error: NO_RUN_ID }, { status: 400 })
+      );
     }
 
     const run = env.PLAN_RUN.get(

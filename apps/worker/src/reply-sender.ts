@@ -6,7 +6,7 @@ import {
 } from "@mischief/core";
 import { DateTime, Effect, Option, Schema } from "effect";
 
-import { canonicalName, nameFor } from "./fleet-names.js";
+import { canonicalName, nameFor, RESERVED } from "./fleet-names.js";
 import { runIdOf } from "./run-address.js";
 
 const decodeLine = Schema.decodeUnknownOption(
@@ -25,9 +25,18 @@ export type SenderComparison =
   | "no-from"
   | "undecodable";
 
+const reservedNames = new Set([
+  ...Object.keys(RESERVED),
+  ...Object.values(RESERVED).flatMap((entry) =>
+    "aliases" in entry ? entry.aliases : []
+  ),
+]);
+
 const ownName = (did: string) =>
   Option.map(
-    Option.orElse(nameFor(did), () => callerName(did)),
+    Option.orElse(nameFor(did), () =>
+      Option.filter(callerName(did), (name) => !reservedNames.has(name))
+    ),
     canonicalName
   );
 
@@ -62,19 +71,24 @@ const reasonFor = (
   }
 
   if (comparison === "undecodable") {
-    return `the body is not a reply line: it must be JSON with body and replyTo strings and, if from is present, a string. Send { body, replyTo, from } with from the caller's own Rat King name, ${who}. Nothing changed.`;
+    return `the body is not a reply line: it must be a JSON object whose from and replyTo, when present, are strings. Send { body, replyTo, from } with from the caller's own Rat King name, ${who}. Nothing changed.`;
   }
 
   return `this reply says it is from ${from}, but the authenticated caller is ${who}. Over the Worker a caller can answer only as itself. ${from} answers by mailing Mischief's Postbox, or by calling deliverReply itself with from set to ${from}. Nothing changed.`;
 };
 
-export const replySenderRefusal = (did: string, body: string) => {
-  const line = decodeLine(body);
-
-  const comparison = Option.match(line, {
+const comparisonOf = (
+  did: string,
+  line: Option.Option<{ readonly from?: string | undefined }>
+): SenderComparison =>
+  Option.match(line, {
     onNone: (): SenderComparison => "undecodable",
     onSome: ({ from }) => senderComparison(did, from),
   });
+
+export const replySenderRefusal = (did: string, body: string) => {
+  const line = decodeLine(body);
+  const comparison = comparisonOf(did, line);
 
   if (comparison === "match") {
     return Option.none<ReplyRefused>();
@@ -140,12 +154,6 @@ export const replyAuditLine = (entry: {
     runId: entry.runId ?? null,
   })}`;
 
-const decodeFrom = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({ from: Schema.optionalKey(Schema.String) })
-  )
-);
-
 const decodeTag = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ _tag: Schema.String }))
 );
@@ -168,15 +176,13 @@ const logReply = Effect.fn("reply.audit")(function* logReply(entry: {
   readonly result: ReplyResult;
 }) {
   const now = yield* DateTime.now;
-  const line = decodeFrom(entry.body);
+  const line = decodeLine(entry.body);
   const from = Option.getOrUndefined(line)?.from;
 
   yield* Effect.logInfo(
     replyAuditLine({
       at: DateTime.formatIso(now),
-      comparison: Option.isNone(line)
-        ? "undecodable"
-        : senderComparison(entry.issuer, from),
+      comparison: comparisonOf(entry.issuer, line),
       from,
       issuer: entry.issuer,
       result: entry.result,

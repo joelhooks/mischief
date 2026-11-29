@@ -11,7 +11,6 @@ import {
   replyAuditLine,
   replySenderRefusal,
 } from "../src/reply-sender.js";
-import { Delivered } from "../src/runs-port.js";
 import { freshCaller } from "./callers.js";
 import { post, prepare, start } from "./workerd.js";
 
@@ -27,7 +26,7 @@ const envelope = {
 
 const askPlanTo = (to: string) => ({
   defaults: { agent: {} },
-  envelope,
+  envelope: { ...envelope, names: [to] },
   goal: "Ask one desk",
   id: "asks",
   machine: {
@@ -74,10 +73,6 @@ const statusOf = (body: Schema.Json) =>
   );
 
 const services = Layer.merge(NodeServices.layer, FetchHttpClient.layer);
-
-const JOURNALED = Schema.encodeSync(Delivered)(
-  Delivered.cases.Journaled.make({})
-);
 
 const DESK_ALPHA = "did:web:desk.alpha.pi.ratking-fleet.invalid";
 
@@ -163,6 +158,10 @@ it.live(
         replyTo: "judged/gate#1",
       });
 
+      const still = yield* post(world, "inspectRun", { runId: "judged" });
+
+      expect(yield* statusOf(still.body)).toBe("waiting-for-reply");
+
       const refusal = yield* Schema.decodeUnknownEffect(Refusal)(forged.body);
 
       expect(forged.status).toBe(422);
@@ -175,9 +174,9 @@ it.live(
 
       expect(answered.status).toBeGreaterThanOrEqual(400);
 
-      const still = yield* post(world, "inspectRun", { runId: "judged" });
+      const after = yield* post(world, "inspectRun", { runId: "judged" });
 
-      expect(yield* statusOf(still.body)).toBe("waiting-for-reply");
+      expect(yield* statusOf(after.body)).toBe("waiting-for-reply");
     }).pipe(Effect.scoped, Effect.provide(services)),
   120_000
 );
@@ -249,6 +248,36 @@ it.live(
   120_000
 );
 
+it.live(
+  "a desk-shaped caller (peons/desk) answers its own ask with from set to the name derived from its DID, end to end",
+  () =>
+    Effect.gen(function* peonsDesk() {
+      const world = yield* prepare(30_000, [], undefined, {
+        driverName: "peons.desk.pi",
+        mayMail: ["peons/desk"],
+      });
+
+      yield* start(world);
+
+      const submitted = yield* post(world, "submitPlan", {
+        plan: askPlanTo("peons/desk"),
+        runId: "peons-run",
+      });
+
+      expect(submitted.status).toBe(200);
+
+      const own = yield* post(world, "deliverReply", {
+        body: "answer",
+        from: "peons/desk",
+        replyTo: "peons-run/alpha#1",
+      });
+
+      expect(own.status).toBe(200);
+      expect(yield* statusOf(own.body)).toBe("done");
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  120_000
+);
+
 const compileFixture = Effect.gen(function* compile() {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -281,7 +310,7 @@ const compileFixture = Effect.gen(function* compile() {
 });
 
 it.live(
-  "a judge reply delivered through the Postbox's own delivery layer still settles the parked judge, with no caller binding",
+  "a judge reply mailed to the Postbox, through its real receive path (sender name from the DID, thread lookup, delivery), still settles the parked judge",
   () =>
     Effect.gen(function* viaPostbox() {
       const bundle = yield* compileFixture;
@@ -296,17 +325,15 @@ it.live(
 
       expect(yield* statusOf(parked.body)).toBe("waiting-for-reply");
 
-      const delivered = yield* post(world, "postboxDeliver", {
-        line: {
-          body: '{"choice":"go"}',
-          from: "shadow/judge",
-          messageId: "msg-1",
-          replyTo: "judged/gate#1",
-        },
+      const delivered = yield* post(world, "postboxReceive", {
+        askId: "judged/gate#1",
+        body: '{"choice":"go"}',
+        messageId: "msg-1",
         runId: "judged",
+        senderDid: "did:web:shadow.judge.pi.ratking-fleet.invalid",
       });
 
-      expect(delivered.body).toStrictEqual(JOURNALED);
+      expect(delivered.body).toStrictEqual({ delivered: 1, parked: 0 });
 
       const settled = yield* Effect.gen(function* poll() {
         for (let turn = 0; turn < 40; turn += 1) {
@@ -419,7 +446,7 @@ it.prop(
   }
 );
 
-const logged = (issuer: string, body: string) =>
+const logged = (issuer: string, body: string, status = 200) =>
   Effect.gen(function* capture() {
     const spy = vi.spyOn(console, "log").mockImplementation(() => {});
 
@@ -430,7 +457,7 @@ const logged = (issuer: string, body: string) =>
           "deliverReply",
           issuer,
           body,
-          new Response("{}", { status: 200 })
+          new Response("{}", { status })
         );
 
         return spy.mock.calls.flat().join("\n");
@@ -495,5 +522,59 @@ it.live(
       expect(nameless).toContain('"comparison":"no-fleet-name"');
       expect(broken).toContain('"comparison":"undecodable"');
       expect(broken).not.toContain("SECRET-REPLY-BODY");
+    })
+);
+
+it("a did that merely resembles the fleet's cannot claim shadow/judge or a reserved name", () => {
+  const crafted = [
+    "did:web:shadow.judge.pi.ratking-fleet.invalid.evil.example",
+    "did:web:evil.example",
+    "did:web:evil.shadow.judge.pi.ratking-fleet.invalid",
+    "did:web:shadow.judge.ratking-fleet.invalid",
+    "did:web:shadow.judge.pi.ratking-fleet.invalid:extra",
+    "did:web:switchboard.pi.ratking-fleet.invalid",
+    "did:web:operator.pi.ratking-fleet.invalid",
+    "did:web:SHADOW.judge.pi.ratking-fleet.invalid",
+  ];
+
+  for (const did of crafted) {
+    for (const from of ["shadow/judge", "switchboard", "ernestine", "ship"]) {
+      expect(
+        Option.isSome(
+          replySenderRefusal(did, lineOf({ body: "b", from, replyTo: "r/a#1" }))
+        ),
+        `${did} as ${from}`
+      ).toBe(true);
+    }
+  }
+
+  expect(
+    Option.isNone(
+      replySenderRefusal(
+        "did:web:shadow.judge.pi.ratking-fleet.invalid",
+        lineOf({ body: "b", from: "shadow/judge", replyTo: "r/a#1" })
+      )
+    )
+  ).toBe(true);
+});
+
+it.live(
+  "the audit reads the same line as the bind, and a refused NO_RUN_ID reply is audited",
+  () =>
+    Effect.gen(function* aligned() {
+      const badReplyTo = yield* logged(
+        DESK_ALPHA,
+        JSON.stringify({ body: "b", from: "desk/alpha", replyTo: 3 })
+      );
+
+      const noRun = yield* logged(
+        DESK_ALPHA,
+        JSON.stringify({ body: "b", from: "desk/alpha", replyTo: "" }),
+        400
+      );
+
+      expect(badReplyTo).toContain('"comparison":"undecodable"');
+      expect(noRun).toContain('"result":"refused"');
+      expect(noRun).toContain('"comparison":"match"');
     })
 );

@@ -1,9 +1,5 @@
 // @effect-diagnostics asyncFunction:off -- the Worker's fetch handler is a Promise API.
-import {
-  peonCapabilityNames,
-  submitMailReachReason,
-  watchCapabilityNames,
-} from "@mischief/core";
+import { peonCapabilityNames, watchCapabilityNames } from "@mischief/core";
 import { mischiefApiSpec } from "@mischief/plan-run";
 import { Documents, staticResolver } from "@rat-king/mailbox-client/auth";
 import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
@@ -15,6 +11,7 @@ import type { Env } from "./plan-run-object.js";
 import { OBJECT_HEADER } from "./postbox-mail.js";
 import { POSTBOX_NAME } from "./postbox-object.js";
 import { READ_ONLY, replayLedger } from "./replay-ledger.js";
+import { auditPublicReply, bodyRefusal } from "./reply-sender.js";
 import { NO_RUN_ID, runIdOf } from "./run-address.js";
 import {
   NO_SCHEDULE_ID,
@@ -145,16 +142,15 @@ export default {
 
     const body = await request.text();
 
-    if (capability === "submitPlan" || capability === "createSchedule") {
-      const reason = submitMailReachReason(
+    const refusal = bodyRefusal(capability, caller.success.iss, body, env);
+
+    if (Option.isSome(refusal)) {
+      return await auditPublicReply(
+        capability,
         caller.success.iss,
         body,
-        env.MISCHIEF_MAIL_REACH
+        refusal.value
       );
-
-      if (reason !== undefined) {
-        return Response.json({ error: reason }, { status: 403 });
-      }
     }
 
     if (SCHEDULE_CAPABILITIES.has(capability)) {
@@ -181,14 +177,19 @@ export default {
     const runId = runIdOf(body);
 
     if (Option.isNone(runId)) {
-      return Response.json({ error: NO_RUN_ID }, { status: 400 });
+      return await auditPublicReply(
+        capability,
+        caller.success.iss,
+        body,
+        Response.json({ error: NO_RUN_ID }, { status: 400 })
+      );
     }
 
     const run = env.PLAN_RUN.get(
       env.PLAN_RUN.idFromName(`${caller.success.iss}/${runId.value}`)
     );
 
-    return await run.fetch(
+    const response = await run.fetch(
       new Request(request.url, {
         body,
         headers: {
@@ -197,6 +198,13 @@ export default {
         },
         method: request.method,
       })
+    );
+
+    return await auditPublicReply(
+      capability,
+      caller.success.iss,
+      body,
+      response
     );
   },
 } satisfies ExportedHandler<Env>;

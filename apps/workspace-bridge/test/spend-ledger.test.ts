@@ -161,20 +161,31 @@ it.effect.prop(
     )
 );
 
-it.effect("the rolling window survives reopening the SQLite ledger", () =>
-  Effect.gen(function* restartRateWindow() {
-    const fs = yield* FileSystem.FileSystem;
+it.effect.prop(
+  "the rolling window survives reopening the SQLite ledger file, whatever the rate and the time left before midnight",
+  {
+    rate: Arbitrary.schema(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 }))
+    ),
+    beforeMidnight: Arbitrary.schema(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 59_999 }))
+    ),
+  },
+  ({ rate, beforeMidnight }) =>
+    Effect.gen(function* restartRateWindow() {
+      const fs = yield* FileSystem.FileSystem;
 
-    const dir = yield* fs.makeTempDirectoryScoped({
-      prefix: "model-rate-test-",
-    });
+      const dir = yield* fs.makeTempDirectoryScoped({
+        prefix: "model-rate-test-",
+      });
 
-    const layer = () => rateLedger(`${dir}/rate.sqlite`, 3);
+      const layer = () => rateLedger(`${dir}/rate.sqlite`, rate);
 
-    yield* TestClock.setTime(86_399_000);
-    yield* fillWindow(3).pipe(Effect.provide(layer()));
-    yield* checkWindow(1000).pipe(Effect.provide(layer()));
-  }).pipe(Effect.provide(NodeServices.layer))
+      yield* TestClock.setTime(86_400_000 - beforeMidnight);
+      yield* fillWindow(rate).pipe(Effect.provide(layer()));
+      yield* checkWindow(beforeMidnight).pipe(Effect.provide(layer()));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  { arbitrary: { runs: 12 }, timeout: 60_000 }
 );
 
 it.effect.prop(

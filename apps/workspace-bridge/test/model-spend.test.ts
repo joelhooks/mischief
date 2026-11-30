@@ -467,7 +467,23 @@ for (const scenario of ["restart", "persistent"] as const) {
           yield* Ref.set(available, true);
         }
 
-        yield* TestClock.adjust("1 second");
+        const ticks = yield* Effect.gen(function* settle() {
+          for (let tick = 1; tick <= 30; tick += 1) {
+            yield* TestClock.adjust("1 second");
+            yield* Effect.yieldNow;
+
+            if (prompt.pollUnsafe() !== undefined) {
+              return tick;
+            }
+          }
+
+          return 0;
+        });
+
+        expect(
+          ticks,
+          "the prompt had not settled after 30 one-second clock ticks past its deadline; the outage retry never ran or never gave up"
+        ).toBeGreaterThan(0);
 
         const response = yield* Fiber.join(prompt);
 

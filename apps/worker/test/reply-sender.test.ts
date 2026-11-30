@@ -114,6 +114,31 @@ it.live(
       expect(refusal.reason).toContain("authenticated caller is desk/alpha");
       expect(refusal.reason).toContain("Postbox");
 
+      for (const spelling of [
+        "DESK/BETA",
+        "desk/beta/",
+        "did:web:desk.beta.pi.ratking-fleet.invalid",
+        "ship",
+        "operator",
+        "servo",
+        "joel-phone",
+        "did:web:operator.ratking-fleet.invalid",
+      ]) {
+        const alias = yield* post(world, "deliverReply", {
+          body: "forged",
+          from: spelling,
+          replyTo,
+        });
+
+        expect(alias.status).toBe(422);
+
+        const aliasRefusal = yield* Schema.decodeUnknownEffect(Refusal)(
+          alias.body
+        );
+
+        expect(aliasRefusal._tag).toBe("ReplyRefused");
+      }
+
       const anonymous = yield* post(world, "deliverReply", {
         body: "unsigned",
         replyTo,
@@ -281,6 +306,11 @@ it.live(
       });
 
       expect(refused.status).toBe(400);
+      expect(refused.body).toBeNull();
+
+      const untouched = yield* post(world, "inspectRun", { runId });
+
+      expect(yield* statusOf(untouched.body)).toBe("waiting-for-joel");
 
       const provenance = { kind: "message", id: "answer-message-1" };
 
@@ -297,8 +327,9 @@ it.live(
       expect(audit.status).toBe(200);
       const auditText = JSON.stringify(audit.body);
 
-      expect(auditText).toContain("answer-provenance:gate#1@v1");
-      expect(auditText).toContain("answer-message-1");
+      expect(auditText).toContain(
+        `{"entry":{"provenance":{"id":"answer-message-1","kind":"message"}},"key":"answer-provenance:gate#1"}`
+      );
       expect(auditText).toContain("answer:gate#1");
       expect(JSON.stringify(audit.body)).not.toContain(
         "do not retain chat text"

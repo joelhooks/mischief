@@ -1743,6 +1743,18 @@ export const driveSession = (
       const answered = (answers.get(question.key) ?? 0) + 1;
 
       yield* recordInput(`answer:${question.key}#${answered}`, chosen);
+
+      const pendingAudit = journal.get(
+        `answer-provenance-pending:${question.key}#${answered}@v${run.state.planVersion}`
+      );
+
+      if (pendingAudit !== undefined) {
+        yield* recordJournal(
+          `answer-provenance:${question.key}#${answered}`,
+          pendingAudit
+        );
+      }
+
       answers.set(question.key, answered);
 
       return { event: { type: chosen }, kind: "event" } satisfies Choice;

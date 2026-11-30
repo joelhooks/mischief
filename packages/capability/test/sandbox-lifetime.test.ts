@@ -288,6 +288,27 @@ describe("sandbox lifetime", () => {
   it.live("escalates interruption and kills resistant descendants", () =>
     escalation("interrupt")
   );
+  it.live(
+    "bounds a busy loop after a capability reply",
+    () =>
+      Effect.gen(function* boundsBusyLoop() {
+        const sandbox = yield* Sandbox;
+
+        const error = yield* sandbox.run(
+          "await tools.ready({}); for (;;) {}",
+          () => Effect.succeed({ ok: true, value: null })
+        );
+
+        expect(error.diagnostic?.kind).toBe("TimeoutExceeded");
+      }).pipe(
+        Effect.provide(
+          layerSubprocess({ timeout: "3 seconds" }).pipe(
+            Layer.provide(NodeServices.layer)
+          )
+        )
+      ),
+    60_000
+  );
   it.effect("bounds a stalled continuation after a capability reply", () =>
     Effect.gen(function* boundsContinuation() {
       const sandbox = yield* Sandbox;

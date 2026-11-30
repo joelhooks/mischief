@@ -1,6 +1,6 @@
-import { Option } from "effect";
+import { Option, Schema } from "effect";
 
-import { callerName } from "./mail-reach.js";
+import { RatKingName } from "../plans/schema.js";
 
 interface ReservedName {
   readonly aliases?: readonly string[];
@@ -39,16 +39,49 @@ export const RESERVED_FLEET_NAMES = {
 export const reservedFleetNames: readonly (readonly [string, ReservedName])[] =
   Object.entries(RESERVED_FLEET_NAMES);
 
-export const canonicalName = (name: string) => {
+export const reservedAlias = (name: string) =>
+  reservedFleetNames.find(
+    ([, entry]) => entry.aliases?.includes(name) === true
+  )?.[0] ?? name;
+
+const FLEET_DID_PREFIX = "did:web:";
+
+const FLEET_DID_SUFFIX = ".pi.ratking-fleet.invalid";
+
+const isRatKingName = Schema.is(RatKingName);
+
+export const fleetNameOf = (did: string): Option.Option<string> => {
+  const reserved = reservedFleetNames.find(([, entry]) => entry.did === did);
+
+  if (reserved !== undefined) {
+    return Option.some(reserved[0]);
+  }
+
+  if (
+    !did.startsWith(FLEET_DID_PREFIX) ||
+    !did.endsWith(FLEET_DID_SUFFIX) ||
+    did.length <= FLEET_DID_PREFIX.length + FLEET_DID_SUFFIX.length
+  ) {
+    return Option.none();
+  }
+
+  const name = did
+    .slice(FLEET_DID_PREFIX.length, did.length - FLEET_DID_SUFFIX.length)
+    .replace(".", "/");
+
+  return Option.filter(
+    Option.some(name),
+    (candidate) =>
+      isRatKingName(candidate) &&
+      reservedAlias(candidate) === candidate &&
+      !reservedFleetNames.some(([key]) => key === candidate)
+  );
+};
+
+export const canonicalSender = (name: string) => {
   const normalized = name.toLowerCase().replace(/\/$/u, "");
-  const did = reservedFleetNames.find(([, entry]) => entry.did === normalized);
 
-  const fleetName =
-    did?.[0] ?? Option.getOrElse(callerName(normalized), () => normalized);
-
-  return (
-    reservedFleetNames.find(
-      ([, entry]) => entry.aliases?.includes(fleetName) === true
-    )?.[0] ?? fleetName
+  return reservedAlias(
+    Option.getOrElse(fleetNameOf(normalized), () => normalized)
   );
 };

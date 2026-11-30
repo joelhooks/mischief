@@ -6,7 +6,7 @@ import {
 } from "@mischief/core";
 import { DateTime, Effect, Option, Schema } from "effect";
 
-import { canonicalName, nameFor, RESERVED } from "./fleet-names.js";
+import { canonicalSender, nameFor, RESERVED } from "./fleet-names.js";
 import { runIdOf } from "./run-address.js";
 
 const decodeLine = Schema.decodeUnknownOption(
@@ -37,7 +37,7 @@ const ownName = (did: string) =>
     Option.orElse(nameFor(did), () =>
       Option.filter(callerName(did), (name) => !reservedNames.has(name))
     ),
-    canonicalName
+    canonicalSender
   );
 
 export const senderComparison = (
@@ -54,7 +54,7 @@ export const senderComparison = (
     return "no-from";
   }
 
-  return own.value === canonicalName(from) ? "match" : "mismatch";
+  return own.value === canonicalSender(from) ? "match" : "mismatch";
 };
 
 const reasonFor = (

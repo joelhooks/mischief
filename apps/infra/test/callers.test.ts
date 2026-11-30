@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { callerReach } from "@mischief/core";
@@ -8,8 +10,10 @@ import {
   Exit,
   FileSystem,
   Path,
+  Stream,
 } from "effect";
 import * as Digest from "effect/crypto/Digest";
+import { ChildProcess } from "effect/process";
 
 import { callersFromConfig } from "../callers.ts";
 import { generateCallersCommand } from "../generate-callers-command.ts";
@@ -667,10 +671,19 @@ const runGenerator = Effect.fn("runCallerGeneratorCli")(function* runGenerator(
       Console.Console,
       new Proxy(consoleService, {
         get(target, property: keyof Console.Console) {
-          if (property === "log" || property === "error") {
+          if (
+            property === "log" ||
+            property === "info" ||
+            property === "debug"
+          ) {
             return (...parts: readonly unknown[]) => {
-              const output = property === "log" ? stdout : stderr;
-              output.push(parts.join(" "));
+              stdout.push(parts.join(" "));
+            };
+          }
+
+          if (property === "error" || property === "warn") {
+            return (...parts: readonly unknown[]) => {
+              stderr.push(parts.join(" "));
             };
           }
 
@@ -683,6 +696,60 @@ const runGenerator = Effect.fn("runCallerGeneratorCli")(function* runGenerator(
 
   return { result, stderr: stderr.join("\n"), stdout: stdout.join("\n") };
 });
+
+const cliEntry = fileURLToPath(
+  new URL("../generate-callers-cli.ts", import.meta.url)
+);
+
+const jiti = fileURLToPath(
+  new URL("../node_modules/jiti/lib/jiti-cli.mjs", import.meta.url)
+);
+
+const spawnCli = (args: readonly string[]) =>
+  Effect.gen(function* spawned() {
+    const child = yield* ChildProcess.make(
+      process.execPath,
+      [jiti, cliEntry, ...args],
+      { stderr: "pipe", stdout: "pipe" }
+    );
+
+    return yield* Effect.all(
+      {
+        code: child.exitCode,
+        stderr: child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+        stdout: child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+      },
+      { concurrency: "unbounded" }
+    );
+  });
+
+it.effect(
+  "the real CLI entry point exits 1 with its usage when given the wrong arguments, and exits 0 with counts on a valid run",
+  () =>
+    Effect.gen(function* realEntryPoint() {
+      const refused = yield* spawnCli(["only-one-argument"]);
+
+      expect(refused.code).toBe(1);
+      expect(refused.stdout + refused.stderr).toContain(
+        "Use pnpm --filter @mischief/infra generate-callers"
+      );
+      expect(refused.stdout).not.toContain('"total"');
+
+      const { directory, out, seed } = yield* stageCallers([
+        fleetEntry("desk/alpha"),
+      ]);
+
+      const ok = yield* spawnCli([directory, seed, out]);
+
+      expect(ok.code, ok.stderr).toBe(0);
+      expect(JSON.parse(ok.stdout)).toStrictEqual({
+        added: 1,
+        legacy: 8,
+        total: 9,
+      });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  120_000
+);
 
 it.effect(
   "the CLI lists and counts Rat King ephemeral entries from each source without filtering the seed",

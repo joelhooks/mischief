@@ -1,5 +1,7 @@
 export {
-  canonicalName,
+  canonicalSender,
+  fleetNameOf,
+  reservedAlias,
   RESERVED_FLEET_NAMES,
   reservedFleetNames,
 } from "./comms/fleet-names.js";

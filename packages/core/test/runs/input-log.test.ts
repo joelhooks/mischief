@@ -1,8 +1,16 @@
 import { NodeCrypto } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { Effect, Layer, Logger, Option, Schema } from "effect";
+import { Effect, Layer, Logger, Option, Ref, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 
+import {
+  AnswerAuditSchema,
+  AnswerProvenanceSchema,
+} from "../../src/runs/answer-provenance.js";
+import { AnswerRefused } from "../../src/runs/answer-refused.js";
+import { Drive } from "../../src/runs/drive.js";
+import { RunHost as BaseRunHost } from "../../src/runs/host.js";
+import { RedriveAttempts } from "../../src/runs/redrive.js";
 import { ReplyRefused } from "../../src/runs/reply-refused.js";
 import { RunStore } from "../../src/runs/run-store.js";
 import { Judge } from "../../src/steps/judge.js";
@@ -152,7 +160,7 @@ it.effect.prop(
         [...journal].filter(([key]) => key.startsWith("answer-provenance:"))
       ).toEqual(
         rounds.map(({ source }, index) => [
-          `answer-provenance:gate#${index + 1}@v1`,
+          `answer-provenance:gate#${index + 1}`,
           { provenance: sources[source] },
         ])
       );
@@ -207,10 +215,177 @@ it.effect(
 
       const store = yield* RunStore;
       const journal = yield* store.readJournal("run");
-      expect(journal.get("answer-provenance:gate#1@v1")).toEqual({
+      expect(journal.get("answer-provenance:gate#1")).toEqual({
         provenance: "missing",
       });
       expect(journal.get("answer:gate#1")).toBe("done");
     }).pipe(Effect.provide(Layer.merge(services, logger)));
   }
+);
+
+const deferredHost = Effect.gen(function* deferred() {
+  const driving = yield* Ref.make(false);
+
+  const host = yield* BaseRunHost.make.pipe(
+    Effect.provideService(Drive, {
+      stored: (report, advance) =>
+        Ref.get(driving).pipe(
+          Effect.flatMap((on) => (on ? advance : Effect.succeed(report)))
+        ),
+    }),
+    Effect.provideService(RedriveAttempts, Number.MAX_SAFE_INTEGER)
+  );
+
+  return { driving, host };
+});
+
+const auditEntries = (
+  journal: ReadonlyMap<string, Schema.Json>,
+  prefix: string
+) => [...journal].filter(([key]) => key.startsWith(prefix));
+
+const atGate = Effect.gen(function* atGate() {
+  const world = yield* deferredHost;
+
+  yield* Ref.set(world.driving, true);
+
+  const submitted = yield* world.host.submit("run", plan);
+
+  yield* world.host.deliver({
+    body: "ready",
+    from: "desk",
+    replyTo: submitted.awaiting?.[0]?.messageId ?? "",
+  });
+
+  return world;
+});
+
+const provenanceOf = (journal: ReadonlyMap<string, Schema.Json>, key: string) =>
+  Schema.decodeUnknownEffect(AnswerAuditSchema)(journal.get(key));
+
+it.effect(
+  "a second answer before the run drives is refused, so the audit holds the source of the one answer that was consumed",
+  () =>
+    Effect.gen(function* doubleAnswer() {
+      const { driving, host } = yield* atGate;
+      const store = yield* RunStore;
+
+      yield* Ref.set(driving, false);
+      yield* host.answer("run", "done", sources.chat);
+
+      expect(
+        yield* Effect.flip(host.answer("run", "again", sources.message))
+      ).toBeInstanceOf(AnswerRefused);
+
+      yield* Ref.set(driving, true);
+
+      expect((yield* host.advance("run")).status).toBe("done");
+
+      const journal = yield* store.readJournal("run");
+
+      expect(journal.get("answer:gate#1")).toBe("done");
+      expect(yield* provenanceOf(journal, "answer-provenance:gate#1")).toEqual({
+        provenance: sources.chat,
+      });
+      expect(auditEntries(journal, "answer-provenance:")).toHaveLength(1);
+    }).pipe(Effect.provide(services))
+);
+
+it.effect(
+  "a revision after a consumed answer keeps that answer's provenance",
+  () =>
+    Effect.gen(function* reviseAfterConsumed() {
+      const { host } = yield* atGate;
+      const store = yield* RunStore;
+
+      yield* host.answer("run", "again", sources.chat);
+      yield* host.revise(
+        "run",
+        { ...plan, goal: "ask the desk, revised" },
+        false
+      );
+
+      const journal = yield* store.readJournal("run");
+
+      expect(journal.get("answer:gate#1")).toBe("again");
+      expect(yield* provenanceOf(journal, "answer-provenance:gate#1")).toEqual({
+        provenance: sources.chat,
+      });
+    }).pipe(Effect.provide(services))
+);
+
+it.effect(
+  "an answer a revision never consumed leaves no provenance in the audit, and the answer given after the revision gets its own",
+  () =>
+    Effect.gen(function* reviseBeforeConsumed() {
+      const { driving, host } = yield* atGate;
+      const store = yield* RunStore;
+
+      yield* Ref.set(driving, false);
+      yield* host.answer("run", "again", sources.chat);
+      yield* host.revise(
+        "run",
+        { ...plan, goal: "ask the desk, revised" },
+        false
+      );
+      yield* Ref.set(driving, true);
+
+      const revised = yield* host.advance("run");
+
+      expect(revised.status).toBe("waiting-for-joel");
+
+      const before = yield* store.readJournal("run");
+
+      expect(before.has("answer:gate#1")).toBe(false);
+      expect(auditEntries(before, "answer-provenance:")).toEqual([]);
+
+      yield* host.answer("run", "again", sources.message);
+
+      const after = yield* store.readJournal("run");
+
+      expect(yield* provenanceOf(after, "answer-provenance:gate#1")).toEqual({
+        provenance: sources.message,
+      });
+    }).pipe(Effect.provide(services))
+);
+
+it.effect.prop(
+  "provenance is only an id, a session or an instant: free text, long values and impossible dates are refused",
+  {
+    text: Arbitrary.schema(Schema.String.check(Schema.isMinLength(1))),
+  },
+  ({ text }) =>
+    Effect.gen(function* limits() {
+      const decode = Schema.decodeUnknownOption(AnswerProvenanceSchema);
+
+      expect(
+        Option.isNone(decode({ id: `${text} ${text}`, kind: "message" }))
+      ).toBe(true);
+      expect(
+        Option.isNone(decode({ id: "a".repeat(201), kind: "message" }))
+      ).toBe(true);
+      expect(
+        Option.isNone(
+          decode({ at: "2026-13-45T25:61:61Z", kind: "chat", session: "s" })
+        )
+      ).toBe(true);
+      expect(
+        Option.isNone(decode({ at: "yesterday", kind: "chat", session: "s" }))
+      ).toBe(true);
+      expect(
+        Option.isSome(decode({ id: "a".repeat(200), kind: "message" }))
+      ).toBe(true);
+      expect(
+        Option.isSome(
+          decode({
+            at: "2026-11-29T15:00:00.123Z",
+            kind: "chat",
+            session: "s-1",
+          })
+        )
+      ).toBe(true);
+
+      yield* Effect.void;
+    }),
+  { arbitrary: { runs: 100 } }
 );

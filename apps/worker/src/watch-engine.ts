@@ -2,7 +2,7 @@ import { WatchSummary } from "@mischief/core";
 import type { Watch, WatchDefinition, WatchInspection } from "@mischief/core";
 import { Clock, Effect, Option, Result, Schema } from "effect";
 
-import { canonicalName, didFor, nameFor, RESERVED } from "./fleet-names.js";
+import { reservedAlias, didFor, nameFor, RESERVED } from "./fleet-names.js";
 import type { WatchMail } from "./mailroom-port.js";
 import { hashPeonText } from "./peon-crypto.js";
 import { PostboxFailed } from "./postbox-failed.js";
@@ -70,7 +70,7 @@ export const validateWatch = (
 
   if (
     [...notify.to, ...notify.cc].some(
-      (name) => canonicalName(name) === "joel-iphone"
+      (name) => reservedAlias(name) === "joel-iphone"
     )
   ) {
     return watchRefusal(
@@ -108,9 +108,9 @@ const initialDeliveries = ({
   to,
   cc,
 }: WatchValue["notify"]): readonly Delivery[] => {
-  const awake = new Set(to.map(canonicalName));
+  const awake = new Set(to.map(reservedAlias));
 
-  return [...new Set([...awake, ...cc.map(canonicalName)])].map((name) => ({
+  return [...new Set([...awake, ...cc.map(reservedAlias)])].map((name) => ({
     name,
     ownerNotice: false,
     wake: awake.has(name),

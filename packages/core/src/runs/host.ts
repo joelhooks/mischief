@@ -10,7 +10,7 @@ import {
 } from "effect";
 import * as Digest from "effect/crypto/Digest";
 
-import { canonicalName } from "../comms/fleet-names.js";
+import { canonicalSender } from "../comms/fleet-names.js";
 import { DeclaredThinking } from "../plans/declared-thinking.js";
 import { EnabledStepKinds } from "../plans/step-kinds.js";
 import { PlanRefused, validatePlan } from "../plans/validate.js";
@@ -18,7 +18,7 @@ import { CallRegistry } from "../steps/call-registry.js";
 import { Judge } from "../steps/judge.js";
 import { Operator } from "../steps/operator.js";
 import { AlreadyJournaled } from "./already-journaled.js";
-import { AnswerProvenanceSchema } from "./answer-provenance.js";
+import { AnswerAuditSchema } from "./answer-provenance.js";
 import type { AnswerProvenance } from "./answer-provenance.js";
 import { AnswerRefused } from "./answer-refused.js";
 import { closeOpenAsks } from "./close-asks.js";
@@ -352,24 +352,16 @@ export class RunHost extends Context.Service<
       const { question } = report;
       const address = `${question.key}#${(state.answers[question.key] ?? 0) + 1}@v${state.planVersion}`;
 
-      const source =
-        provenance === undefined
-          ? "missing"
-          : yield* Schema.encodeEffect(AnswerProvenanceSchema)(provenance).pipe(
-              Effect.mapError(
-                () =>
-                  new AnswerRefused({
-                    reason:
-                      "provenance must name a chat turn with at and session, or a desk-ruling or message with id. Call answerRun again with one of those sources, without raw text.",
-                    runId,
-                  })
-              )
-            );
+      const audit = yield* Schema.encodeEffect(AnswerAuditSchema)({
+        provenance: provenance ?? "missing",
+      }).pipe(Effect.orDie);
 
       yield* store.writeJournal(runId, `answer-pending:${address}`, reply);
-      yield* store.writeJournal(runId, `answer-provenance:${address}`, {
-        provenance: source,
-      });
+      yield* store.writeJournal(
+        runId,
+        `answer-provenance-pending:${address}`,
+        audit
+      );
       yield* store.writeRun(runId, { ...state, status: "running" });
 
       return yield* inspect(runId);
@@ -560,7 +552,7 @@ export class RunHost extends Context.Service<
         );
       }
 
-      if (canonicalName(line.from) !== canonicalName(open.to)) {
+      if (canonicalSender(line.from) !== canonicalSender(open.to)) {
         return yield* refuse(
           `the ask went to ${open.to}, but this reply is from ${line.from}. Only ${open.to} can answer it.`
         );

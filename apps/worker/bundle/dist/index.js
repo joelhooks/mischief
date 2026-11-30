@@ -83190,7 +83190,7 @@ var driveLease = (storage) => {
 };
 
 // ../../packages/plan-run/dist/provenance-refusal.js
-import { Effect as Effect48, Schema as Schema80 } from "effect";
+import { Effect as Effect48, Predicate as Predicate8, Schema as Schema80 } from "effect";
 import { HttpServerResponse } from "effect/http";
 var PROVENANCE_KEY = "provenance";
 var ACCEPTED_PROVENANCE = AnswerProvenanceSchema.members.map((member) => ({
@@ -83206,22 +83206,12 @@ var ProvenanceRefused = Schema80.TaggedStruct("ProvenanceRefused", {
   reason: Schema80.String
 });
 var children = (issue) => {
-  switch (issue._tag) {
-    case "Composite":
-    case "AnyOf": {
-      return issue.issues;
-    }
-    case "Filter":
-    case "Encoding":
-    case "Pointer": {
-      return [issue.issue];
-    }
-    default: {
-      return [];
-    }
+  if ("issues" in issue) {
+    return issue.issues;
   }
+  return "issue" in issue ? [issue.issue] : [];
 };
-var underProvenance = (issue) => issue._tag === "Pointer" && issue.path[0] === PROVENANCE_KEY || children(issue).some(underProvenance);
+var underProvenance = (issue) => Predicate8.isTagged(issue, "Pointer") && issue.path[0] === PROVENANCE_KEY || children(issue).some(underProvenance);
 var isProvenanceRefusal = (refusal3) => refusal3.kind === "Payload" && underProvenance(refusal3.cause.issue);
 var renderRequestRefusal = (refusal3) => Effect48.succeed(isProvenanceRefusal(refusal3) ? HttpServerResponse.jsonUnsafe(ProvenanceRefused.make({
   accepted: ACCEPTED_PROVENANCE,
@@ -83540,7 +83530,7 @@ import {
   Effect as Effect56,
   Layer as Layer25,
   Option as Option37,
-  Predicate as Predicate8,
+  Predicate as Predicate9,
   Schema as Schema91,
   Stream as Stream4
 } from "effect";
@@ -83921,17 +83911,17 @@ var decodeEnvelope = (text) => Schema91.decodeUnknownEffect(StoredEnvelope)(text
   Effect56.mapError(() => failed2("the stored envelope did not decode"))
 );
 var verdictOf3 = (outcome) => {
-  if (Predicate8.isTagged(outcome, "Accepted")) {
+  if (Predicate9.isTagged(outcome, "Accepted")) {
     return SendVerdict.cases.Accepted.make({});
   }
-  if (Predicate8.isTagged(outcome, "Rejected")) {
+  if (Predicate9.isTagged(outcome, "Rejected")) {
     const { error, reason, status } = outcome.error;
     if (status === 409 && error === "Conflict") {
       return SendVerdict.cases.Conflict.make({});
     }
     return error === "LeaseMismatch" ? SendVerdict.cases.Uncertain.make({ reason }) : SendVerdict.cases.Refused.make({ reason });
   }
-  if (Predicate8.isTagged(outcome, "Uncertain")) {
+  if (Predicate9.isTagged(outcome, "Uncertain")) {
     return SendVerdict.cases.Uncertain.make({ reason: outcome.error.reason });
   }
   return SendVerdict.cases.Refused.make({ reason: outcome.reason });
@@ -84034,7 +84024,7 @@ var openMailroom = (config) => Effect56.gen(function* openMailroomFor() {
     const envelope = yield* prepared.seal(did2, payload2).pipe(
       Effect56.mapError(
         (error) => failed2(
-          Predicate8.isTagged(error, "MailboxClientError") ? error.reason : error.message ?? error.error
+          Predicate9.isTagged(error, "MailboxClientError") ? error.reason : error.message ?? error.error
         )
       )
     );
@@ -84440,7 +84430,7 @@ var receivePeonMail = Effect57.fn("Peon.receiveMail")(
 import { Effect as Effect59, Layer as Layer26 } from "effect";
 
 // src/decode-delivery.ts
-import { Effect as Effect58, Option as Option41, Predicate as Predicate9, Schema as Schema97 } from "effect";
+import { Effect as Effect58, Option as Option41, Predicate as Predicate10, Schema as Schema97 } from "effect";
 var Outcome = Schema97.fromJsonString(
   Schema97.Union([AlreadyJournaled, ReplyRefused])
 );
@@ -84455,7 +84445,7 @@ var decodeDelivery = (objectName, status, body) => {
       })
     ),
     onSome: (outcome) => Effect58.succeed(
-      Predicate9.isTagged(outcome, "AlreadyJournaled") ? Delivered.cases.AlreadyJournaled.make({}) : Delivered.cases.Refused.make({ reason: outcome.reason })
+      Predicate10.isTagged(outcome, "AlreadyJournaled") ? Delivered.cases.AlreadyJournaled.make({}) : Delivered.cases.Refused.make({ reason: outcome.reason })
     )
   });
 };
@@ -88694,7 +88684,7 @@ var reserveWatchWake = (used, key) => {
 };
 
 // src/watch-check.ts
-import { Effect as Effect84, Equal as Equal2, Option as Option65, Predicate as Predicate10, Schema as Schema117 } from "effect";
+import { Effect as Effect84, Equal as Equal2, Option as Option65, Predicate as Predicate11, Schema as Schema117 } from "effect";
 var MAX_BODY_BYTES = 64 * 1024;
 var pathPattern = /^(?:\$|[A-Za-z_][\w-]*)(?:\.[A-Za-z_][\w-]*|\[(?:0|[1-9]\d*)\])*$/u;
 var pathToken = /[A-Za-z_][\w-]*|\d+/gu;
@@ -88813,7 +88803,7 @@ var atPath = (value, path2 = "") => {
     if (Option65.isNone(child)) {
       return null;
     }
-    if (Predicate10.isObject(at) && !Array.isArray(at)) {
+    if (Predicate11.isObject(at) && !Array.isArray(at)) {
       enclosing = at;
     }
     at = child.value;
@@ -88860,7 +88850,7 @@ var checkError = (detail) => ({
   outcome: "checkError"
 });
 var isJsonArray = (value) => Array.isArray(value);
-var isJsonObject2 = (value) => Predicate10.isObject(value) && !isJsonArray(value);
+var isJsonObject2 = (value) => Predicate11.isObject(value) && !isJsonArray(value);
 var canonicalJson = (value) => {
   if (isJsonArray(value)) {
     return `[${value.map(canonicalJson).join(",")}]`;
@@ -88889,7 +88879,7 @@ var matchContents = (body, expect) => {
     return noMatch("HTTP JSON value did not match.");
   }
   const { value, node } = found;
-  const evidence = Predicate10.isString(value) ? value : JSON.stringify(value);
+  const evidence = Predicate11.isString(value) ? value : JSON.stringify(value);
   if (expect.regex === void 0) {
     return { value: node, evidence };
   }

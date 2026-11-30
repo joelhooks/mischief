@@ -1,5 +1,11 @@
 import { expect, it } from "@effect/vitest";
-import { callerName, fleetNameOf } from "@mischief/core";
+import {
+  callerName,
+  callerReach,
+  fleetNameOf,
+  RatKingName,
+  reachName,
+} from "@mischief/core";
 import { AgentName } from "@rat-king/mailbox-client";
 import { Option, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
@@ -239,3 +245,59 @@ it("one DID to name mapping: callerName and fleetNameOf agree on legacy, templat
     Option.isNone(fleetNameOf("did:web:ship.pi.ratking-fleet.invalid"))
   ).toBe(true);
 });
+
+const RESERVED_REACH_DIDS = [
+  "did:web:cliproxy-owner.muster.ratking-fleet.invalid",
+  "did:web:claude-bridge-owner.muster.ratking-fleet.invalid",
+  "did:web:rubicon-fitness-owner.muster.ratking-fleet.invalid",
+  "did:web:operator.ratking-fleet.invalid",
+  "did:web:ship.ratking-fleet.invalid",
+];
+
+const previousReachName = (did: string) => {
+  const scoped =
+    /^did:web:(?<project>[a-z0-9-]+)\.(?<desk>[a-z0-9_-]+)\.pi\.ratking-fleet\.invalid$/u.exec(
+      did
+    );
+
+  const bare =
+    /^did:web:(?<name>[a-z0-9_-]+)(?:\.pi)?\.ratking-fleet\.invalid$/u.exec(
+      did
+    );
+
+  const name =
+    scoped === null
+      ? bare?.groups?.name
+      : `${scoped.groups?.project}/${scoped.groups?.desk}`;
+
+  return Option.flatMap(
+    Option.fromNullishOr(name),
+    Schema.decodeUnknownOption(RatKingName)
+  );
+};
+
+const reachDidForms = (candidate: string) => [
+  `did:web:${candidate.replace("/", ".")}.pi.ratking-fleet.invalid`,
+  `did:web:${candidate}.pi.ratking-fleet.invalid`,
+  `did:web:${candidate}.ratking-fleet.invalid`,
+  `did:web:${candidate}.muster.ratking-fleet.invalid`,
+  `did:web:${candidate.replace("/", ".")}.ratking-fleet.invalid`,
+  candidate,
+];
+
+it.prop(
+  "callerReach accepts exactly the caller DIDs it accepted before the shared DID mapping existed",
+  { candidate: Arbitrary.schema(AgentName) },
+  ({ candidate }) => {
+    for (const did of [...reachDidForms(candidate), ...RESERVED_REACH_DIDS]) {
+      expect(reachName(did), did).toStrictEqual(previousReachName(did));
+      expect(callerReach(did).names, did).toStrictEqual(
+        Option.match(previousReachName(did), {
+          onNone: () => [],
+          onSome: (name) => [name],
+        })
+      );
+    }
+  },
+  { arbitrary: { runs: 1500 } }
+);

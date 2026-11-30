@@ -24967,14 +24967,14 @@ var require_createActor_25900f76_cjs = __commonJS({
           }
         };
       }
-      const children = {
+      const children2 = {
         ...snapshot.children
       };
       let owned = update.actor._parent === actorScope.self;
-      for (const key of Object.keys(children)) {
-        if (children[key] === update.actor) {
+      for (const key of Object.keys(children2)) {
+        if (children2[key] === update.actor) {
           owned = true;
-          delete children[key];
+          delete children2[key];
         }
       }
       if (!owned) {
@@ -24983,7 +24983,7 @@ var require_createActor_25900f76_cjs = __commonJS({
       actorScope.system._unregister(update.actor);
       return {
         ...snapshot,
-        children
+        children: children2
       };
     }
     function getTransitionActionRecord(action) {
@@ -25046,8 +25046,8 @@ var require_createActor_25900f76_cjs = __commonJS({
     }
     function nextFreeChildIndex(actorScope, allocation, prefix) {
       let next = nextChildIndex(actorScope, allocation, prefix);
-      const children = getWorkingSnapshotOf(actorScope)?.children;
-      while (allocation.explicitIds.has(`${prefix}:${next}`) || children?.[`${prefix}:${next}`]) {
+      const children2 = getWorkingSnapshotOf(actorScope)?.children;
+      while (allocation.explicitIds.has(`${prefix}:${next}`) || children2?.[`${prefix}:${next}`]) {
         next++;
       }
       return next;
@@ -25594,11 +25594,11 @@ var require_createActor_25900f76_cjs = __commonJS({
     var emptyKeyedActors = /* @__PURE__ */ new Map();
     function copyRegisteredActors(system, state3) {
       if (state3) {
-        const children = new Map(state3.children);
+        const children2 = new Map(state3.children);
         if (state3.root?.sessionId) {
-          children.set(state3.root.sessionId, state3.root);
+          children2.set(state3.root.sessionId, state3.root);
         }
-        return children;
+        return children2;
       }
       return new Map(system.children);
     }
@@ -25609,9 +25609,9 @@ var require_createActor_25900f76_cjs = __commonJS({
         if (system._getRootActor && system._peekChildren) {
           return {};
         }
-        const children = new Map(system.children);
-        return children.size ? {
-          children
+        const children2 = new Map(system.children);
+        return children2.size ? {
+          children: children2
         } : {};
       }
       if (!peekedChildren?.size) {
@@ -25639,7 +25639,7 @@ var require_createActor_25900f76_cjs = __commonJS({
     function getSnapshotChildren(snapshot) {
       return "children" in snapshot && snapshot.children ? snapshot.children : {};
     }
-    function createSnapshotSystem(baseSystem, children, baseState) {
+    function createSnapshotSystem(baseSystem, children2, baseState) {
       const forwardInspection = hasAmbientInspector();
       const registeredActors = copyRegisteredActors(baseSystem, baseState);
       const keyedActors = new Map(baseState?.keyedActors ?? getKeyedActors(baseSystem));
@@ -25696,7 +25696,7 @@ var require_createActor_25900f76_cjs = __commonJS({
         }
         reverseKeyedActors.set(actor, registryKey);
       }
-      for (const actor of Object.values(children)) {
+      for (const actor of Object.values(children2)) {
         if (!actor) {
           continue;
         }
@@ -25769,7 +25769,7 @@ var require_createActor_25900f76_cjs = __commonJS({
         return;
       }
       const capturedActors = captureRegisteredActors(baseSystem);
-      let children = capturedActors.children;
+      let children2 = capturedActors.children;
       const baseKeyedActors = getKeyedActors(baseSystem);
       let keyedActors = baseKeyedActors.size ? new Map(baseKeyedActors) : emptyKeyedActors;
       for (const child of Object.values(getSnapshotChildren(snapshot))) {
@@ -25777,7 +25777,7 @@ var require_createActor_25900f76_cjs = __commonJS({
           continue;
         }
         if (child.sessionId) {
-          (children ??= /* @__PURE__ */ new Map()).set(child.sessionId, child);
+          (children2 ??= /* @__PURE__ */ new Map()).set(child.sessionId, child);
         }
         const registryKey = child.registryKey;
         if (registryKey) {
@@ -25791,7 +25791,7 @@ var require_createActor_25900f76_cjs = __commonJS({
         actor,
         systemState: {
           ...capturedActors,
-          children,
+          children: children2,
           keyedActors,
           snapshot: {
             ...baseSystem._snapshot
@@ -26221,8 +26221,8 @@ var require_createActor_25900f76_cjs = __commonJS({
         sources.push({
           event: createInvokeTimeoutEvent(invokeDef.id),
           resolveEvent: ({
-            children
-          }) => createInvokeTimeoutEvent(invokeDef.id, children[invokeDef.id]?.sessionId),
+            children: children2
+          }) => createInvokeTimeoutEvent(invokeDef.id, children2[invokeDef.id]?.sessionId),
           eventMatcher: (event, snapshot) => matchesActorSession(event, snapshot, invokeDef.id),
           delay: invokeDef.timeout,
           transitions: invokeDef.onTimeout,
@@ -26783,7 +26783,7 @@ var require_createActor_25900f76_cjs = __commonJS({
           } = getCurrentTransitionResult(transition2);
           return !!targets?.length || !!reenter;
         });
-        const getStateActionsAndContext = (transitionFn, context2, children, input, kind, stateNode) => {
+        const getStateActionsAndContext = (transitionFn, context2, children2, input, kind, stateNode) => {
           const actions = [];
           const internalEvents3 = [];
           let updatedContext;
@@ -26792,7 +26792,7 @@ var require_createActor_25900f76_cjs = __commonJS({
             context: context2,
             event,
             output: getEventOutput(event),
-            children,
+            children: children2,
             actions: currentSnapshot.machine.sources.actions,
             actors: currentSnapshot.machine.sources.actors,
             guards: currentSnapshot.machine.sources.guards,
@@ -26805,7 +26805,7 @@ var require_createActor_25900f76_cjs = __commonJS({
             output: getEventOutput(event),
             parent: actorScope.self._parent,
             self: actorScope.self,
-            children,
+            children: children2,
             system: actorScope.system,
             actions: currentSnapshot.machine.sources.actions,
             actors: currentSnapshot.machine.sources.actors,
@@ -26827,11 +26827,11 @@ var require_createActor_25900f76_cjs = __commonJS({
           return [actions, updatedContext, internalEvents3, res?.children];
         };
         let nextState = currentSnapshot;
-        const getInvokeStopActions = (stateNode, children) => {
+        const getInvokeStopActions = (stateNode, children2) => {
           const actions = [];
           const enqueue = createTransitionEnqueue(actorScope, actions, []);
           for (const invokeDef of stateNode.invoke) {
-            const child = children[invokeDef.id];
+            const child = children2[invokeDef.id];
             if (child) {
               enqueue.stop(child);
             }
@@ -27071,7 +27071,7 @@ var require_createActor_25900f76_cjs = __commonJS({
           for (const stateNodeToEnter of [...statesToEnter].sort((a, b) => a.order - b.order)) {
             mutStateNodeSet.add(stateNodeToEnter);
             const actions = [];
-            let children = nextState.children;
+            let children2 = nextState.children;
             let invoked = false;
             for (const invokeDef of stateNodeToEnter.type === "final" ? [] : stateNodeToEnter.invoke) {
               invoked = true;
@@ -27110,22 +27110,22 @@ var require_createActor_25900f76_cjs = __commonJS({
                 args: [actor]
               });
               if (invokeDef.id) {
-                children = {
-                  ...children,
+                children2 = {
+                  ...children2,
                   [invokeDef.id]: actor
                 };
               }
             }
             if (invoked) {
               nextState = cloneMachineSnapshot(nextState, {
-                children
+                children: children2
               });
             }
             let context2 = nextState.context;
             let contextChangedByEntry = false;
             const stateInput = stateInputMap[stateNodeToEnter.id];
             if (stateNodeToEnter.entry) {
-              const [resultActions, nextContext, nextInternalEvents, nextChildren] = getStateActionsAndContext(stateNodeToEnter.entry, context2, children, stateInput, "entry", stateNodeToEnter);
+              const [resultActions, nextContext, nextInternalEvents, nextChildren] = getStateActionsAndContext(stateNodeToEnter.entry, context2, children2, stateInput, "entry", stateNodeToEnter);
               actions.push(...resultActions);
               if (nextInternalEvents?.length) {
                 internalQueue.push(...nextInternalEvents);
@@ -27422,13 +27422,13 @@ var require_createActor_25900f76_cjs = __commonJS({
         if (child.sessionId !== void 0 && child.sessionId !== sessionId) {
           return;
         }
-        const children = {
+        const children2 = {
           ...nextSnapshot.children
         };
-        delete children[actorId2];
+        delete children2[actorId2];
         actorScope.system._unregister(child);
         nextSnapshot = cloneMachineSnapshot(nextSnapshot, {
-          children
+          children: children2
         });
         if (microsteps.length) {
           const [, lastEffects, lastTransitions] = microsteps.at(-1);
@@ -27679,13 +27679,13 @@ var require_createActor_25900f76_cjs = __commonJS({
       };
     }
     function stopChildren(snapshot, event, actorScope) {
-      let children;
-      if (!snapshot.children || (children = Object.values(snapshot.children).filter(Boolean)).length === 0) {
+      let children2;
+      if (!snapshot.children || (children2 = Object.values(snapshot.children).filter(Boolean)).length === 0) {
         return [snapshot, []];
       }
       const actions = [];
       const enqueue = createTransitionEnqueue(actorScope, actions, []);
-      for (const child of children) {
+      for (const child of children2) {
         enqueue.stop(child);
       }
       return resolveActionsWithContext(snapshot, event, actorScope, actions);
@@ -27901,7 +27901,7 @@ var require_createActor_25900f76_cjs = __commonJS({
         _stateInputs,
         tags,
         machine,
-        children,
+        children: children2,
         timers,
         context,
         can,
@@ -27915,8 +27915,8 @@ var require_createActor_25900f76_cjs = __commonJS({
       const childrenJson = {};
       const timersJson = [];
       const embedChildren = options2?.embedChildren !== false;
-      for (const id in children) {
-        const child = children[id];
+      for (const id in children2) {
+        const child = children2[id];
         const sourceKey = typeof child.src === "string" ? child.src : void 0;
         const invoked = sourceKey === void 0 && child._invoked === true && nodes.some((node) => node.invoke.some((def2) => def2.id === id));
         if (sourceKey === void 0 && !invoked && (!options2 || !("__unsafeAllowInlineActors" in options2))) {
@@ -27966,7 +27966,7 @@ var require_createActor_25900f76_cjs = __commonJS({
             ...timer.target
           };
         } else {
-          const childId = Object.entries(children).find(([, child]) => child === timer.target)?.[0];
+          const childId = Object.entries(children2).find(([, child]) => child === timer.target)?.[0];
           if (childId) {
             target = childId;
           } else if (timer.target === getSnapshotActorRef(snapshot)?.actor._parent) {
@@ -28429,14 +28429,14 @@ var require_createActor_25900f76_cjs = __commonJS({
     }
     var RuntimeSystem = class {
       get children() {
-        const children = this._children ??= /* @__PURE__ */ new Map();
+        const children2 = this._children ??= /* @__PURE__ */ new Map();
         if (this._getRootActor()) {
-          children.set(this._rootActor.sessionId, this._rootActor);
+          children2.set(this._rootActor.sessionId, this._rootActor);
         }
-        return children;
+        return children2;
       }
-      set children(children) {
-        this._children = children;
+      set children(children2) {
+        this._children = children2;
       }
       _getRootActor() {
         return this._rootActor._isRunning() ? this._rootActor : void 0;
@@ -29578,21 +29578,21 @@ var require_createActor_25900f76_cjs = __commonJS({
       }
       _error(err, previousSnapshot) {
         this._stopProcedure();
-        const children = /* @__PURE__ */ new Set();
+        const children2 = /* @__PURE__ */ new Set();
         for (const snapshot of [this._snapshot, previousSnapshot]) {
           const snapshotChildren = snapshot?.children;
           for (const child of Object.values(snapshotChildren ?? {})) {
             if (child?._parent === this && typeof child.getSnapshot === "function") {
-              children.add(child);
+              children2.add(child);
             }
           }
         }
         for (const child of this.system._peekChildren?.()?.values() ?? []) {
           if (child._parent === this) {
-            children.add(child);
+            children2.add(child);
           }
         }
-        for (const child of children) {
+        for (const child of children2) {
           try {
             if (child.getSnapshot().status !== "active") {
               continue;
@@ -31292,8 +31292,8 @@ var require_machineSchemas_88d01821_cjs = __commonJS({
           status: "active"
         }, this);
         if (typeof context === "function") {
-          const children = {};
-          const spawn = createSpawner(actorScope, this.sources.actors, children);
+          const children2 = {};
+          const spawn = createSpawner(actorScope, this.sources.actors, children2);
           const resolvedContext = context(createActor2.withActorSelf({
             spawn,
             input: initEvent.input,
@@ -31303,10 +31303,10 @@ var require_machineSchemas_88d01821_cjs = __commonJS({
           if (resolvedContext) {
             nextState.context = resolvedContext;
           }
-          if (Object.keys(children).length > 0) {
+          if (Object.keys(children2).length > 0) {
             nextState.children = {
               ...nextState.children,
-              ...children
+              ...children2
             };
             const counters = createActor2.takeSpawnAllocationCounters(actorScope);
             if (counters) {
@@ -31389,12 +31389,12 @@ var require_machineSchemas_88d01821_cjs = __commonJS({
         if (!snapshot?.children) {
           return;
         }
-        const children = snapshot.children;
-        for (const childId in children) {
-          if (!Object.hasOwn(children, childId)) {
+        const children2 = snapshot.children;
+        for (const childId in children2) {
+          if (!Object.hasOwn(children2, childId)) {
             continue;
           }
-          const child = children[childId];
+          const child = children2[childId];
           if (child._rehydrated && child.getSnapshot?.().status === "active") {
             if (actorScope) {
               actorScope.actionExecutor(createActor2.createStartEffect(child));
@@ -33034,7 +33034,7 @@ var require_xstate_cjs = __commonJS({
       } catch {
         return false;
       }
-      const children = {};
+      const children2 = {};
       const restarts = [];
       for (const [childId, child] of Object.entries(snapshot.children)) {
         if (!child) {
@@ -33042,7 +33042,7 @@ var require_xstate_cjs = __commonJS({
         }
         const invoked = typeof child.src !== "string" && child._invoked === true && snapshot.nodes.some((node) => node.invoke.some((definition) => definition.id === childId));
         if (typeof child.src !== "string" && !invoked) {
-          children[childId] = child;
+          children2[childId] = child;
           continue;
         }
         let logic;
@@ -33054,7 +33054,7 @@ var require_xstate_cjs = __commonJS({
           return false;
         }
         if (logic === child.logic) {
-          children[childId] = child;
+          children2[childId] = child;
         } else {
           restarts.push([childId, child, logic]);
         }
@@ -33067,7 +33067,7 @@ var require_xstate_cjs = __commonJS({
         ...snapshot,
         _nodes: nodes,
         value: void 0,
-        children,
+        children: children2,
         historyValue
       }, machine);
       if (machine.validator?.check({
@@ -33080,7 +33080,7 @@ var require_xstate_cjs = __commonJS({
       }
       for (const [childId, child, logic] of restarts) {
         actor._stopChild(child);
-        children[childId] = actor.system.createActorRef(logic, {
+        children2[childId] = actor.system.createActorRef(logic, {
           id: childId,
           parent: actor,
           syncSnapshot: child._syncSnapshot,
@@ -33088,7 +33088,7 @@ var require_xstate_cjs = __commonJS({
           registryKey: child.registryKey,
           input: child.options?.input
         });
-        children[childId]._invoked = child._invoked;
+        children2[childId]._invoked = child._invoked;
       }
       if (actor.src === actor.logic) {
         actor.src = machine;
@@ -33098,7 +33098,7 @@ var require_xstate_cjs = __commonJS({
       actor._setSnapshot(next);
       actor._next(next);
       for (const [childId] of restarts) {
-        children[childId].start();
+        children2[childId].start();
       }
       return true;
     }
@@ -34385,7 +34385,7 @@ var require_xstate_persist_cjs = __commonJS({
         nodes,
         childLogics
       } = machineSchemas.validatePersistedSnapshot(machine, snapshotData);
-      const children = {};
+      const children2 = {};
       const snapshotChildren = snapshotData.children;
       for (const actorId2 of Object.keys(snapshotChildren)) {
         const actorData = snapshotChildren[actorId2];
@@ -34405,7 +34405,7 @@ var require_xstate_persist_cjs = __commonJS({
           if (actorData.registryKey) {
             resolvedActorScope.system._set(actorData.registryKey, handle2);
           }
-          children[actorId2] = handle2;
+          children2[actorId2] = handle2;
           continue;
         }
         const childState = actorData.snapshot;
@@ -34425,7 +34425,7 @@ var require_xstate_persist_cjs = __commonJS({
         if (src3 === void 0) {
           actor._invoked = true;
         }
-        children[actorId2] = actor;
+        children2[actorId2] = actor;
       }
       const timers = [];
       const persistedTimers = snapshotData.timers ?? [];
@@ -34433,12 +34433,12 @@ var require_xstate_persist_cjs = __commonJS({
         let event = timer.event;
         if (event.type === "xstate.timeout.actor") {
           const actorId2 = event.actorId;
-          const child = children[actorId2];
+          const child = children2[actorId2];
           if (child) {
             event = createActor2.createInvokeTimeoutEvent(actorId2, child.sessionId);
           }
         }
-        const target = typeof timer.target === "string" ? timer.target === "self" ? "self" : children[timer.target] : createActor2.isSerializedActorRef(timer.target) ? timer.target : resolvedActorScope.self._parent;
+        const target = typeof timer.target === "string" ? timer.target === "self" ? "self" : children2[timer.target] : createActor2.isSerializedActorRef(timer.target) ? timer.target : resolvedActorScope.self._parent;
         if (!target) {
           const targetDescription = typeof timer.target === "string" ? timer.target : timer.target.type;
           throw new machineSchemas.InvalidSnapshotError(createActor2.xstateError(33, targetDescription));
@@ -34503,7 +34503,7 @@ var require_xstate_persist_cjs = __commonJS({
           if (value.incarnation !== void 0) {
             return value;
           }
-          return Object.values(children).find((child) => child.address === value.$actor) ?? value;
+          return Object.values(children2).find((child) => child.address === value.$actor) ?? value;
         }
         const proto = Object.getPrototypeOf(value);
         if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) {
@@ -34526,7 +34526,7 @@ var require_xstate_persist_cjs = __commonJS({
       const restoredSnapshot = createActor2.createMachineSnapshot({
         ...persistedRest,
         context: reviveContext(persistedRest.context, true),
-        children,
+        children: children2,
         timers,
         _nextActorIds: restoredCounters,
         _nodes: nodes,
@@ -34723,8 +34723,8 @@ var require_xstate_durable_cjs = __commonJS({
         if (!address.startsWith(`${actor.address}/`)) {
           return void 0;
         }
-        const children = actor.getSnapshot().children;
-        for (const child of Object.values(children ?? {})) {
+        const children2 = actor.getSnapshot().children;
+        for (const child of Object.values(children2 ?? {})) {
           const found = child && findByAddress(child, address);
           if (found) {
             return found;
@@ -34761,8 +34761,8 @@ var require_xstate_durable_cjs = __commonJS({
               wireInspection(actor.system);
             }
             if (recursive) {
-              const children = actor.getSnapshot().children;
-              for (const child of Object.values(children ?? {})) {
+              const children2 = actor.getSnapshot().children;
+              for (const child of Object.values(children2 ?? {})) {
                 if (child) {
                   visit(child);
                 }
@@ -34773,8 +34773,8 @@ var require_xstate_durable_cjs = __commonJS({
             visit(ref);
           }
           if (!recursive || !ref) {
-            const children = snapshot.children;
-            for (const child of Object.values(children ?? {})) {
+            const children2 = snapshot.children;
+            for (const child of Object.values(children2 ?? {})) {
               if (child) {
                 visit(child);
               }
@@ -34809,10 +34809,10 @@ var require_xstate_durable_cjs = __commonJS({
           const effects = [];
           if (snapshot.status === "active") {
             const {
-              children,
+              children: children2,
               timers
             } = snapshot;
-            for (const child of Object.values(children ?? {})) {
+            for (const child of Object.values(children2 ?? {})) {
               if (child && !createActor2.isRemoteActorRef(child) && child.getSnapshot().status === "active") {
                 effects.push(createActor2.createStartEffect(child));
               }
@@ -53910,8 +53910,8 @@ var TaskScheduler = class {
     const links = overlay === void 0 ? void 0 : this.#links(overlay);
     const pending = [start];
     for (let at = pending.pop(); at !== void 0; at = pending.pop()) {
-      for (const children of [this.#below.get(at), links?.get(at)]) {
-        for (const child of children ?? []) {
+      for (const children2 of [this.#below.get(at), links?.get(at)]) {
+        for (const child of children2 ?? []) {
           if (typeof child === "string") {
             pending.push(child);
             continue;
@@ -54349,8 +54349,8 @@ var TaskScheduler = class {
   /** Sizes of the ownership indexes, for tests that bound the scheduler's memory. */
   get indexSizes() {
     let below = 0;
-    for (const children of this.#below.values())
-      below += children.size;
+    for (const children2 of this.#below.values())
+      below += children2.size;
     return {
       live: this.#live.size,
       settled: this.#settled.size,
@@ -56711,8 +56711,14 @@ var docRefErrors = (plan, seeded) => {
 // ../../packages/core/dist/comms/mail-reach.js
 var SHADOW_PREFIX = "shadow/";
 var MailReachSchema = Schema4.Record(Schema4.String, Schema4.Array(RatKingName));
+var reachName = (did2) => {
+  const scoped = /^did:web:(?<project>[a-z0-9-]+)\.(?<desk>[a-z0-9_-]+)\.pi\.ratking-fleet\.invalid$/u.exec(did2);
+  const bare = /^did:web:(?<name>[a-z0-9_-]+)(?:\.pi)?\.ratking-fleet\.invalid$/u.exec(did2);
+  const name = scoped === null ? bare?.groups?.name : `${scoped.groups?.project}/${scoped.groups?.desk}`;
+  return Option2.flatMap(Option2.fromNullishOr(name), Schema4.decodeUnknownOption(RatKingName));
+};
 var callerReach = (did2, config) => {
-  const own = callerName(did2);
+  const own = reachName(did2);
   if (Option2.isNone(own)) {
     return {
       names: [],
@@ -58819,8 +58825,8 @@ function createEffectActor(logic, ...[options2]) {
       error
     });
     const stopChildren = (snapshot2) => {
-      const children = snapshot2.children;
-      for (const child of Object.values(children ?? {})) {
+      const children2 = snapshot2.children;
+      for (const child of Object.values(children2 ?? {})) {
         if (child && !isRoot(child)) {
           (0, import_xstate_cjs.stopActor)(child);
         }
@@ -59873,8 +59879,8 @@ var codeKeys = /* @__PURE__ */ new Set(["@code", "@expr"]);
 var isJsonObject = Schema24.is(Schema24.JsonObject);
 var findCode = (value, path2) => {
   const entries2 = isJsonObject(value) ? Object.entries(value) : [];
-  const children = Array.isArray(value) ? value.map((child, index3) => [String(index3), child]) : entries2;
-  return children.flatMap(([key, child]) => codeKeys.has(key) ? [
+  const children2 = Array.isArray(value) ? value.map((child, index3) => [String(index3), child]) : entries2;
+  return children2.flatMap(([key, child]) => codeKeys.has(key) ? [
     `${path2}.${key}: plans are data, so @code and @expr are refused. Express the logic as steps and transitions instead`
   ] : findCode(child, `${path2}.${key}`));
 };
@@ -60057,11 +60063,11 @@ var resolveNode = (plan, node, path2) => {
     return { agents: 0, errors: depthErrors, value: node };
   }
   if (isCompound(node)) {
-    const children = resolveStates(plan, node.states, path2);
+    const children2 = resolveStates(plan, node.states, path2);
     return {
-      agents: children.agents,
-      errors: [...depthErrors, ...children.errors],
-      value: { ...node, states: children.value }
+      agents: children2.agents,
+      errors: [...depthErrors, ...children2.errors],
+      value: { ...node, states: children2.value }
     };
   }
   const { step } = node.meta;
@@ -60271,9 +60277,26 @@ var validatePlan = Effect14.fn("validatePlan")(function* validatePlan2(input, se
   return yield* checkPlan(plan, seeded, undeclaredThinking(plan, declared));
 });
 
+// ../../packages/core/dist/runs/answer-provenance.js
+import { DateTime, Option as Option5, Schema as Schema25 } from "effect";
+var ProvenanceId = Schema25.String.check(Schema25.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:/#@-]*$/u), Schema25.isMaxLength(200));
+var IsoInstant = Schema25.String.check(Schema25.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u), Schema25.makeFilter((value) => Option5.exists(DateTime.make(value), (instant) => DateTime.formatIso(instant).slice(0, 19) === value.slice(0, 19)) || "is not a real calendar instant in ISO-8601 UTC, such as 2026-02-28T09:30:00Z"));
+var AnswerProvenanceSchema = Schema25.Union([
+  Schema25.Struct({
+    at: IsoInstant,
+    kind: Schema25.Literal("chat"),
+    session: ProvenanceId
+  }),
+  Schema25.Struct({ id: ProvenanceId, kind: Schema25.Literal("desk-ruling") }),
+  Schema25.Struct({ id: ProvenanceId, kind: Schema25.Literal("message") })
+]);
+var AnswerAuditSchema = Schema25.Struct({
+  provenance: Schema25.Union([AnswerProvenanceSchema, Schema25.Literal("missing")])
+});
+
 // ../../packages/core/dist/runs/answer-refused.js
-import { Schema as Schema25 } from "effect";
-var AnswerRefused = class extends Schema25.TaggedError()("AnswerRefused", { reason: Schema25.String, runId: Schema25.String }) {
+import { Schema as Schema26 } from "effect";
+var AnswerRefused = class extends Schema26.TaggedError()("AnswerRefused", { reason: Schema26.String, runId: Schema26.String }) {
   get message() {
     return `Answer refused for run ${this.runId}: ${this.reason}`;
   }
@@ -60283,33 +60306,16 @@ var AnswerRefused = class extends Schema25.TaggedError()("AnswerRefused", { reas
 import { Schema as Schema36 } from "effect";
 
 // ../../packages/core/dist/runs/already-journaled.js
-import { Schema as Schema26 } from "effect";
-var AlreadyJournaled = class extends Schema26.TaggedError()("AlreadyJournaled", {
-  messageId: Schema26.String,
-  replyTo: Schema26.String,
-  runId: Schema26.String
+import { Schema as Schema27 } from "effect";
+var AlreadyJournaled = class extends Schema27.TaggedError()("AlreadyJournaled", {
+  messageId: Schema27.String,
+  replyTo: Schema27.String,
+  runId: Schema27.String
 }) {
   get message() {
     return `Run ${this.runId} already stored reply ${this.messageId} to ${this.replyTo}. Record its delivery receipt; do not deliver it again.`;
   }
 };
-
-// ../../packages/core/dist/runs/answer-provenance.js
-import { DateTime, Option as Option5, Schema as Schema27 } from "effect";
-var ProvenanceId = Schema27.String.check(Schema27.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:/#@-]*$/u), Schema27.isMaxLength(200));
-var IsoInstant = Schema27.String.check(Schema27.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u), Schema27.makeFilter((value) => Option5.exists(DateTime.make(value), (instant) => DateTime.formatIso(instant).slice(0, 19) === value.slice(0, 19)) || "is not a real calendar instant in ISO-8601 UTC, such as 2026-02-28T09:30:00Z"));
-var AnswerProvenanceSchema = Schema27.Union([
-  Schema27.Struct({
-    at: IsoInstant,
-    kind: Schema27.Literal("chat"),
-    session: ProvenanceId
-  }),
-  Schema27.Struct({ id: ProvenanceId, kind: Schema27.Literal("desk-ruling") }),
-  Schema27.Struct({ id: ProvenanceId, kind: Schema27.Literal("message") })
-]);
-var AnswerAuditSchema = Schema27.Struct({
-  provenance: Schema27.Union([AnswerProvenanceSchema, Schema27.Literal("missing")])
-});
 
 // ../../packages/core/dist/runs/extend-refused.js
 import { Schema as Schema28 } from "effect";
@@ -61332,9 +61338,9 @@ var withoutOutput = (child) => Option10.match(decodeDone(child.snapshot), {
 });
 var withoutDoneOutputs = (persisted) => Option10.match(decodeChildren(persisted), {
   onNone: () => persisted,
-  onSome: ({ children }) => {
+  onSome: ({ children: children2 }) => {
     const compact = {
-      children: Object.fromEntries(Object.entries(children).map(([id, child]) => [
+      children: Object.fromEntries(Object.entries(children2).map(([id, child]) => [
         id,
         withoutOutput(child)
       ]))
@@ -62335,8 +62341,8 @@ ${docText(text)}`
     }
   });
   const dropStale = () => {
-    const { children } = execution.view();
-    const kept = mailbox.filter(({ actorId: actorId2 }) => actorId2 === void 0 || children[actorId2] !== void 0);
+    const { children: children2 } = execution.view();
+    const kept = mailbox.filter(({ actorId: actorId2 }) => actorId2 === void 0 || children2[actorId2] !== void 0);
     mailbox.splice(0, mailbox.length, ...kept);
   };
   const nextEvent = Effect31.gen(function* takeNextEvent() {
@@ -62488,11 +62494,11 @@ ${docText(text)}`
       return false;
     }
     run2.state = { ...run2.state, capped: null };
-    const { children } = execution.view();
+    const { children: children2 } = execution.view();
     const live = liveEvent(runId2, journal, journalKeys);
     const restored = yield* Effect31.all(checkpoint.mailbox.map((event) => live(event)));
     for (const event of restored) {
-      const child = event.actorId === void 0 ? void 0 : children[event.actorId];
+      const child = event.actorId === void 0 ? void 0 : children2[event.actorId];
       mailbox.push(child === void 0 ? event : { ...event, sessionId: child.sessionId });
     }
     yield* deliverPending;
@@ -62707,8 +62713,8 @@ var RunHost = class extends Context25.Service()("@mischief/core/RunHost", {
       const audit = yield* Schema56.encodeEffect(AnswerAuditSchema)({
         provenance: provenance ?? "missing"
       }).pipe(Effect33.orDie);
-      yield* store.writeJournal(runId2, `answer-pending:${address}`, reply2);
       yield* store.writeJournal(runId2, `answer-provenance-pending:${address}`, audit);
+      yield* store.writeJournal(runId2, `answer-pending:${address}`, reply2);
       yield* store.writeRun(runId2, { ...state3, status: "running" });
       return yield* inspect(runId2);
     });
@@ -83186,21 +83192,41 @@ var driveLease = (storage) => {
 // ../../packages/plan-run/dist/provenance-refusal.js
 import { Effect as Effect48, Schema as Schema80 } from "effect";
 import { HttpServerResponse } from "effect/http";
-var ACCEPTED_PROVENANCE = [
-  { at: "<ISO-8601 instant>", kind: "chat", session: "<session id>" },
-  { id: "<ruling id>", kind: "desk-ruling" },
-  { id: "<message id>", kind: "message" }
-];
+var PROVENANCE_KEY = "provenance";
+var ACCEPTED_PROVENANCE = AnswerProvenanceSchema.members.map((member) => ({
+  fields: Object.keys(member.fields),
+  kind: member.fields.kind.literal
+}));
 var ProvenanceRefused = Schema80.TaggedStruct("ProvenanceRefused", {
-  accepted: Schema80.Array(Schema80.Json),
+  accepted: Schema80.Array(Schema80.Struct({
+    fields: Schema80.Array(Schema80.String),
+    kind: Schema80.String
+  })),
   next: Schema80.String,
   reason: Schema80.String
 });
-var mentionsProvenance = (refusal3) => refusal3.kind === "Payload" && refusal3.cause.message.includes("provenance");
-var renderRequestRefusal = (refusal3) => Effect48.succeed(mentionsProvenance(refusal3) ? HttpServerResponse.jsonUnsafe(ProvenanceRefused.make({
+var children = (issue) => {
+  switch (issue._tag) {
+    case "Composite":
+    case "AnyOf": {
+      return issue.issues;
+    }
+    case "Filter":
+    case "Encoding":
+    case "Pointer": {
+      return [issue.issue];
+    }
+    default: {
+      return [];
+    }
+  }
+};
+var underProvenance = (issue) => issue._tag === "Pointer" && issue.path[0] === PROVENANCE_KEY || children(issue).some(underProvenance);
+var isProvenanceRefusal = (refusal3) => refusal3.kind === "Payload" && underProvenance(refusal3.cause.issue);
+var renderRequestRefusal = (refusal3) => Effect48.succeed(isProvenanceRefusal(refusal3) ? HttpServerResponse.jsonUnsafe(ProvenanceRefused.make({
   accepted: ACCEPTED_PROVENANCE,
   next: "Call answerRun again with provenance set to one of the accepted shapes: ids of at most 200 characters from letters, digits and . _ : / # @ -, and a real ISO-8601 UTC instant for chat. Leave provenance out if the answer has no source; it is then logged as missing. Nothing changed.",
-  reason: `answerRun's provenance was refused: ${refusal3.cause.message}`
+  reason: "answerRun's provenance did not match any accepted shape. The value you sent is not repeated here."
 }), { status: 400 }) : HttpServerResponse.empty({ status: 400 }));
 
 // ../../packages/plan-run/dist/plan-run.js

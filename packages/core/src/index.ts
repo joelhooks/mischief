@@ -13,6 +13,7 @@ export {
   escalationMailReachReason,
   MailReachSchema,
   mailReachReason,
+  reachName,
   SHADOW_PREFIX,
   submitMailReachReason,
 } from "./comms/mail-reach.js";
@@ -168,6 +169,7 @@ export {
 export {
   CapabilityName,
   PlanSchema,
+  RatKingName,
   thinkingLevels,
   type Plan,
 } from "./plans/schema.js";
@@ -198,6 +200,8 @@ export {
   type Callable,
   type CallSpec,
 } from "./steps/call-registry.js";
+
+export { AnswerProvenanceSchema } from "./runs/answer-provenance.js";
 
 export { AnswerRefused } from "./runs/answer-refused.js";
 

@@ -356,12 +356,12 @@ export class RunHost extends Context.Service<
         provenance: provenance ?? "missing",
       }).pipe(Effect.orDie);
 
-      yield* store.writeJournal(runId, `answer-pending:${address}`, reply);
       yield* store.writeJournal(
         runId,
         `answer-provenance-pending:${address}`,
         audit
       );
+      yield* store.writeJournal(runId, `answer-pending:${address}`, reply);
       yield* store.writeRun(runId, { ...state, status: "running" });
 
       return yield* inspect(runId);

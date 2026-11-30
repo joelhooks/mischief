@@ -324,6 +324,28 @@ it.live(
       expect(body.next).toContain("answerRun");
       expect(body.reason).toContain("provenance");
 
+      const secret = yield* post(world, "answerRun", {
+        provenance: { id: "leaky secret value", kind: "message" },
+        reply: "go",
+        runId,
+      });
+
+      expect(secret.status).toBe(400);
+      expect(JSON.stringify(secret.body)).toContain("ProvenanceRefused");
+      expect(JSON.stringify(secret.body)).not.toContain("leaky secret value");
+
+      for (const [capability, payload] of [
+        ["answerRun", { reply: 7, runId }],
+        ["reviseRun", { plan: 5, provenance: "provenance", runId }],
+      ] as const) {
+        const other = yield* post(world, capability, payload);
+
+        expect(other.status, `${capability} ${JSON.stringify(payload)}`).toBe(
+          400
+        );
+        expect(other.body, capability).toBeNull();
+      }
+
       const impossible = yield* post(world, "answerRun", {
         provenance: {
           at: "2026-02-30T00:00:00Z",

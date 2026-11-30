@@ -313,9 +313,10 @@ describe("sandbox lifetime", () => {
 
         expect(replies).toHaveLength(1);
         expect(error.diagnostic?.kind).toBe("TimeoutExceeded");
-        expect(finishedAt - (replies[0] ?? finishedAt)).toBeGreaterThanOrEqual(
-          500
-        );
+        const afterReply = finishedAt - (replies[0] ?? finishedAt);
+
+        expect(afterReply).toBeGreaterThanOrEqual(500);
+        expect(afterReply).toBeLessThan(2500);
       }).pipe(
         Effect.provide(
           layerSubprocess({ timeout: "3 seconds" }).pipe(

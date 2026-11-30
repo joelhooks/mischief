@@ -235,7 +235,7 @@ it.live(
           "deliverReply",
           {
             body: `${desk} ok`,
-            from: `desk/${desk}`,
+            from: desk === "alpha" ? "DESK/ALPHA/" : caller.did,
             replyTo: `run-${desk}/alpha#1`,
           },
           caller
@@ -244,6 +244,65 @@ it.live(
         expect(own.status).toBe(200);
         expect(yield* statusOf(own.body)).toBe("done");
       }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  120_000
+);
+
+it.live(
+  "answerRun validates and stores only provenance fields alongside the selected option",
+  () =>
+    Effect.gen(function* auditedAnswer() {
+      const world = yield* prepare(30_000, []);
+      yield* start(world);
+
+      const plan = {
+        ...judgePlan,
+        machine: {
+          ...judgePlan.machine,
+          states: {
+            ...judgePlan.machine.states,
+            gate: {
+              ...judgePlan.machine.states.gate,
+              meta: { step: { kind: "ask-joel", question: "Go or stop?" } },
+            },
+          },
+        },
+      };
+
+      const runId = "operator-answer";
+      expect((yield* post(world, "submitPlan", { plan, runId })).status).toBe(
+        200
+      );
+
+      const refused = yield* post(world, "answerRun", {
+        provenance: { kind: "message" },
+        reply: "go",
+        runId,
+      });
+
+      expect(refused.status).toBe(400);
+
+      const provenance = { kind: "message", id: "answer-message-1" };
+
+      const accepted = yield* post(world, "answerRun", {
+        provenance: { ...provenance, text: "do not retain chat text" },
+        reply: "go",
+        runId,
+      });
+
+      expect(accepted.status).toBe(200);
+      expect(yield* statusOf(accepted.body)).toBe("done");
+
+      const audit = yield* post(world, "readRun", { runId });
+      expect(audit.status).toBe(200);
+      const auditText = JSON.stringify(audit.body);
+
+      expect(auditText).toContain("answer-provenance:gate#1@v1");
+      expect(auditText).toContain("answer-message-1");
+      expect(auditText).toContain("answer:gate#1");
+      expect(JSON.stringify(audit.body)).not.toContain(
+        "do not retain chat text"
+      );
     }).pipe(Effect.scoped, Effect.provide(services)),
   120_000
 );

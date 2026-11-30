@@ -42,8 +42,10 @@ export const abortRun = implement(
     RunHost.use((host) => host.abort(runId, supersededBy, reason))
 );
 
-export const answerRun = implement(answerRunContract, ({ reply, runId }) =>
-  RunHost.use((host) => host.answer(runId, reply))
+export const answerRun = implement(
+  answerRunContract,
+  ({ provenance, reply, runId }) =>
+    RunHost.use((host) => host.answer(runId, reply, provenance))
 );
 
 export const deliverReply = implement(deliverReplyContract, (line) =>

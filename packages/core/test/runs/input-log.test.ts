@@ -1,8 +1,9 @@
 import { NodeCrypto } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { Effect, Layer, Option, Schema } from "effect";
+import { Effect, Layer, Logger, Option, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 
+import { ReplyRefused } from "../../src/runs/reply-refused.js";
 import { RunStore } from "../../src/runs/run-store.js";
 import { Judge } from "../../src/steps/judge.js";
 import { Mail } from "../../src/steps/mail.js";
@@ -75,8 +76,20 @@ const services = Layer.mergeAll(
   Layer.succeed(Operator, Operator.of({ notify: () => Effect.void }))
 );
 
+const sources = {
+  chat: { at: "2026-11-29T15:00:00-08:00", kind: "chat", session: "session-7" },
+  "desk-ruling": { id: "ruling-8", kind: "desk-ruling" },
+  message: { id: "message-9", kind: "message" },
+} as const;
+
 const RoundSchema = Schema.Struct({
   body: Schema.String.check(Schema.isMaxLength(20)),
+  from: Schema.Literals([
+    "desk",
+    "DESK/",
+    "did:web:desk.pi.ratking-fleet.invalid",
+  ]),
+  source: Schema.Literals(["chat", "desk-ruling", "message"]),
   stray: Schema.Boolean,
 });
 
@@ -99,16 +112,22 @@ it.effect.prop(
 
       let report = yield* host.submit("run", plan, docs);
 
-      for (const [index, { body, stray }] of rounds.entries()) {
+      for (const [index, { body, from, source, stray }] of rounds.entries()) {
         const [open] = report.awaiting ?? [];
+        const replyTo = open?.messageId ?? "";
 
         expect(report.status).toBe("waiting-for-reply");
+        expect(
+          yield* Effect.flip(
+            host.deliver({
+              body,
+              from: "did:web:other.pi.ratking-fleet.invalid",
+              replyTo,
+            })
+          )
+        ).toBeInstanceOf(ReplyRefused);
 
-        report = yield* host.deliver({
-          body,
-          from: "desk",
-          replyTo: open?.messageId ?? "",
-        });
+        report = yield* host.deliver({ body, from, replyTo });
 
         if (stray) {
           yield* Effect.exit(host.answer("run", "maybe"));
@@ -116,14 +135,26 @@ it.effect.prop(
 
         report = yield* host.answer(
           "run",
-          index === rounds.length - 1 ? "done" : "again"
+          index === rounds.length - 1 ? "done" : "again",
+          sources[source]
         );
       }
 
       expect(report.status).toBe("done");
 
-      const logged = [...(yield* store.readJournal("run"))].filter(
+      const journal = yield* store.readJournal("run");
+
+      const logged = [...journal].filter(
         ([key]) => key.startsWith("reply:") || key.startsWith("answer:")
+      );
+
+      expect(
+        [...journal].filter(([key]) => key.startsWith("answer-provenance:"))
+      ).toEqual(
+        rounds.map(({ source }, index) => [
+          `answer-provenance:gate#${index + 1}@v1`,
+          { provenance: sources[source] },
+        ])
       );
 
       expect(Object.fromEntries(logged)).toEqual(
@@ -144,4 +175,42 @@ it.effect.prop(
       expect(state.seeded).toEqual([...new Set(seeds)].toSorted());
     }).pipe(Effect.provide(services)),
   { arbitrary: { runs: 60 } }
+);
+
+it.effect(
+  "a missing source warns once without blocking a valid operator answer",
+  () => {
+    const logs: ReturnType<typeof Logger.formatStructured.log>[] = [];
+
+    const logger = Logger.layer([
+      Logger.formatStructured.pipe(Logger.map((entry) => logs.push(entry))),
+    ]);
+
+    return Effect.gen(function* missingProvenance() {
+      const host = yield* RunHost.make;
+      const submitted = yield* host.submit("run", plan);
+      yield* host.deliver({
+        body: "ready",
+        from: "desk",
+        replyTo: submitted.awaiting?.[0]?.messageId ?? "",
+      });
+
+      yield* Effect.flip(host.answer("run", "not an option"));
+      expect((yield* host.answer("run", "done")).status).toBe("done");
+
+      const warnings = logs.filter(({ level }) => level === "WARN");
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatchObject({
+        annotations: { provenance: "missing", runId: "run" },
+        message: "answerRun accepted without provenance",
+      });
+
+      const store = yield* RunStore;
+      const journal = yield* store.readJournal("run");
+      expect(journal.get("answer-provenance:gate#1@v1")).toEqual({
+        provenance: "missing",
+      });
+      expect(journal.get("answer:gate#1")).toBe("done");
+    }).pipe(Effect.provide(Layer.merge(services, logger)));
+  }
 );

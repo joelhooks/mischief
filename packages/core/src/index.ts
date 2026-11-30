@@ -1,4 +1,10 @@
 export {
+  canonicalName,
+  RESERVED_FLEET_NAMES,
+  reservedFleetNames,
+} from "./comms/fleet-names.js";
+
+export {
   callerName,
   callerReach,
   escalationMailReachReason,

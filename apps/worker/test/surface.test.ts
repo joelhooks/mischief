@@ -211,6 +211,10 @@ it.live.prop(
         status: 200,
       });
 
+      expect(JSON.stringify(spec.paths["/deliverReply"])).toContain(
+        '"422":{"description":"AlreadyJournaled | ReplyRefused"'
+      );
+
       expect(Object.keys(spec.paths)).toEqual(
         expect.arrayContaining([
           "/submitPlan",

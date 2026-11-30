@@ -3,6 +3,7 @@ import { Schema } from "effect";
 
 import { PlanRefused } from "../plans/validate.js";
 import { AlreadyJournaled } from "./already-journaled.js";
+import { AnswerProvenanceSchema } from "./answer-provenance.js";
 import { AnswerRefused } from "./answer-refused.js";
 import { ExtendRefused } from "./extend-refused.js";
 import { ReplyRefused } from "./reply-refused.js";
@@ -97,9 +98,10 @@ export const abortRunContract = defineContract("abortRun", {
 export const answerRunContract = defineContract("answerRun", {
   annotations: { openWorld: true },
   description:
-    "Store an answer to the question a run is waiting on with one of its listed options. Worker hosts return once stored and drive it from the alarm; the local CLI drives in-process before returning. Poll inspectRun for progress.",
+    "Store an answer to the question a run is waiting on with one of its listed options. Include the source of a relayed answer, without its raw text; omission is accepted and logged as missing. Worker hosts return once stored and drive it from the alarm; the local CLI drives in-process before returning. Poll inspectRun for progress.",
   failure: Schema.Union([UnknownRun, AnswerRefused]),
   input: Schema.Struct({
+    provenance: Schema.optionalKey(AnswerProvenanceSchema),
     reply: Schema.String.annotate({ description: "One of the listed options" }),
     runId,
   }),

@@ -10,7 +10,7 @@ export const MailReachSchema = Schema.Record(
   Schema.Array(RatKingName)
 );
 
-export const callerName = (did: string) => {
+export const reachName = (did: string) => {
   const scoped =
     /^did:web:(?<project>[a-z0-9-]+)\.(?<desk>[a-z0-9_-]+)\.pi\.ratking-fleet\.invalid$/u.exec(
       did
@@ -33,7 +33,7 @@ export const callerName = (did: string) => {
 };
 
 export const callerReach = (did: string, config?: string) => {
-  const own = callerName(did);
+  const own = reachName(did);
 
   if (Option.isNone(own)) {
     return {

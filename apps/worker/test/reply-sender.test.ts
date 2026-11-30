@@ -114,6 +114,31 @@ it.live(
       expect(refusal.reason).toContain("authenticated caller is desk/alpha");
       expect(refusal.reason).toContain("Postbox");
 
+      for (const spelling of [
+        "DESK/BETA",
+        "desk/beta/",
+        "did:web:desk.beta.pi.ratking-fleet.invalid",
+        "ship",
+        "operator",
+        "servo",
+        "joel-phone",
+        "did:web:operator.ratking-fleet.invalid",
+      ]) {
+        const alias = yield* post(world, "deliverReply", {
+          body: "forged",
+          from: spelling,
+          replyTo,
+        });
+
+        expect(alias.status).toBe(422);
+
+        const aliasRefusal = yield* Schema.decodeUnknownEffect(Refusal)(
+          alias.body
+        );
+
+        expect(aliasRefusal._tag).toBe("ReplyRefused");
+      }
+
       const anonymous = yield* post(world, "deliverReply", {
         body: "unsigned",
         replyTo,
@@ -235,7 +260,7 @@ it.live(
           "deliverReply",
           {
             body: `${desk} ok`,
-            from: `desk/${desk}`,
+            from: desk === "alpha" ? "DESK/ALPHA/" : caller.did,
             replyTo: `run-${desk}/alpha#1`,
           },
           caller
@@ -244,6 +269,122 @@ it.live(
         expect(own.status).toBe(200);
         expect(yield* statusOf(own.body)).toBe("done");
       }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  120_000
+);
+
+it.live(
+  "answerRun validates and stores only provenance fields alongside the selected option",
+  () =>
+    Effect.gen(function* auditedAnswer() {
+      const world = yield* prepare(30_000, []);
+      yield* start(world);
+
+      const plan = {
+        ...judgePlan,
+        machine: {
+          ...judgePlan.machine,
+          states: {
+            ...judgePlan.machine.states,
+            gate: {
+              ...judgePlan.machine.states.gate,
+              meta: { step: { kind: "ask-joel", question: "Go or stop?" } },
+            },
+          },
+        },
+      };
+
+      const runId = "operator-answer";
+      expect((yield* post(world, "submitPlan", { plan, runId })).status).toBe(
+        200
+      );
+
+      const refused = yield* post(world, "answerRun", {
+        provenance: { kind: "message" },
+        reply: "go",
+        runId,
+      });
+
+      expect(refused.status).toBe(400);
+
+      const body = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({
+          _tag: Schema.Literal("ProvenanceRefused"),
+          accepted: Schema.Array(Schema.Struct({ kind: Schema.String })),
+          next: Schema.String,
+          reason: Schema.String,
+        })
+      )(refused.body);
+
+      expect(body.accepted.map(({ kind }) => kind)).toStrictEqual([
+        "chat",
+        "desk-ruling",
+        "message",
+      ]);
+      expect(body.next).toContain("answerRun");
+      expect(body.reason).toContain("provenance");
+
+      const secret = yield* post(world, "answerRun", {
+        provenance: { id: "leaky secret value", kind: "message" },
+        reply: "go",
+        runId,
+      });
+
+      expect(secret.status).toBe(400);
+      expect(JSON.stringify(secret.body)).toContain("ProvenanceRefused");
+      expect(JSON.stringify(secret.body)).not.toContain("leaky secret value");
+
+      for (const [capability, payload] of [
+        ["answerRun", { reply: 7, runId }],
+        ["reviseRun", { plan: 5, provenance: "provenance", runId }],
+      ] as const) {
+        const other = yield* post(world, capability, payload);
+
+        expect(other.status, `${capability} ${JSON.stringify(payload)}`).toBe(
+          400
+        );
+        expect(other.body, capability).toBeNull();
+      }
+
+      const impossible = yield* post(world, "answerRun", {
+        provenance: {
+          at: "2026-02-30T00:00:00Z",
+          kind: "chat",
+          session: "s-1",
+        },
+        reply: "go",
+        runId,
+      });
+
+      expect(impossible.status).toBe(400);
+      expect(JSON.stringify(impossible.body)).toContain("ProvenanceRefused");
+
+      const untouched = yield* post(world, "inspectRun", { runId });
+
+      expect(yield* statusOf(untouched.body)).toBe("waiting-for-joel");
+
+      const provenance = { kind: "message", id: "answer-message-1" };
+
+      const accepted = yield* post(world, "answerRun", {
+        provenance: { ...provenance, text: "do not retain chat text" },
+        reply: "go",
+        runId,
+      });
+
+      expect(accepted.status).toBe(200);
+      expect(yield* statusOf(accepted.body)).toBe("done");
+
+      const audit = yield* post(world, "readRun", { runId });
+      expect(audit.status).toBe(200);
+      const auditText = JSON.stringify(audit.body);
+
+      expect(auditText).toContain(
+        `{"entry":{"provenance":{"id":"answer-message-1","kind":"message"}},"key":"answer-provenance:gate#1"}`
+      );
+      expect(auditText).toContain("answer:gate#1");
+      expect(JSON.stringify(audit.body)).not.toContain(
+        "do not retain chat text"
+      );
     }).pipe(Effect.scoped, Effect.provide(services)),
   120_000
 );
@@ -578,3 +719,40 @@ it.live(
       expect(noRun).toContain('"comparison":"match"');
     })
 );
+
+it("a legacy-DID spelling of the caller is accepted for its own name and refused for another", () => {
+  const legacy = "did:web:desk-beta.ratking-fleet.invalid";
+  const template = "did:web:desk.beta.pi.ratking-fleet.invalid";
+
+  for (const from of ["desk-beta", legacy, "DESK-BETA", "desk-beta/"]) {
+    expect(
+      replySenderRefusal(legacy, lineOf({ body: "b", from, replyTo: "r/a#1" }))
+        ._tag,
+      from
+    ).toBe("None");
+  }
+
+  for (const from of [
+    "desk-alpha",
+    "desk/beta",
+    template,
+    "did:web:desk-alpha.ratking-fleet.invalid",
+    "did:web:desk.beta.ratking-fleet.invalid",
+  ]) {
+    expect(
+      replySenderRefusal(legacy, lineOf({ body: "b", from, replyTo: "r/a#1" }))
+        ._tag,
+      from
+    ).toBe("Some");
+  }
+
+  for (const from of ["desk/beta", template, legacy]) {
+    expect(
+      replySenderRefusal(
+        template,
+        lineOf({ body: "b", from, replyTo: "r/a#1" })
+      )._tag,
+      from
+    ).toBe(from === legacy ? "Some" : "None");
+  }
+});

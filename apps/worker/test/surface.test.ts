@@ -99,6 +99,29 @@ const SpecSchema = Schema.Struct({
   paths: Schema.Record(Schema.String, Schema.Json),
 });
 
+const DeliverSpec = Schema.Struct({
+  components: Schema.Struct({
+    schemas: Schema.Record(Schema.String, Schema.Json),
+  }),
+  paths: Schema.Struct({
+    "/deliverReply": Schema.Struct({
+      post: Schema.Struct({
+        responses: Schema.Struct({
+          "422": Schema.Struct({
+            content: Schema.Struct({
+              "application/json": Schema.Struct({
+                schema: Schema.Struct({
+                  anyOf: Schema.Array(Schema.Struct({ $ref: Schema.String })),
+                }),
+              }),
+            }),
+          }),
+        }),
+      }),
+    }),
+  }),
+});
+
 const services = Layer.merge(NodeServices.layer, FetchHttpClient.layer);
 
 it.live.prop(
@@ -193,13 +216,14 @@ it.live.prop(
         }
       }
 
-      const spec = yield* Schema.decodeUnknownEffect(SpecSchema)(
-        (yield* getJson(
-          world,
-          "/openapi.json",
-          yield* bearer(world.driver, "openApi")
-        )).body
-      );
+      const specBody = (yield* getJson(
+        world,
+        "/openapi.json",
+        yield* bearer(world.driver, "openApi")
+      )).body;
+
+      const spec = yield* Schema.decodeUnknownEffect(SpecSchema)(specBody);
+      const delivery = yield* Schema.decodeUnknownEffect(DeliverSpec)(specBody);
 
       const anonymous = yield* getJson(world, "/openapi.json");
 
@@ -210,6 +234,17 @@ it.live.prop(
         body: { commit: "local", version: "local" },
         status: 200,
       });
+
+      const refused = delivery.paths["/deliverReply"].post.responses[
+        "422"
+      ].content["application/json"].schema.anyOf.map(({ $ref }) =>
+        $ref.split("/").at(-1)
+      );
+
+      expect(refused).toContain("ReplyRefusedEncoded");
+      expect(Object.keys(delivery.components.schemas)).toContain(
+        "ReplyRefusedEncoded"
+      );
 
       expect(Object.keys(spec.paths)).toEqual(
         expect.arrayContaining([

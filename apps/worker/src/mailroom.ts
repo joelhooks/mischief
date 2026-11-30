@@ -29,7 +29,7 @@ import {
 import type { Scope } from "effect";
 import type { HttpClient } from "effect/http";
 
-import { canonicalName, didFor, nameFor } from "./fleet-names.js";
+import { reservedAlias, didFor, nameFor } from "./fleet-names.js";
 import { Mailroom, SendVerdict } from "./mailroom-port.js";
 import type { Inbound, SendVerdictValue, WatchMail } from "./mailroom-port.js";
 import { PostboxFailed } from "./postbox-failed.js";
@@ -248,7 +248,7 @@ export const openMailroom = (config: MailroomConfig) =>
 
     const resolveRecipient = (to: string) =>
       Effect.gen(function* resolveMailbox() {
-        const name = canonicalName(to);
+        const name = reservedAlias(to);
 
         const did = yield* Option.match(didFor(name), {
           onNone: () =>
@@ -327,7 +327,7 @@ export const openMailroom = (config: MailroomConfig) =>
         const decoded = yield* decodeEnvelope(envelope);
         const did = decoded.aad.recipientDid;
 
-        if (!Option.contains(didFor(canonicalName(to)), did)) {
+        if (!Option.contains(didFor(reservedAlias(to)), did)) {
           return yield* failed(
             "Stored watch mail no longer addresses its recorded recipient. Inspect the watch before retrying."
           );
@@ -369,7 +369,7 @@ export const openMailroom = (config: MailroomConfig) =>
         sealReply: (to, messageId, thread, summary, body) =>
           Schema.decodeUnknownEffect(ReplyReference)({
             messageId,
-            senderDid: didFor(canonicalName(to)).pipe(
+            senderDid: didFor(reservedAlias(to)).pipe(
               Option.getOrElse(() => to)
             ),
           }).pipe(

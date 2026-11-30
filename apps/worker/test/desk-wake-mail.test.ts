@@ -16,7 +16,7 @@ import { vi } from "vitest";
 
 import { routeDeskWake } from "../src/desk-wake-mail.js";
 import type { DeskWake } from "../src/desk-wake-mail.js";
-import { canonicalName } from "../src/fleet-names.js";
+import { reservedAlias } from "../src/fleet-names.js";
 import { Mailroom, SendVerdict } from "../src/mailroom-port.js";
 import type { WatchMail } from "../src/mailroom-port.js";
 import { decodeEnvelope, inboundOf, openMailroom } from "../src/mailroom.js";
@@ -239,8 +239,8 @@ const isCarbonCopy = (
   message.cc !== undefined ||
   (message.delegatedFor === undefined &&
     (to === undefined
-      ? cc?.some((name) => canonicalName(name) === ownName) === true
-      : canonicalName(to) !== ownName));
+      ? cc?.some((name) => reservedAlias(name) === ownName) === true
+      : reservedAlias(to) !== ownName));
 
 it.effect(
   "watch mail matches Rat King's packages/ratking-client/src/ratking.ts isCarbonCopy and replays quiet sends unchanged",

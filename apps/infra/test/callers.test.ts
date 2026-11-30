@@ -3,11 +3,20 @@ import { fileURLToPath } from "node:url";
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { callerReach } from "@mischief/core";
-import { ConfigProvider, Effect, Exit, FileSystem, Path, Stream } from "effect";
+import {
+  ConfigProvider,
+  Console,
+  Effect,
+  Exit,
+  FileSystem,
+  Path,
+  Stream,
+} from "effect";
 import * as Digest from "effect/crypto/Digest";
 import { ChildProcess } from "effect/process";
 
 import { callersFromConfig } from "../callers.ts";
+import { generateCallersCommand } from "../generate-callers-command.ts";
 import { generateCallersFile } from "../generate-callers.ts";
 
 const PUBLIC_JWK = {
@@ -650,7 +659,45 @@ it.effect.each([
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 );
 
-const cli = fileURLToPath(
+const runGenerator = Effect.fn("runCallerGeneratorCli")(function* runGenerator(
+  args: readonly string[]
+) {
+  const stderr: string[] = [];
+  const stdout: string[] = [];
+  const consoleService = yield* Console.Console;
+
+  const result = yield* generateCallersCommand(args).pipe(
+    Effect.provideService(
+      Console.Console,
+      new Proxy(consoleService, {
+        get(target, property: keyof Console.Console) {
+          if (
+            property === "log" ||
+            property === "info" ||
+            property === "debug"
+          ) {
+            return (...parts: readonly unknown[]) => {
+              stdout.push(parts.join(" "));
+            };
+          }
+
+          if (property === "error" || property === "warn") {
+            return (...parts: readonly unknown[]) => {
+              stderr.push(parts.join(" "));
+            };
+          }
+
+          return target[property];
+        },
+      })
+    ),
+    Effect.exit
+  );
+
+  return { result, stderr: stderr.join("\n"), stdout: stdout.join("\n") };
+});
+
+const cliEntry = fileURLToPath(
   new URL("../generate-callers-cli.ts", import.meta.url)
 );
 
@@ -658,24 +705,51 @@ const jiti = fileURLToPath(
   new URL("../node_modules/jiti/lib/jiti-cli.mjs", import.meta.url)
 );
 
-const runGenerator = Effect.fn("runCallerGeneratorCli")(function* runGenerator(
-  args: readonly string[]
-) {
-  const child = yield* ChildProcess.make(
-    process.execPath,
-    [jiti, cli, ...args],
-    { stderr: "pipe", stdout: "pipe" }
-  );
+const spawnCli = (args: readonly string[]) =>
+  Effect.gen(function* spawned() {
+    const child = yield* ChildProcess.make(
+      process.execPath,
+      [jiti, cliEntry, ...args],
+      { stderr: "pipe", stdout: "pipe" }
+    );
 
-  return yield* Effect.all(
-    {
-      code: child.exitCode,
-      stderr: child.stderr.pipe(Stream.decodeText(), Stream.mkString),
-      stdout: child.stdout.pipe(Stream.decodeText(), Stream.mkString),
-    },
-    { concurrency: "unbounded" }
-  );
-});
+    return yield* Effect.all(
+      {
+        code: child.exitCode,
+        stderr: child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+        stdout: child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+      },
+      { concurrency: "unbounded" }
+    );
+  });
+
+it.effect(
+  "the real CLI entry point exits 1 with its usage when given the wrong arguments, and exits 0 with counts on a valid run",
+  () =>
+    Effect.gen(function* realEntryPoint() {
+      const refused = yield* spawnCli(["only-one-argument"]);
+
+      expect(refused.code).toBe(1);
+      expect(refused.stdout + refused.stderr).toContain(
+        "Use pnpm --filter @mischief/infra generate-callers"
+      );
+      expect(refused.stdout).not.toContain('"total"');
+
+      const { directory, out, seed } = yield* stageCallers([
+        fleetEntry("desk/alpha"),
+      ]);
+
+      const ok = yield* spawnCli([directory, seed, out]);
+
+      expect(ok.code, ok.stderr).toBe(0);
+      expect(JSON.parse(ok.stdout)).toStrictEqual({
+        added: 1,
+        legacy: 8,
+        total: 9,
+      });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  120_000
+);
 
 it.effect(
   "the CLI lists and counts Rat King ephemeral entries from each source without filtering the seed",
@@ -732,7 +806,7 @@ it.effect(
           supplements.extras,
         ]);
 
-        expect(Number(result.code), result.stderr + result.stdout).toBe(0);
+        expect(result.result._tag, String(result.result)).toBe("Success");
         expect(result.stdout.trim()).toBe('{"added":4,"legacy":1,"total":5}');
 
         const warnings = [
@@ -820,7 +894,7 @@ it.effect(
         docs.extras,
       ]);
 
-      expect(Number(result.code)).toBe(0);
+      expect(result.result._tag, String(result.result)).toBe("Success");
       expect(result.stdout.trim()).toBe('{"added":2,"legacy":8,"total":10}');
       expect(result.stderr).toContain(
         `Skipping retired DID for "${first.name}"`
@@ -940,7 +1014,7 @@ it.effect(
         docs.extras,
       ]);
 
-      expect(Number(result.code)).toBe(0);
+      expect(result.result._tag, String(result.result)).toBe("Success");
       expect(result.stdout.trim()).toBe('{"added":1,"legacy":8,"total":9}');
       expect(result.stderr).toContain(
         `Public documents agree for ${first.name}; dropped fields differ`
@@ -993,11 +1067,11 @@ it.effect(
         documents.extras,
       ]);
 
-      expect(Number(result.code)).toBe(1);
+      expect(result.result._tag).toBe("Failure");
       expect(result.stderr).toContain(
         `Snapshot row document differs from the legacy seed for ${legacy.name}; keeping the seed`
       );
-      expect(result.stdout + result.stderr).toContain(
+      expect(String(result.result)).toContain(
         "Caller inputs have conflicting documents"
       );
       expect(yield* fs.exists(out)).toBe(false);
@@ -1031,7 +1105,7 @@ it.effect(
         JSON.stringify({ complete: true, total: names.length, names })
       );
       const result = yield* runGenerator([directory, seed, out]);
-      expect(Number(result.code)).toBe(0);
+      expect(result.result._tag, String(result.result)).toBe("Success");
       expect(result.stderr).toBe("");
       const { callers } = yield* loadCallers(out);
       expect(callers).toContain(live.did);
@@ -1071,14 +1145,14 @@ it.effect(
         docs.reserved,
       ]);
 
-      expect(Number(incomplete.code)).toBe(1);
-      expect(incomplete.stdout + incomplete.stderr).toContain(
+      expect(incomplete.result._tag).toBe("Failure");
+      expect(String(incomplete.result)).toContain(
         "Use pnpm --filter @mischief/infra generate-callers"
       );
       expect(yield* fs.exists(out)).toBe(false);
 
       const original = yield* runGenerator([directory, seed, out]);
-      expect(Number(original.code)).toBe(0);
+      expect(original.result._tag, String(original.result)).toBe("Success");
       expect(original.stdout.trim()).toBe('{"added":0,"legacy":8,"total":8}');
       expect(yield* fs.readFileString(out)).toBe(seedText);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))

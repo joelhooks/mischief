@@ -13,6 +13,7 @@ import {
 import * as Arbitrary from "effect/Arbitrary";
 
 import { decodePlan } from "../../src/plans/schema.js";
+import { AnswerAuditSchema } from "../../src/runs/answer-provenance.js";
 import {
   bufferedRunStore,
   memoryRunBackend,
@@ -104,6 +105,10 @@ const InterruptionSchema = Schema.Struct({
   kind: Schema.Literals([
     "cancel",
     "crash",
+    "crashAfterAnswer",
+    "crashAfterAnswerPending",
+    "crashAfterProvenance",
+    "crashAfterProvenancePending",
     "crashAfterStep",
     "crashBeforeCommit",
     "crashInStep",
@@ -508,6 +513,8 @@ const incarnation = (
     const { limits, plan } = script;
     const victim = yield* Deferred.make<Fiber.Fiber<RunReport, unknown>>();
 
+    const answerTally = new Map<string, number>();
+
     const counters = {
       dead: false,
       lastTransition: Option.match(yield* backend.readRun(RUN), {
@@ -564,6 +571,32 @@ const incarnation = (
           }
 
           const written = base.writeJournal(runId, key, entry);
+
+          const answerPrefix = ANSWER_PREFIXES.find((prefix) =>
+            key.startsWith(prefix)
+          );
+
+          if (answerPrefix !== undefined) {
+            answerTally.set(
+              answerPrefix,
+              (answerTally.get(answerPrefix) ?? 0) + 1
+            );
+          }
+
+          if (
+            interruption !== undefined &&
+            answerPrefix !== undefined &&
+            Object.entries(ANSWER_CRASHES).some(
+              ([kind, prefix]) =>
+                kind === interruption.kind && prefix === answerPrefix
+            ) &&
+            answerTally.get(answerPrefix) === interruption.at
+          ) {
+            return written.pipe(
+              Effect.andThen(base.commit(runId)),
+              Effect.andThen(die)
+            );
+          }
 
           return here && interruption.kind === "crashAfterStep"
             ? written.pipe(Effect.andThen(die))
@@ -728,7 +761,16 @@ const incarnation = (
           break;
         }
 
-        report = yield* host.answer(RUN, reply);
+        report = yield* host.answer(
+          RUN,
+          reply,
+          givesProvenance(`${key}#${answered + 1}`)
+            ? {
+                id: `answer-${key}-${answered + 1}`,
+                kind: "message",
+              }
+            : undefined
+        );
       }
 
       return report;
@@ -750,6 +792,17 @@ const firstOccurrences = (calls: readonly ModelCall[]) => [
 
 const stepStarts = (calls: readonly ModelCall[]) =>
   calls.filter((call) => call.kind !== "think-fallback").length;
+
+const ANSWER_CRASHES = {
+  crashAfterAnswer: "answer:",
+  crashAfterAnswerPending: "answer-pending:",
+  crashAfterProvenance: "answer-provenance:",
+  crashAfterProvenancePending: "answer-provenance-pending:",
+} satisfies Record<string, string>;
+
+const ANSWER_PREFIXES = Object.values(ANSWER_CRASHES);
+
+const givesProvenance = (address: string) => address.length % 2 === 0;
 
 it.effect.prop(
   "any schedule of crashes and pauses ends where the plan model ends, and only steps running at a crash repeat",
@@ -875,6 +928,29 @@ it.effect.prop(
       ).toStrictEqual([]);
 
       const journal = yield* base.readJournal(RUN);
+
+      const consumed = [...journal.keys()].filter((key) =>
+        key.startsWith("answer:")
+      );
+
+      for (const key of consumed) {
+        const audit = journal.get(
+          `answer-provenance:${key.slice("answer:".length)}`
+        );
+
+        expect(
+          Schema.decodeUnknownOption(AnswerAuditSchema)(audit).pipe(
+            Option.map(({ provenance }) =>
+              provenance === "missing" ? provenance : provenance.kind
+            )
+          ),
+          `${key} was consumed without its provenance audit`
+        ).toStrictEqual(
+          Option.some(
+            givesProvenance(key.slice("answer:".length)) ? "message" : "missing"
+          )
+        );
+      }
 
       expect(
         deliveries.conflicts,

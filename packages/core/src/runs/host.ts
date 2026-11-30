@@ -10,6 +10,7 @@ import {
 } from "effect";
 import * as Digest from "effect/crypto/Digest";
 
+import { canonicalSender } from "../comms/fleet-names.js";
 import { DeclaredThinking } from "../plans/declared-thinking.js";
 import { EnabledStepKinds } from "../plans/step-kinds.js";
 import { PlanRefused, validatePlan } from "../plans/validate.js";
@@ -17,6 +18,8 @@ import { CallRegistry } from "../steps/call-registry.js";
 import { Judge } from "../steps/judge.js";
 import { Operator } from "../steps/operator.js";
 import { AlreadyJournaled } from "./already-journaled.js";
+import { AnswerAuditSchema } from "./answer-provenance.js";
+import type { AnswerProvenance } from "./answer-provenance.js";
 import { AnswerRefused } from "./answer-refused.js";
 import { closeOpenAsks } from "./close-asks.js";
 import { Drive } from "./drive.js";
@@ -53,7 +56,8 @@ export class RunHost extends Context.Service<
     readonly advance: (runId: string) => Effect.Effect<RunReport, UnknownRun>;
     readonly answer: (
       runId: string,
-      reply: string
+      reply: string,
+      provenance?: AnswerProvenance
     ) => Effect.Effect<RunReport, UnknownRun | AnswerRefused>;
     readonly deliver: (
       line: ReplyLine
@@ -325,7 +329,8 @@ export class RunHost extends Context.Service<
 
     const answer = Effect.fn("RunHost.answer")(function* answer(
       runId: string,
-      reply: string
+      reply: string,
+      provenance: AnswerProvenance | undefined
     ) {
       const report = yield* inspect(runId);
 
@@ -345,12 +350,18 @@ export class RunHost extends Context.Service<
 
       const { state } = yield* loadRun(runId);
       const { question } = report;
+      const address = `${question.key}#${(state.answers[question.key] ?? 0) + 1}@v${state.planVersion}`;
+
+      const audit = yield* Schema.encodeEffect(AnswerAuditSchema)({
+        provenance: provenance ?? "missing",
+      }).pipe(Effect.orDie);
 
       yield* store.writeJournal(
         runId,
-        `answer-pending:${question.key}#${(state.answers[question.key] ?? 0) + 1}@v${state.planVersion}`,
-        reply
+        `answer-provenance-pending:${address}`,
+        audit
       );
+      yield* store.writeJournal(runId, `answer-pending:${address}`, reply);
       yield* store.writeRun(runId, { ...state, status: "running" });
 
       return yield* inspect(runId);
@@ -541,7 +552,7 @@ export class RunHost extends Context.Service<
         );
       }
 
-      if (line.from !== open.to) {
+      if (canonicalSender(line.from) !== canonicalSender(open.to)) {
         return yield* refuse(
           `the ask went to ${open.to}, but this reply is from ${line.from}. Only ${open.to} can answer it.`
         );
@@ -738,7 +749,18 @@ export class RunHost extends Context.Service<
       abort: (runId, supersededBy, reason) =>
         unit(runId)(abort(runId, supersededBy, reason)),
       advance: (runId) => unit(runId)(advance(runId)),
-      answer: (runId, reply) => afterStored(unit(runId)(answer(runId, reply))),
+      answer: (runId, reply, provenance) =>
+        afterStored(
+          unit(runId)(answer(runId, reply, provenance)).pipe(
+            Effect.tap(() =>
+              provenance === undefined
+                ? Effect.logWarning(
+                    "answerRun accepted without provenance"
+                  ).pipe(Effect.annotateLogs({ provenance: "missing", runId }))
+                : Effect.void
+            )
+          )
+        ),
       deliver: (line) =>
         afterStored(
           store

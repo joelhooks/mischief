@@ -306,7 +306,36 @@ it.live(
       });
 
       expect(refused.status).toBe(400);
-      expect(refused.body).toBeNull();
+
+      const body = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({
+          _tag: Schema.Literal("ProvenanceRefused"),
+          accepted: Schema.Array(Schema.Struct({ kind: Schema.String })),
+          next: Schema.String,
+          reason: Schema.String,
+        })
+      )(refused.body);
+
+      expect(body.accepted.map(({ kind }) => kind)).toStrictEqual([
+        "chat",
+        "desk-ruling",
+        "message",
+      ]);
+      expect(body.next).toContain("answerRun");
+      expect(body.reason).toContain("provenance");
+
+      const impossible = yield* post(world, "answerRun", {
+        provenance: {
+          at: "2026-02-30T00:00:00Z",
+          kind: "chat",
+          session: "s-1",
+        },
+        reply: "go",
+        runId,
+      });
+
+      expect(impossible.status).toBe(400);
+      expect(JSON.stringify(impossible.body)).toContain("ProvenanceRefused");
 
       const untouched = yield* post(world, "inspectRun", { runId });
 
@@ -668,3 +697,40 @@ it.live(
       expect(noRun).toContain('"comparison":"match"');
     })
 );
+
+it("a legacy-DID spelling of the caller is accepted for its own name and refused for another", () => {
+  const legacy = "did:web:desk-beta.ratking-fleet.invalid";
+  const template = "did:web:desk.beta.pi.ratking-fleet.invalid";
+
+  for (const from of ["desk-beta", legacy, "DESK-BETA", "desk-beta/"]) {
+    expect(
+      replySenderRefusal(legacy, lineOf({ body: "b", from, replyTo: "r/a#1" }))
+        ._tag,
+      from
+    ).toBe("None");
+  }
+
+  for (const from of [
+    "desk-alpha",
+    "desk/beta",
+    template,
+    "did:web:desk-alpha.ratking-fleet.invalid",
+    "did:web:desk.beta.ratking-fleet.invalid",
+  ]) {
+    expect(
+      replySenderRefusal(legacy, lineOf({ body: "b", from, replyTo: "r/a#1" }))
+        ._tag,
+      from
+    ).toBe("Some");
+  }
+
+  for (const from of ["desk/beta", template, legacy]) {
+    expect(
+      replySenderRefusal(
+        template,
+        lineOf({ body: "b", from, replyTo: "r/a#1" })
+      )._tag,
+      from
+    ).toBe(from === legacy ? "Some" : "None");
+  }
+});

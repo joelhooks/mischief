@@ -1,6 +1,7 @@
 import { NodeServices } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
 import {
+  Clock,
   Deferred,
   Effect,
   Fiber,
@@ -293,13 +294,28 @@ describe("sandbox lifetime", () => {
     () =>
       Effect.gen(function* boundsBusyLoop() {
         const sandbox = yield* Sandbox;
+        const replies: number[] = [];
 
         const error = yield* sandbox.run(
           "await tools.ready({}); for (;;) {}",
-          () => Effect.succeed({ ok: true, value: null })
+          () =>
+            Clock.currentTimeMillis.pipe(
+              Effect.tap((now) =>
+                Effect.sync(() => {
+                  replies.push(now);
+                })
+              ),
+              Effect.as({ ok: true, value: null })
+            )
         );
 
+        const finishedAt = yield* Clock.currentTimeMillis;
+
+        expect(replies).toHaveLength(1);
         expect(error.diagnostic?.kind).toBe("TimeoutExceeded");
+        expect(finishedAt - (replies[0] ?? finishedAt)).toBeGreaterThanOrEqual(
+          500
+        );
       }).pipe(
         Effect.provide(
           layerSubprocess({ timeout: "3 seconds" }).pipe(

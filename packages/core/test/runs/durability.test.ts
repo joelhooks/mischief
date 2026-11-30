@@ -13,6 +13,7 @@ import {
 import * as Arbitrary from "effect/Arbitrary";
 
 import { decodePlan } from "../../src/plans/schema.js";
+import { AnswerAuditSchema } from "../../src/runs/answer-provenance.js";
 import {
   bufferedRunStore,
   memoryRunBackend,
@@ -104,6 +105,8 @@ const InterruptionSchema = Schema.Struct({
   kind: Schema.Literals([
     "cancel",
     "crash",
+    "crashAfterAnswer",
+    "crashAfterProvenance",
     "crashAfterStep",
     "crashBeforeCommit",
     "crashInStep",
@@ -514,7 +517,9 @@ const incarnation = (
         onNone: () => -1,
         onSome: ({ transitions }) => transitions,
       }),
+      answers: 0,
       pausedWhileRunning: false,
+      provenances: 0,
       saves: 0,
       steps: 0,
     };
@@ -564,6 +569,35 @@ const incarnation = (
           }
 
           const written = base.writeJournal(runId, key, entry);
+
+          if (key.startsWith("answer:")) {
+            counters.answers += 1;
+          }
+
+          if (key.startsWith("answer-provenance:")) {
+            counters.provenances += 1;
+          }
+
+          const durableThenDie = written.pipe(
+            Effect.andThen(base.commit(runId)),
+            Effect.andThen(die)
+          );
+
+          if (
+            interruption?.kind === "crashAfterAnswer" &&
+            key.startsWith("answer:") &&
+            counters.answers === interruption.at
+          ) {
+            return durableThenDie;
+          }
+
+          if (
+            interruption?.kind === "crashAfterProvenance" &&
+            key.startsWith("answer-provenance:") &&
+            counters.provenances === interruption.at
+          ) {
+            return durableThenDie;
+          }
 
           return here && interruption.kind === "crashAfterStep"
             ? written.pipe(Effect.andThen(die))
@@ -728,7 +762,10 @@ const incarnation = (
           break;
         }
 
-        report = yield* host.answer(RUN, reply);
+        report = yield* host.answer(RUN, reply, {
+          id: `answer-${key}-${answered + 1}`,
+          kind: "message",
+        });
       }
 
       return report;
@@ -875,6 +912,25 @@ it.effect.prop(
       ).toStrictEqual([]);
 
       const journal = yield* base.readJournal(RUN);
+
+      const consumed = [...journal.keys()].filter((key) =>
+        key.startsWith("answer:")
+      );
+
+      for (const key of consumed) {
+        const audit = journal.get(
+          `answer-provenance:${key.slice("answer:".length)}`
+        );
+
+        expect(
+          Schema.decodeUnknownOption(AnswerAuditSchema)(audit).pipe(
+            Option.map(({ provenance }) =>
+              provenance === "missing" ? provenance : provenance.kind
+            )
+          ),
+          `${key} was consumed without its provenance audit`
+        ).toStrictEqual(Option.some("message"));
+      }
 
       expect(
         deliveries.conflicts,

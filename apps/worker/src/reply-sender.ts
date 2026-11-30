@@ -1,12 +1,12 @@
 // @effect-diagnostics asyncFunction:off -- called from the Worker fetch handler, a Promise API.
 import {
-  callerName,
+  fleetNameOf,
   ReplyRefused,
   submitMailReachReason,
 } from "@mischief/core";
 import { DateTime, Effect, Option, Schema } from "effect";
 
-import { canonicalSender, nameFor, RESERVED } from "./fleet-names.js";
+import { canonicalSender, nameFor } from "./fleet-names.js";
 import { runIdOf } from "./run-address.js";
 
 const decodeLine = Schema.decodeUnknownOption(
@@ -25,18 +25,9 @@ export type SenderComparison =
   | "no-from"
   | "undecodable";
 
-const reservedNames = new Set([
-  ...Object.keys(RESERVED),
-  ...Object.values(RESERVED).flatMap((entry) =>
-    "aliases" in entry ? entry.aliases : []
-  ),
-]);
-
 const ownName = (did: string) =>
   Option.map(
-    Option.orElse(nameFor(did), () =>
-      Option.filter(callerName(did), (name) => !reservedNames.has(name))
-    ),
+    Option.orElse(nameFor(did), () => fleetNameOf(did)),
     canonicalSender
   );
 

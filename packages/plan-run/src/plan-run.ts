@@ -35,6 +35,7 @@ import { HttpApiBuilder } from "effect/http-api";
 
 import { DriveLeaseLost } from "./drive-lease-lost.js";
 import { driveLease } from "./drive-lease.js";
+import { renderRequestRefusal } from "./provenance-refusal.js";
 import { runStoreSql } from "./sql-store.js";
 import type { SqlStorage } from "./sql.js";
 import { webCrypto } from "./web-crypto.js";
@@ -338,7 +339,8 @@ export const makePlanRun = ({
         ))
         ? effect
         : mutate(effect)
-    )
+    ),
+    { decodeRefusal: renderRequestRefusal }
   );
 
   const { handler } = HttpRouter.toWebHandler(

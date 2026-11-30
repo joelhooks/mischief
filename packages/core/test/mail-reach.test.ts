@@ -2,11 +2,8 @@ import { expect, it } from "@effect/vitest";
 import { Effect, Option, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 
-import {
-  callerName,
-  callerReach,
-  mailReachReason,
-} from "../src/comms/mail-reach.js";
+import { callerName } from "../src/comms/fleet-names.js";
+import { callerReach, mailReachReason } from "../src/comms/mail-reach.js";
 
 const CALLERS = [
   ["did:web:agent-graph.driver.pi.ratking-fleet.invalid", "agent-graph/driver"],

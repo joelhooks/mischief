@@ -85,7 +85,7 @@ const services = Layer.mergeAll(
 );
 
 const sources = {
-  chat: { at: "2026-11-29T15:00:00-08:00", kind: "chat", session: "session-7" },
+  chat: { at: "2026-11-29T23:00:00Z", kind: "chat", session: "session-7" },
   "desk-ruling": { id: "ruling-8", kind: "desk-ruling" },
   message: { id: "message-9", kind: "message" },
 } as const;
@@ -371,6 +371,24 @@ it.effect.prop(
       ).toBe(true);
       expect(
         Option.isNone(decode({ at: "yesterday", kind: "chat", session: "s" }))
+      ).toBe(true);
+
+      for (const at of [
+        "2026-02-30T00:00:00Z",
+        "2026-04-31T12:00:00Z",
+        "2025-02-29T00:00:00Z",
+        "2026-11-29T15:00:00+01:00",
+        "2026-11-29T24:00:00Z",
+      ]) {
+        expect(Option.isNone(decode({ at, kind: "chat", session: "s" }))).toBe(
+          true
+        );
+      }
+
+      expect(
+        Option.isSome(
+          decode({ at: "2028-02-29T00:00:00Z", kind: "chat", session: "s" })
+        )
       ).toBe(true);
       expect(
         Option.isSome(decode({ id: "a".repeat(200), kind: "message" }))

@@ -1,4 +1,8 @@
-import { fleetNameOf, reservedAlias, reservedFleetNames } from "@mischief/core";
+import {
+  reservedAlias,
+  reservedFleetNames,
+  templateNameOf,
+} from "@mischief/core";
 import { AgentName } from "@rat-king/mailbox-client";
 import { Option, Schema } from "effect";
 
@@ -24,9 +28,12 @@ export const didFor = (name: string): Option.Option<string> => {
 };
 
 export const nameFor = (did: string): Option.Option<string> =>
-  Option.filter(
-    fleetNameOf(did),
-    (candidate) =>
-      reservedFleetNames.some(([key]) => key === candidate) ||
-      Option.contains(didFor(candidate), did)
+  Option.orElse(
+    Option.fromUndefinedOr(
+      reservedFleetNames.find(([, entry]) => entry.did === did)?.[0]
+    ),
+    () =>
+      Option.filter(templateNameOf(did), (candidate) =>
+        Option.contains(didFor(candidate), did)
+      )
   );

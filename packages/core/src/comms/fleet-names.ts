@@ -48,35 +48,47 @@ const FLEET_DID_PREFIX = "did:web:";
 
 const FLEET_DID_SUFFIX = ".pi.ratking-fleet.invalid";
 
+const LEGACY_DID_SUFFIX = ".ratking-fleet.invalid";
+
 const isRatKingName = Schema.is(RatKingName);
 
-export const fleetNameOf = (did: string): Option.Option<string> => {
-  const reserved = reservedFleetNames.find(([, entry]) => entry.did === did);
+const between = (did: string, suffix: string) =>
+  did.startsWith(FLEET_DID_PREFIX) &&
+  did.endsWith(suffix) &&
+  did.length > FLEET_DID_PREFIX.length + suffix.length
+    ? Option.some(
+        did.slice(FLEET_DID_PREFIX.length, did.length - suffix.length)
+      )
+    : Option.none<string>();
 
-  if (reserved !== undefined) {
-    return Option.some(reserved[0]);
-  }
+export const templateNameOf = (did: string): Option.Option<string> =>
+  Option.map(between(did, FLEET_DID_SUFFIX), (name) => name.replace(".", "/"));
 
-  if (
-    !did.startsWith(FLEET_DID_PREFIX) ||
-    !did.endsWith(FLEET_DID_SUFFIX) ||
-    did.length <= FLEET_DID_PREFIX.length + FLEET_DID_SUFFIX.length
-  ) {
-    return Option.none();
-  }
-
-  const name = did
-    .slice(FLEET_DID_PREFIX.length, did.length - FLEET_DID_SUFFIX.length)
-    .replace(".", "/");
-
-  return Option.filter(
-    Option.some(name),
-    (candidate) =>
-      isRatKingName(candidate) &&
-      reservedAlias(candidate) === candidate &&
-      !reservedFleetNames.some(([key]) => key === candidate)
+const reservedKeyOf = (did: string) =>
+  Option.fromUndefinedOr(
+    reservedFleetNames.find(([, entry]) => entry.did === did)?.[0]
   );
-};
+
+const legacyNameOf = (did: string) =>
+  Option.filter(between(did, LEGACY_DID_SUFFIX), (name) => !name.includes("."));
+
+export const callerName = (did: string): Option.Option<string> =>
+  Option.orElse(reservedKeyOf(did), () =>
+    Option.filter(
+      Option.orElse(templateNameOf(did), () => legacyNameOf(did)),
+      isRatKingName
+    )
+  );
+
+export const fleetNameOf = (did: string): Option.Option<string> =>
+  Option.orElse(reservedKeyOf(did), () =>
+    Option.filter(
+      callerName(did),
+      (candidate) =>
+        reservedAlias(candidate) === candidate &&
+        !reservedFleetNames.some(([key]) => key === candidate)
+    )
+  );
 
 export const canonicalSender = (name: string) => {
   const normalized = name.toLowerCase().replace(/\/$/u, "");

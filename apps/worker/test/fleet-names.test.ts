@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import { callerName, fleetNameOf } from "@mischief/core";
 import { AgentName } from "@rat-king/mailbox-client";
 import { Option, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
@@ -163,3 +164,78 @@ it.prop(
   },
   { arbitrary: { runs: 1000 } }
 );
+
+const FLEET_TEMPLATE_DID = (agent: string) =>
+  `did:web:${agent}.pi.ratking-fleet.invalid`;
+
+const previousNameFor = (did: string): Option.Option<string> => {
+  const reserved = Object.entries(RESERVED).find(
+    ([, entry]) => entry.did === did
+  );
+
+  if (reserved !== undefined) {
+    return Option.some(reserved[0]);
+  }
+
+  const prefix = "did:web:";
+  const suffix = ".pi.ratking-fleet.invalid";
+
+  if (
+    !did.startsWith(prefix) ||
+    !did.endsWith(suffix) ||
+    did.length <= prefix.length + suffix.length
+  ) {
+    return Option.none();
+  }
+
+  const name = did
+    .slice(prefix.length, did.length - suffix.length)
+    .replace(".", "/");
+
+  return Option.filter(Option.some(name), (candidate) =>
+    Option.contains(didFor(candidate), did)
+  );
+};
+
+const didForms = (candidate: string) => [
+  FLEET_TEMPLATE_DID(candidate.replace("/", ".")),
+  FLEET_TEMPLATE_DID(candidate),
+  `did:web:${candidate}.ratking-fleet.invalid`,
+  `did:web:${candidate}.muster.ratking-fleet.invalid`,
+  Option.getOrElse(didFor(candidate), () => candidate),
+];
+
+it.prop(
+  "the Postbox names exactly the DIDs it named before, for every name its mailbox accepts and every DID form",
+  { candidate: Arbitrary.schema(identityPool) },
+  ({ candidate }) => {
+    for (const did of didForms(candidate)) {
+      expect(nameFor(did), did).toStrictEqual(previousNameFor(did));
+    }
+  },
+  { arbitrary: { runs: 2000 } }
+);
+
+it("one DID to name mapping: callerName and fleetNameOf agree on legacy, template and reserved DIDs", () => {
+  const cases: readonly (readonly [string, string | undefined])[] = [
+    ["did:web:desk-beta.ratking-fleet.invalid", "desk-beta"],
+    ["did:web:desk.beta.pi.ratking-fleet.invalid", "desk/beta"],
+    ["did:web:solo.pi.ratking-fleet.invalid", "solo"],
+    ["did:web:operator.ratking-fleet.invalid", "operator"],
+    ["did:web:cliproxy-owner.muster.ratking-fleet.invalid", "cliproxy-owner"],
+    ["did:web:desk.beta.ratking-fleet.invalid", undefined],
+    ["did:web:Desk.pi.ratking-fleet.invalid", undefined],
+  ];
+
+  for (const [did, name] of cases) {
+    expect(Option.getOrUndefined(callerName(did)), did).toBe(name);
+    expect(Option.getOrUndefined(fleetNameOf(did)), did).toBe(name);
+  }
+
+  expect(
+    Option.getOrUndefined(callerName("did:web:ship.pi.ratking-fleet.invalid"))
+  ).toBe("ship");
+  expect(
+    Option.isNone(fleetNameOf("did:web:ship.pi.ratking-fleet.invalid"))
+  ).toBe(true);
+});

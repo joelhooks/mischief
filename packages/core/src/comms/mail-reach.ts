@@ -2,6 +2,7 @@ import { Option, Schema } from "effect";
 
 import { stepsOf } from "../plans/doc-refs.js";
 import { EnvelopeSchema, PlanMachine, RatKingName } from "../plans/schema.js";
+import { callerName } from "./fleet-names.js";
 
 export const SHADOW_PREFIX = "shadow/";
 
@@ -9,28 +10,6 @@ export const MailReachSchema = Schema.Record(
   Schema.String,
   Schema.Array(RatKingName)
 );
-
-export const callerName = (did: string) => {
-  const scoped =
-    /^did:web:(?<project>[a-z0-9-]+)\.(?<desk>[a-z0-9_-]+)\.pi\.ratking-fleet\.invalid$/u.exec(
-      did
-    );
-
-  const bare =
-    /^did:web:(?<name>[a-z0-9_-]+)(?:\.pi)?\.ratking-fleet\.invalid$/u.exec(
-      did
-    );
-
-  const name =
-    scoped === null
-      ? bare?.groups?.name
-      : `${scoped.groups?.project}/${scoped.groups?.desk}`;
-
-  return Option.flatMap(
-    Option.fromNullishOr(name),
-    Schema.decodeUnknownOption(RatKingName)
-  );
-};
 
 export const callerReach = (did: string, config?: string) => {
   const own = callerName(did);

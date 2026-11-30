@@ -60293,7 +60293,7 @@ var AlreadyJournaled = class extends Schema25.TaggedError()("AlreadyJournaled", 
 
 // ../../packages/core/dist/runs/answer-provenance.js
 import { Schema as Schema26 } from "effect";
-var AnswerProvenance = Schema26.Union([
+var AnswerProvenanceSchema = Schema26.Union([
   Schema26.Struct({
     at: Schema26.NonEmptyString.annotate({ description: "Chat turn timestamp" }),
     kind: Schema26.Literal("chat"),
@@ -60705,7 +60705,7 @@ var answerRunContract = defineContract("answerRun", {
   description: "Store an answer to the question a run is waiting on with one of its listed options. Include the source of a relayed answer, without its raw text; omission is accepted and logged as missing. Worker hosts return once stored and drive it from the alarm; the local CLI drives in-process before returning. Poll inspectRun for progress.",
   failure: Schema35.Union([UnknownRun, AnswerRefused]),
   input: Schema35.Struct({
-    provenance: Schema35.optionalKey(AnswerProvenance),
+    provenance: Schema35.optionalKey(AnswerProvenanceSchema),
     reply: Schema35.String.annotate({ description: "One of the listed options" }),
     runId
   }),
@@ -62695,7 +62695,7 @@ var RunHost = class extends Context25.Service()("@mischief/core/RunHost", {
       const { state: state3 } = yield* loadRun(runId2);
       const { question } = report2;
       const address = `${question.key}#${(state3.answers[question.key] ?? 0) + 1}@v${state3.planVersion}`;
-      const source = provenance === void 0 ? "missing" : yield* Schema55.encodeEffect(AnswerProvenance)(provenance).pipe(Effect33.mapError(() => new AnswerRefused({
+      const source = provenance === void 0 ? "missing" : yield* Schema55.encodeEffect(AnswerProvenanceSchema)(provenance).pipe(Effect33.mapError(() => new AnswerRefused({
         reason: "provenance must name a chat turn with at and session, or a desk-ruling or message with id. Call answerRun again with one of those sources, without raw text.",
         runId: runId2
       })));

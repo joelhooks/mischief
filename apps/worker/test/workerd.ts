@@ -112,7 +112,8 @@ const configOf = (
   fleetAdmission: "on" | "off" | undefined,
   fleetDefaults: string | undefined,
   holdAlarmTo: string | undefined,
-  admissionReservedNames: string | undefined
+  admissionReservedNames: string | undefined,
+  deskWakeSender: string | undefined
 ) => `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
@@ -146,6 +147,7 @@ const worker :Workerd.Worker = (
     (name = "SERVICE_TOKENS", durableObjectNamespace = "ServiceTokenLedger"),
     (name = "DESK_WAKER", durableObjectNamespace = "DeskWaker"),
     (name = "MISCHIEF_DESK_WAKE", text = "on"),
+    ${textBinding("MISCHIEF_DESK_WAKE_SENDER", deskWakeSender)}
     (name = "POSTBOX", durableObjectNamespace = "Postbox"),
     (name = "SCHEDULE", durableObjectNamespace = "Schedule"),
     (name = "CALLER_THINKS", durableObjectNamespace = "CallerThinks"),
@@ -219,6 +221,7 @@ export const prepare = (
     readonly fleetDefaults?: string;
     readonly holdAlarmTo?: string;
     readonly admissionReservedNames?: string;
+    readonly deskWakeSender?: string;
     readonly stepKinds?: string;
     readonly mayMail?: readonly string[];
     readonly mailReach?: string;
@@ -273,7 +276,8 @@ export const prepare = (
         options.fleetAdmission,
         options.fleetDefaults,
         options.holdAlarmTo,
-        options.admissionReservedNames
+        options.admissionReservedNames,
+        options.deskWakeSender
       ) + (boxPort === undefined ? "" : boxConfig)
     );
 
@@ -386,7 +390,11 @@ export const getJson = ({ port }: Workerd, route: string, authorization = "") =>
     HttpClient.execute,
     Effect.flatMap((response) =>
       response.json.pipe(
-        Effect.map((json) => ({ body: json, status: response.status }))
+        Effect.map((json) => ({
+          body: json,
+          retryAfter: response.headers["retry-after"],
+          status: response.status,
+        }))
       )
     )
   );

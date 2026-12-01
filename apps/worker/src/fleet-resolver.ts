@@ -7,6 +7,7 @@ import {
 import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
 import { Effect, Option } from "effect";
 
+import type { FleetRefusalCode } from "./auth-refused.js";
 import { ephemeralClass } from "./ephemeral-name.js";
 import { DEFAULT_ADMISSION_RESERVED_NAMES } from "./fleet-defaults.js";
 import { FLEET_DIRECTORY } from "./fleet-directory-object.js";
@@ -16,12 +17,13 @@ const fleetRefusal = (
   status: 401 | 503,
   reason: string,
   busy = false,
-  code?: "NotRegistered"
+  code?: FleetRefusalCode,
+  retryAfter?: number
 ) =>
   new ServiceAuthFailure({
     error: code ?? (busy ? "FleetAdmissionBusy" : refusalCode(status)),
     message: `${reason}. ${retryGuide(status)}.`,
-    response: {},
+    response: retryAfter === undefined ? {} : { retryAfter },
     status,
   });
 
@@ -38,12 +40,15 @@ const refused = (
   status: 401 | 503,
   reason: string,
   source: string,
-  code?: "NotRegistered"
+  code?: FleetRefusalCode,
+  retryAfter?: number
 ) =>
   Effect.logInfo("Fleet caller refused").pipe(
     Effect.annotateLogs({ name, reason, source }),
     Effect.andThen(
-      Effect.fail(fleetRefusal(status, reason, source === "busy", code))
+      Effect.fail(
+        fleetRefusal(status, reason, source === "busy", code, retryAfter)
+      )
     )
   );
 
@@ -136,7 +141,7 @@ export const fleetResolver = (
             .peer(did, name.value, refresh),
       }).pipe(
         Effect.timeoutOrElse({
-          duration: 5000,
+          duration: 7000,
           orElse: () =>
             fleetRefusal(503, "Mischief's fleet directory timed out"),
         }),
@@ -157,7 +162,8 @@ export const fleetResolver = (
           result.peer.status,
           result.peer.reason,
           result.source,
-          result.peer.code
+          result.peer.code,
+          result.peer.retryAfter
         );
       }
 

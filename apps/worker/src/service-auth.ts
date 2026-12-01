@@ -3,9 +3,13 @@ import {
   DidResolver,
   ReplayAuthority,
 } from "@rat-king/mailbox-client/auth";
-import { Clock, Data, Effect } from "effect";
+import { Clock, Data, Effect, Option, Schema } from "effect";
 
-import { AuthRefused } from "./auth-refused.js";
+import {
+  AuthRefused,
+  FleetRefusalCodeSchema,
+  RetryAfterSeconds,
+} from "./auth-refused.js";
 
 export class CachedKeyRejected extends Data.TaggedError("CachedKeyRejected")<{
   readonly refusal: AuthRefused;
@@ -25,19 +29,37 @@ export interface AuthRequest {
   readonly lxm: string;
 }
 
+type ClaimFailure = Effect.Error<ReturnType<typeof authenticateClaims>>;
+
+const RetryHint = Schema.Struct({ retryAfter: RetryAfterSeconds });
+
 export const serviceAuthRefusal = (
   request: AuthRequest,
   verifying: boolean,
   failure: {
     readonly error: string;
     readonly message?: string | undefined;
+    readonly response?: ClaimFailure["response"];
     readonly status: number;
   }
 ): AuthRefused | CachedKeyRejected => {
-  if (failure.error === "NotRegistered") {
+  const fleetCode = Schema.decodeUnknownOption(FleetRefusalCodeSchema)(
+    failure.error
+  );
+
+  const retryAfter =
+    failure.status === 503
+      ? Option.getOrUndefined(
+          Schema.decodeUnknownOption(RetryHint)(failure.response)
+        )?.retryAfter
+      : undefined;
+
+  if (Option.isSome(fleetCode)) {
     return new AuthRefused({
-      code: "NotRegistered",
+      code: fleetCode.value,
       reason: failure.message ?? failure.error,
+      retryAfter,
+      unavailable: failure.status === 503,
     });
   }
 
@@ -49,7 +71,7 @@ export const serviceAuthRefusal = (
     return new AuthRefused({
       reason: failure.message ?? failure.error,
       unavailable: failure.status === 503,
-      busy: failure.error === "FleetAdmissionBusy",
+      retryAfter,
     });
   }
 

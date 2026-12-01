@@ -1,6 +1,8 @@
 // @effect-diagnostics asyncFunction:off -- the cache shares in-flight Durable Object I/O promises.
 import type { Document } from "@rat-king/mailbox-client/auth";
 
+import type { FleetRefusalCode } from "./auth-refused.js";
+
 interface PublicPeer {
   readonly document: typeof Document.Type;
 }
@@ -8,14 +10,15 @@ interface PublicPeer {
 export type FleetPeer =
   | PublicPeer
   | {
-      readonly code?: "NotRegistered" | undefined;
+      readonly code?: FleetRefusalCode | undefined;
       readonly reason: string;
+      readonly retryAfter?: number | undefined;
       readonly status: 401 | 503;
     };
 
-interface LookupResult {
+export interface FleetLookupResult {
   readonly peer: FleetPeer;
-  readonly source: "cache" | "lookup" | "single-flight" | "busy";
+  readonly source: "cache" | "lookup" | "single-flight" | "busy" | "directory";
   readonly cachedFor?: number | undefined;
   readonly confirm?: number | undefined;
 }
@@ -24,7 +27,9 @@ interface CachedPeer {
   readonly expiresAt: number;
   readonly generation: number;
   readonly peer: PublicPeer;
-  authentic: boolean;
+  readonly keySet: string;
+  readonly refreshAfterFirstProof: number;
+  readonly refreshDelay: number;
   refreshAfter: number;
 }
 
@@ -34,11 +39,15 @@ const MAX_ENTRIES = 1024;
 
 const LOOKUP_LIMIT = 4;
 
-const COLD_BURST = 8;
+const RESERVED_SLOTS = 1;
+
+const BURST = 8;
+
+const RESERVED_TOKENS = 2;
 
 const REFILL_MS = 500;
 
-const REFRESH_COOLDOWN_MS = 60_000;
+const REFRESH_MIN_MS = 60_000;
 
 const PER_DID_LIMIT = 2;
 
@@ -58,19 +67,47 @@ const putBounded = <A>(entries: Map<string, A>, did: string, entry: A) => {
   entries.set(did, entry);
 };
 
+const keySetOf = ({ document }: PublicPeer): string =>
+  JSON.stringify(
+    [...new Set(document.authentication)].toSorted().flatMap((id) => {
+      const method = document.verificationMethod.find(
+        (candidate) =>
+          candidate.id === id && candidate.controller === document.id
+      );
+
+      return method === undefined
+        ? []
+        : [[id, method.publicKeyJwk.x, method.publicKeyJwk.y]];
+    })
+  );
+
 const busy = {
   peer: {
     reason: "Mischief's local fleet lookup capacity is busy",
+    retryAfter: 1,
     status: 503,
   },
   source: "busy",
 } as const;
 
+const coolingDown = (remainingMs: number) =>
+  ({
+    peer: {
+      code: "FleetKeyRefreshCoolingDown",
+      reason:
+        "Mischief recently checked the fleet key and is backing off before checking again",
+      retryAfter: Math.ceil(remainingMs / 1000),
+      status: 503,
+    },
+    source: "cache",
+  }) as const;
+
 export const fleetLookupCache = (
   lookup: (did: string, name: string) => Promise<FleetPeer>,
   now: () => number
 ) => {
-  const cache = new Map<string, CachedPeer>();
+  const verified = new Map<string, CachedPeer>();
+  const unproved = new Map<string, CachedPeer>();
 
   const inFlight = new Map<
     string,
@@ -83,10 +120,11 @@ export const fleetLookupCache = (
   >();
 
   let generation = 0;
-  let tokens = COLD_BURST;
+  let tokens = BURST;
   let last = now();
+  let coldInFlight = 0;
 
-  const charge = (did: string, time: number) => {
+  const charge = (did: string, time: number, reserved: number) => {
     const window = attempts.get(did);
 
     const current =
@@ -99,10 +137,10 @@ export const fleetLookupCache = (
     }
 
     const at = Math.max(last, time);
-    tokens = Math.min(COLD_BURST, tokens + (at - last) / REFILL_MS);
+    tokens = Math.min(BURST, tokens + (at - last) / REFILL_MS);
     last = at;
 
-    if (tokens < 1) {
+    if (tokens < 1 + reserved) {
       return false;
     }
 
@@ -115,74 +153,106 @@ export const fleetLookupCache = (
     return true;
   };
 
+  const remember = (
+    did: string,
+    result: PublicPeer,
+    previous: CachedPeer | undefined,
+    known: boolean,
+    at: number
+  ) => {
+    const keySet = keySetOf(result);
+    const unchanged = previous !== undefined && previous.keySet === keySet;
+
+    const delay = unchanged
+      ? Math.min(PUBLIC_TTL_MS, previous.refreshDelay * 2)
+      : REFRESH_MIN_MS;
+
+    const refreshAfter = at + delay;
+
+    generation += 1;
+
+    const entry = {
+      expiresAt: now() + PUBLIC_TTL_MS,
+      generation,
+      keySet,
+      peer: result,
+      refreshAfter,
+      refreshAfterFirstProof: previous === undefined ? at : refreshAfter,
+      refreshDelay: delay,
+    };
+
+    if (known && unchanged) {
+      putBounded(verified, did, entry);
+    } else {
+      verified.delete(did);
+      putBounded(unproved, did, entry);
+    }
+
+    return { peer: result, confirm: entry.generation };
+  };
+
   const peer = async (
     did: string,
     name: string,
     refresh?: number
-  ): Promise<LookupResult> => {
+  ): Promise<FleetLookupResult> => {
     const at = now();
-    const cached = cache.get(did);
+    const proven = verified.get(did);
+    const cached = proven ?? unproved.get(did);
     const pending = inFlight.get(did);
+    const hasCurrent = cached !== undefined && cached.expiresAt > at;
 
-    if (cached !== undefined && cached.expiresAt > at) {
-      const mayRefresh =
-        at >= cached.refreshAfter &&
-        (cached.authentic ||
-          at >= cached.expiresAt - PUBLIC_TTL_MS + REFRESH_COOLDOWN_MS);
-
-      if (cached.generation === refresh && pending !== undefined) {
-        return { ...(await pending), source: "single-flight" };
-      }
-
-      if (!mayRefresh || cached.generation !== refresh) {
-        return {
-          peer: cached.peer,
-          cachedFor: mayRefresh ? cached.generation : undefined,
-          confirm: cached.authentic ? undefined : cached.generation,
-          source: "cache",
-        };
-      }
+    if (hasCurrent && cached.generation !== refresh) {
+      return {
+        peer: cached.peer,
+        cachedFor: cached.generation,
+        confirm: proven === undefined ? cached.generation : undefined,
+        source: "cache",
+      };
     }
 
     if (pending !== undefined) {
       return { ...(await pending), source: "single-flight" };
     }
 
-    if (inFlight.size >= LOOKUP_LIMIT || !charge(did, at)) {
+    if (cached !== undefined && at < cached.refreshAfter) {
+      return coolingDown(cached.refreshAfter - at);
+    }
+
+    const known = proven !== undefined;
+    const tokensToLeave = known ? Number(hasCurrent) : RESERVED_TOKENS;
+
+    if (
+      inFlight.size >= LOOKUP_LIMIT ||
+      (!known && coldInFlight >= LOOKUP_LIMIT - RESERVED_SLOTS) ||
+      !charge(did, at, tokensToLeave)
+    ) {
       return busy;
     }
 
-    const isRefresh = cached !== undefined && cached.generation === refresh;
-    const refreshAfter = isRefresh ? at + REFRESH_COOLDOWN_MS : at;
-
-    if (isRefresh) {
-      cached.refreshAfter = refreshAfter;
+    if (!known) {
+      coldInFlight += 1;
     }
 
     const settled = lookup(did, name)
       .then((result) => {
         if ("status" in result) {
           if (result.status === 401) {
-            cache.delete(did);
+            verified.delete(did);
+            unproved.delete(did);
           }
 
           return { peer: result };
         }
 
-        const expiresAt = now() + PUBLIC_TTL_MS;
-        generation += 1;
-        putBounded(cache, did, {
-          authentic: false,
-          expiresAt,
-          generation,
-          peer: result,
-          refreshAfter,
-        });
-
-        return { peer: result, confirm: generation };
+        return remember(did, result, cached, known, at);
       })
       .finally(() => {
         inFlight.delete(did);
+
+        if (!known) {
+          coldInFlight -= 1;
+        }
       });
 
     inFlight.set(did, settled);
@@ -192,11 +262,14 @@ export const fleetLookupCache = (
 
   return {
     peer,
+    retainedAttemptCount: () => attempts.size,
     authenticated: (did: string, confirmed: number) => {
-      const entry = cache.get(did);
+      const entry = unproved.get(did);
 
       if (entry !== undefined && entry.generation === confirmed) {
-        entry.authentic = true;
+        entry.refreshAfter = entry.refreshAfterFirstProof;
+        unproved.delete(did);
+        putBounded(verified, did, entry);
       }
     },
   };

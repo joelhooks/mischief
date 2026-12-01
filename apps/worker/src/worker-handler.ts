@@ -71,13 +71,20 @@ const fleetDecision = (name: string, reason?: string) => {
   );
 };
 
-const RUN_CONTROL: ReadonlySet<string> = new Set([
-  "inspectRun",
-  "answerRun",
-  "abortRun",
-  "resumeRun",
-  "reviseRun",
-]);
+const FLEET_REPLY_REFUSAL =
+  "Fleet callers cannot use deliverReply. Send the signed reply through Mischief's Rat King Postbox.";
+
+const refuseFleetReply = async (request: Request, issuer: string) =>
+  await auditPublicReply(
+    "deliverReply",
+    issuer,
+    await request.text(),
+    Response.json(
+      { error: "NotGranted", message: FLEET_REPLY_REFUSAL },
+      { status: 403 }
+    ),
+    FLEET_REPLY_REFUSAL
+  );
 
 const fleetCapabilityRefusal = (
   config: string | undefined,
@@ -98,11 +105,7 @@ const fleetCapabilityRefusal = (
     );
   }
 
-  if (
-    !grants.value.has(capability) &&
-    !(grants.value.has("armWatch") && watchCapabilityNames.has(capability)) &&
-    !(grants.value.has("inspectRun") && RUN_CONTROL.has(capability))
-  ) {
+  if (!grants.value.has(capability)) {
     fleetDecision(name, "not granted");
 
     return Response.json(
@@ -181,11 +184,15 @@ const admit = async (
 
   if (resolved !== undefined) {
     try {
-      await resolved.remember();
+      await resolved.confirmKey?.();
     } catch {
-      Effect.runSync(
-        Effect.logWarning("Verified fleet document was not cached")
-      );
+      Effect.runSync(Effect.logWarning("Verified fleet key was not confirmed"));
+    }
+
+    if (capability === "deliverReply") {
+      fleetDecision(resolved.name, FLEET_REPLY_REFUSAL);
+
+      return { refusal: await refuseFleetReply(request, caller.success.iss) };
     }
 
     const refusal = fleetCapabilityRefusal(

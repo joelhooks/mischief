@@ -24,8 +24,15 @@ export const fleetMailPolicy = (storage: SqlStorage) => {
 
   const selfOnly = () => {
     if (stored === undefined) {
-      storage.sql.exec(POLICY);
+      const hasPolicy =
+        storage.sql
+          .exec(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mischief_fleet_mail'"
+          )
+          .toArray().length !== 0;
+
       stored =
+        hasPolicy &&
         storage.sql
           .exec("SELECT id FROM mischief_fleet_mail WHERE id = 1")
           .toArray().length !== 0;
@@ -36,8 +43,9 @@ export const fleetMailPolicy = (storage: SqlStorage) => {
 
   return {
     selfOnly,
-    remember: (request: Request) => {
-      if (request.headers.get(FLEET_MAIL_HEADER) === "self" && !selfOnly()) {
+    remember: () => {
+      if (!selfOnly()) {
+        storage.sql.exec(POLICY);
         storage.sql.exec(
           "INSERT OR IGNORE INTO mischief_fleet_mail (id) VALUES (1)"
         );

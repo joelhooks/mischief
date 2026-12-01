@@ -15,11 +15,16 @@ export const RESOLVE_NAME = "sh.mschf.ratking.identity.resolveRecipient";
 
 const IdentityJson = Schema.fromJsonString(Identity);
 
+const RouteName = Schema.String.check(Schema.isMaxLength(128));
+
 const NameRoute = Schema.fromJsonString(
   Schema.Struct({
-    chain: Schema.Array(Schema.String),
+    chain: Schema.Array(RouteName).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(4)
+    ),
     did: Schema.optionalKey(Schema.String),
-    name: Schema.String,
+    name: RouteName,
   })
 );
 
@@ -144,6 +149,16 @@ const signedQuery = Effect.fn("FleetAdmission.query")(function* signedQuery(
     }
 
     if (
+      nsid === RESOLVE_NAME &&
+      response.status === 409 &&
+      Option.exists(error, ({ error: name }) => name === "RoleUnresolved")
+    ) {
+      return yield* fleetUnauthorized(
+        "Rat King could not resolve the name directly"
+      );
+    }
+
+    if (
       nsid === GET_PEER &&
       response.status === 404 &&
       Option.exists(error, ({ error: name }) => name === "NotRegistered")
@@ -187,7 +202,7 @@ export const lookupFleetPeer = Effect.fn("FleetAdmission.lookup")(
         Schema.decodeEffect(PublicDocument)(raw)
       ),
       Effect.catchTag("SchemaError", () =>
-        fleetUnauthorized(
+        fleetUnavailable(
           "Rat King did not return a valid public DID document; private members are forbidden"
         )
       )
@@ -195,7 +210,7 @@ export const lookupFleetPeer = Effect.fn("FleetAdmission.lookup")(
 
     return document.id === did
       ? document
-      : yield* fleetUnauthorized(
+      : yield* fleetUnavailable(
           "Rat King's DID document id does not match the issuer"
         );
   },

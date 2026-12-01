@@ -49,7 +49,11 @@ import {
   mailOnce,
 } from "./escalation.js";
 import type { FleetDirectory } from "./fleet-directory-object.js";
-import { fleetMailPolicy, submissionReachReason } from "./fleet-mail-policy.js";
+import {
+  FLEET_MAIL_HEADER,
+  fleetMailPolicy,
+  submissionReachReason,
+} from "./fleet-mail-policy.js";
 import {
   fixJudgeAtFirstSubmit,
   forgetUnlessStored,
@@ -413,7 +417,10 @@ export class PlanRun extends DurableObject<Env> {
       return await this.runtime.fetch(request);
     }
 
-    this.fleetMail.remember(request);
+    if (request.headers.get(FLEET_MAIL_HEADER) === "self") {
+      this.fleetMail.remember();
+    }
+
     const body = await request.clone().text();
     const object = objectOf(this.ctx.storage);
 

@@ -68,7 +68,7 @@ const needsExplicitEntry = (name: string, env: Env) => {
 export interface ResolvedFleetPeer {
   readonly name: string;
   readonly cachedFor: number | undefined;
-  readonly remember: () => Promise<void>;
+  readonly confirmKey: (() => Promise<void>) | undefined;
 }
 
 export const fleetResolver = (
@@ -165,20 +165,20 @@ export const fleetResolver = (
         Effect.annotateLogs({ name: name.value, source: result.source })
       );
 
-      const { document } = result.peer;
-
+      const { confirm } = result;
       onResolved({
         name: name.value,
-        cachedFor: "cachedFor" in result ? result.cachedFor : undefined,
-        remember: async () => {
-          if ("expiresAt" in result && result.expiresAt !== undefined) {
-            await directory
-              .getByName(FLEET_DIRECTORY)
-              .verified(document, result.expiresAt);
-          }
-        },
+        cachedFor: result.cachedFor,
+        confirmKey:
+          confirm === undefined
+            ? undefined
+            : async () => {
+                await directory
+                  .getByName(FLEET_DIRECTORY)
+                  .authenticated(did, confirm);
+              },
       });
 
-      return document;
+      return result.peer.document;
     })
   );

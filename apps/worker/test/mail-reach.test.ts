@@ -1,13 +1,29 @@
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { Mail } from "@mischief/core";
+import { nodeSqlStorage } from "@mischief/plan-run/node";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 import { FetchHttpClient } from "effect/http";
 
+import { fleetMailPolicy } from "../src/fleet-mail-policy.js";
 import { attributeMail } from "../src/mail-attribution.js";
 import { reachableMail } from "../src/mail-reach.js";
 import { post, prepare, start } from "./workerd.js";
+
+it("untagged work does not create a policy table and admitted mail restrictions survive a reopen", () => {
+  const storage = nodeSqlStorage(":memory:");
+  const policy = fleetMailPolicy(storage);
+  expect(policy.selfOnly()).toBe(false);
+  expect(
+    storage.sql
+      .exec("SELECT name FROM sqlite_master WHERE name = 'mischief_fleet_mail'")
+      .toArray()
+  ).toEqual([]);
+
+  policy.remember();
+  expect(fleetMailPolicy(storage).selfOnly()).toBe(true);
+});
 
 const DID = "did:web:agent-graph.driver.pi.ratking-fleet.invalid";
 

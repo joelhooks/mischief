@@ -51966,15 +51966,15 @@ async function admitSubmission(tx, conversationId, draft, now, queueModes, span)
     return { id: (await tx.createSubmission(write2)).id, status: "done" };
   }
   const live = await tx.doc(LiveDoc, conversationId);
-  const busy = live.run !== void 0;
+  const busy2 = live.run !== void 0;
   if (draft.type === "input" && draft.whenBusy === "steer" && live.run !== void 0 && span?.propagation !== void 0) {
     const run2 = await tx.task(live.run.taskId);
     if (run2?.trace !== void 0)
       span.addLink({ context: span.propagation.extract(run2.trace) });
   }
-  if (busy && draft.type === "input" && draft.whenBusy === "reject")
+  if (busy2 && draft.type === "input" && draft.whenBusy === "reject")
     throw new ConversationBusy(conversationId);
-  const boundary = busy ? void 0 : await prepareBoundary(tx, conversationId, queueModes);
+  const boundary = busy2 ? void 0 : await prepareBoundary(tx, conversationId, queueModes);
   if (boundary === void 0 || boundary.inbox.items.length > 0) {
     const { id: id2 } = await tx.createSubmission({
       ...fields,
@@ -64572,15 +64572,18 @@ var fleetMailPolicy = (storage) => {
   let stored2;
   const selfOnly = () => {
     if (stored2 === void 0) {
-      storage.sql.exec(POLICY);
-      stored2 = storage.sql.exec("SELECT id FROM mischief_fleet_mail WHERE id = 1").toArray().length !== 0;
+      const hasPolicy = storage.sql.exec(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mischief_fleet_mail'"
+      ).toArray().length !== 0;
+      stored2 = hasPolicy && storage.sql.exec("SELECT id FROM mischief_fleet_mail WHERE id = 1").toArray().length !== 0;
     }
     return stored2;
   };
   return {
     selfOnly,
-    remember: (request2) => {
-      if (request2.headers.get(FLEET_MAIL_HEADER) === "self" && !selfOnly()) {
+    remember: () => {
+      if (!selfOnly()) {
+        storage.sql.exec(POLICY);
         storage.sql.exec(
           "INSERT OR IGNORE INTO mischief_fleet_mail (id) VALUES (1)"
         );
@@ -85469,82 +85472,103 @@ import { DurableObject as DurableObject3 } from "cloudflare:workers";
 import { Effect as Effect69, Result as Result12 } from "effect";
 
 // src/fleet-lookup-cache.ts
-var REFUSED_TTL_MS = 6e4;
 var PUBLIC_TTL_MS = 6e5;
 var MAX_ENTRIES = 1024;
 var LOOKUP_LIMIT = 4;
 var COLD_BURST = 8;
 var REFILL_MS = 500;
 var REFRESH_COOLDOWN_MS = 6e4;
+var PER_DID_LIMIT = 2;
+var PER_DID_WINDOW_MS = 6e4;
+var putBounded = (entries2, did2, entry3) => {
+  entries2.delete(did2);
+  if (entries2.size >= MAX_ENTRIES) {
+    const oldest = entries2.keys().next();
+    if (oldest.done !== true) {
+      entries2.delete(oldest.value);
+    }
+  }
+  entries2.set(did2, entry3);
+};
+var busy = {
+  peer: {
+    reason: "Mischief's local fleet lookup capacity is busy",
+    status: 503
+  },
+  source: "busy"
+};
 var fleetLookupCache = (lookup, now) => {
   const cache3 = /* @__PURE__ */ new Map();
   const inFlight = /* @__PURE__ */ new Map();
-  const negatives = /* @__PURE__ */ new Map();
-  const remember2 = (entries2, did2, peer2, expiresAt) => {
-    if (expiresAt <= now() || (entries2.get(did2)?.expiresAt ?? 0) >= expiresAt) {
-      return;
-    }
-    const refreshAfter = entries2.get(did2)?.refreshAfter;
-    entries2.delete(did2);
-    if (entries2.size >= MAX_ENTRIES) {
-      const oldest = entries2.keys().next();
-      if (oldest.done !== true) {
-        entries2.delete(oldest.value);
-      }
-    }
-    entries2.set(
-      did2,
-      refreshAfter === void 0 ? { expiresAt, peer: peer2 } : { expiresAt, peer: peer2, refreshAfter }
-    );
-  };
+  const attempts = /* @__PURE__ */ new Map();
+  let generation = 0;
   let tokens = COLD_BURST;
   let last = now();
-  const charge = () => {
-    const at = Math.max(last, now());
+  const charge = (did2, time) => {
+    const window2 = attempts.get(did2);
+    const current = window2 !== void 0 && window2.until > time ? window2 : { starts: 0, until: time + PER_DID_WINDOW_MS };
+    if (current.starts >= PER_DID_LIMIT) {
+      return false;
+    }
+    const at = Math.max(last, time);
     tokens = Math.min(COLD_BURST, tokens + (at - last) / REFILL_MS);
     last = at;
     if (tokens < 1) {
       return false;
     }
     tokens -= 1;
+    putBounded(attempts, did2, {
+      starts: current.starts + 1,
+      until: current.until
+    });
     return true;
   };
   const peer = async (did2, name, refresh) => {
+    const at = now();
     const cached = cache3.get(did2);
-    const negative = negatives.get(did2);
-    if (negative !== void 0 && negative.expiresAt > now()) {
-      return { peer: negative.peer, source: "cache" };
-    }
-    if (cached !== void 0 && cached.expiresAt > now() && (cached.expiresAt !== refresh || (cached.refreshAfter ?? 0) > now())) {
-      return {
-        peer: cached.peer,
-        cachedFor: cached.expiresAt,
-        source: "cache"
-      };
-    }
     const pending = inFlight.get(did2);
+    if (cached !== void 0 && cached.expiresAt > at) {
+      const mayRefresh = at >= cached.refreshAfter && (cached.authentic || at >= cached.expiresAt - PUBLIC_TTL_MS + REFRESH_COOLDOWN_MS);
+      if (cached.generation === refresh && pending !== void 0) {
+        return { ...await pending, source: "single-flight" };
+      }
+      if (!mayRefresh || cached.generation !== refresh) {
+        return {
+          peer: cached.peer,
+          cachedFor: mayRefresh ? cached.generation : void 0,
+          confirm: cached.authentic ? void 0 : cached.generation,
+          source: "cache"
+        };
+      }
+    }
     if (pending !== void 0) {
       return { ...await pending, source: "single-flight" };
     }
-    if (inFlight.size >= LOOKUP_LIMIT || !charge()) {
-      return {
-        peer: {
-          reason: "Mischief's local fleet lookup capacity is busy",
-          status: 503
-        },
-        source: "busy"
-      };
+    if (inFlight.size >= LOOKUP_LIMIT || !charge(did2, at)) {
+      return busy;
     }
-    if (cached !== void 0 && cached.expiresAt === refresh) {
-      cached.refreshAfter = now() + REFRESH_COOLDOWN_MS;
+    const isRefresh = cached !== void 0 && cached.generation === refresh;
+    const refreshAfter = isRefresh ? at + REFRESH_COOLDOWN_MS : at;
+    if (isRefresh) {
+      cached.refreshAfter = refreshAfter;
     }
     const settled2 = lookup(did2, name).then((result) => {
-      const expiresAt = now() + PUBLIC_TTL_MS;
-      if ("status" in result && result.status === 401) {
-        cache3.delete(did2);
-        remember2(negatives, did2, result, now() + REFUSED_TTL_MS);
+      if ("status" in result) {
+        if (result.status === 401) {
+          cache3.delete(did2);
+        }
+        return { peer: result };
       }
-      return { peer: result, expiresAt };
+      const expiresAt = now() + PUBLIC_TTL_MS;
+      generation += 1;
+      putBounded(cache3, did2, {
+        authentic: false,
+        expiresAt,
+        generation,
+        peer: result,
+        refreshAfter
+      });
+      return { peer: result, confirm: generation };
     }).finally(() => {
       inFlight.delete(did2);
     });
@@ -85553,9 +85577,10 @@ var fleetLookupCache = (lookup, now) => {
   };
   return {
     peer,
-    verified: (document, expiresAt) => {
-      if ((negatives.get(document.id)?.expiresAt ?? 0) <= now()) {
-        remember2(cache3, document.id, { document }, expiresAt);
+    authenticated: (did2, confirmed) => {
+      const entry3 = cache3.get(did2);
+      if (entry3 !== void 0 && entry3.generation === confirmed) {
+        entry3.authentic = true;
       }
     }
   };
@@ -85797,11 +85822,15 @@ import { FetchHttpClient as FetchHttpClient2, HttpClient as HttpClient3, HttpCli
 var GET_PEER = "sh.mschf.ratking.mailbox.getPeerDocument";
 var RESOLVE_NAME = "sh.mschf.ratking.identity.resolveRecipient";
 var IdentityJson = Schema107.fromJsonString(Identity2);
+var RouteName = Schema107.String.check(Schema107.isMaxLength(128));
 var NameRoute = Schema107.fromJsonString(
   Schema107.Struct({
-    chain: Schema107.Array(Schema107.String),
+    chain: Schema107.Array(RouteName).check(
+      Schema107.isMinLength(1),
+      Schema107.isMaxLength(4)
+    ),
     did: Schema107.optionalKey(Schema107.String),
-    name: Schema107.String
+    name: RouteName
   })
 );
 var PeerDocument = Schema107.fromJsonString(
@@ -85882,6 +85911,11 @@ var signedQuery = Effect68.fn("FleetAdmission.query")(function* signedQuery2(env
     if (nsid2 === RESOLVE_NAME && response.status === 410 && Option54.exists(error, ({ error: name }) => name === "Retired")) {
       return yield* fleetUnauthorized("the Rat King name is retired");
     }
+    if (nsid2 === RESOLVE_NAME && response.status === 409 && Option54.exists(error, ({ error: name }) => name === "RoleUnresolved")) {
+      return yield* fleetUnauthorized(
+        "Rat King could not resolve the name directly"
+      );
+    }
     if (nsid2 === GET_PEER && response.status === 404 && Option54.exists(error, ({ error: name }) => name === "NotRegistered")) {
       return yield* new FleetPeerRefused({
         code: "NotRegistered",
@@ -85914,12 +85948,12 @@ var lookupFleetPeer = Effect68.fn("FleetAdmission.lookup")(
       ),
       Effect68.catchTag(
         "SchemaError",
-        () => fleetUnauthorized(
+        () => fleetUnavailable(
           "Rat King did not return a valid public DID document; private members are forbidden"
         )
       )
     );
-    return document.id === did2 ? document : yield* fleetUnauthorized(
+    return document.id === did2 ? document : yield* fleetUnavailable(
       "Rat King's DID document id does not match the issuer"
     );
   },
@@ -85963,8 +85997,8 @@ var FleetDirectory = class extends DurableObject3 {
   async peer(did2, name, refresh) {
     return await this.lookup.peer(did2, name, refresh);
   }
-  verified(document, expiresAt) {
-    this.lookup.verified(document, expiresAt);
+  authenticated(did2, generation) {
+    this.lookup.authenticated(did2, generation);
   }
 };
 
@@ -88916,7 +88950,9 @@ var PlanRun = class extends DurableObject6 {
     if (new URL(request2.url).pathname !== "/submitPlan") {
       return await this.runtime.fetch(request2);
     }
-    this.fleetMail.remember(request2);
+    if (request2.headers.get(FLEET_MAIL_HEADER) === "self") {
+      this.fleetMail.remember();
+    }
     const body = await request2.clone().text();
     const object2 = objectOf(this.ctx.storage);
     const reason = Option63.match(object2, {
@@ -89206,7 +89242,9 @@ var Schedule6 = class extends DurableObject7 {
   async fetch(request2) {
     rememberObject(this.ctx.storage, request2.headers.get(OBJECT_HEADER));
     if (new URL(request2.url).pathname === "/createSchedule") {
-      this.fleetMail.remember(request2);
+      if (request2.headers.get(FLEET_MAIL_HEADER) === "self") {
+        this.fleetMail.remember();
+      }
       const body = await request2.clone().text();
       const reason = Option66.match(objectOf(this.ctx.storage), {
         onNone: () => "this schedule has no submitting caller identity. Create it through the Worker so mail reach can be checked",
@@ -90291,6 +90329,10 @@ var DocumentCapability = Schema127.Union([
   Schema127.Literals([
     "submitPlan",
     "inspectRun",
+    "answerRun",
+    "abortRun",
+    "resumeRun",
+    "reviseRun",
     "thinkStatus",
     "inspectDeskWake",
     "openApi"
@@ -90299,7 +90341,15 @@ var DocumentCapability = Schema127.Union([
 var FleetDefaults = Schema127.fromJsonString(
   Schema127.Struct({
     everyone: Schema127.Array(DocumentCapability),
-    desks: Schema127.Array(Schema127.Literal("armWatch"))
+    desks: Schema127.Array(
+      Schema127.Literals([
+        "armWatch",
+        "listWatches",
+        "inspectWatch",
+        "cancelWatch",
+        "completeWatch"
+      ])
+    )
   })
 );
 var DEFAULT_FLEET_GRANTS = JSON.stringify({
@@ -90340,8 +90390,8 @@ var ephemeralClass = (name) => {
 };
 
 // src/fleet-resolver.ts
-var fleetRefusal = (status, reason, busy = false, code) => new ServiceAuthFailure2({
-  error: code ?? (busy ? "FleetAdmissionBusy" : refusalCode(status)),
+var fleetRefusal = (status, reason, busy2 = false, code) => new ServiceAuthFailure2({
+  error: code ?? (busy2 ? "FleetAdmissionBusy" : refusalCode(status)),
   message: `${reason}. ${retryGuide(status)}.`,
   response: {},
   status
@@ -90434,17 +90484,15 @@ var fleetResolver = (env, callers, onResolved, refresh) => documentResolver2(
     yield* Effect91.logInfo("Fleet caller document resolved").pipe(
       Effect91.annotateLogs({ name: name.value, source: result.source })
     );
-    const { document } = result.peer;
+    const { confirm } = result;
     onResolved({
       name: name.value,
-      cachedFor: "cachedFor" in result ? result.cachedFor : void 0,
-      remember: async () => {
-        if ("expiresAt" in result && result.expiresAt !== void 0) {
-          await directory.getByName(FLEET_DIRECTORY).verified(document, result.expiresAt);
-        }
+      cachedFor: result.cachedFor,
+      confirmKey: confirm === void 0 ? void 0 : async () => {
+        await directory.getByName(FLEET_DIRECTORY).authenticated(did2, confirm);
       }
     });
-    return document;
+    return result.peer.document;
   })
 );
 
@@ -90858,6 +90906,7 @@ var replyAuditLine = (entry3) => `deliverReply ${JSON.stringify({
   comparison: entry3.comparison,
   from: entry3.from ?? null,
   issuer: entry3.issuer,
+  reason: entry3.reason,
   result: entry3.result,
   route: "public",
   runId: entry3.runId ?? null
@@ -90882,15 +90931,16 @@ var logReply = Effect96.fn("reply.audit")(function* logReply2(entry3) {
       comparison: comparisonOf(entry3.issuer, line),
       from: from4,
       issuer: entry3.issuer,
+      reason: entry3.reason,
       result: entry3.result,
       runId: Option74.getOrUndefined(runIdOf(entry3.body))
     })
   );
 });
-var auditPublicReply = async (capability, issuer, body, response) => {
+var auditPublicReply = async (capability, issuer, body, response, reason) => {
   if (capability === "deliverReply") {
     await Effect96.runPromise(
-      logReply({ body, issuer, result: await resultOf2(response) })
+      logReply({ body, issuer, reason, result: await resultOf2(response) })
     );
   }
   return response;
@@ -91098,13 +91148,17 @@ var fleetDecision = (name, reason) => {
     )
   );
 };
-var RUN_CONTROL = /* @__PURE__ */ new Set([
-  "inspectRun",
-  "answerRun",
-  "abortRun",
-  "resumeRun",
-  "reviseRun"
-]);
+var FLEET_REPLY_REFUSAL = "Fleet callers cannot use deliverReply. Send the signed reply through Mischief's Rat King Postbox.";
+var refuseFleetReply = async (request2, issuer) => await auditPublicReply(
+  "deliverReply",
+  issuer,
+  await request2.text(),
+  Response.json(
+    { error: "NotGranted", message: FLEET_REPLY_REFUSAL },
+    { status: 403 }
+  ),
+  FLEET_REPLY_REFUSAL
+);
 var fleetCapabilityRefusal = (config, name, capability) => {
   const grants = fleetGrants(config, name);
   if (Option75.isNone(grants)) {
@@ -91116,7 +91170,7 @@ var fleetCapabilityRefusal = (config, name, capability) => {
       { status: 503 }
     );
   }
-  if (!grants.value.has(capability) && !(grants.value.has("armWatch") && watchCapabilityNames.has(capability)) && !(grants.value.has("inspectRun") && RUN_CONTROL.has(capability))) {
+  if (!grants.value.has(capability)) {
     fleetDecision(name, "not granted");
     return Response.json(
       {
@@ -91167,11 +91221,13 @@ var admit = async (request2, env, did2, callers, capability) => {
   }
   if (resolved !== void 0) {
     try {
-      await resolved.remember();
+      await resolved.confirmKey?.();
     } catch {
-      Effect99.runSync(
-        Effect99.logWarning("Verified fleet document was not cached")
-      );
+      Effect99.runSync(Effect99.logWarning("Verified fleet key was not confirmed"));
+    }
+    if (capability === "deliverReply") {
+      fleetDecision(resolved.name, FLEET_REPLY_REFUSAL);
+      return { refusal: await refuseFleetReply(request2, caller.success.iss) };
     }
     const refusal3 = fleetCapabilityRefusal(
       env.MISCHIEF_FLEET_DEFAULTS,

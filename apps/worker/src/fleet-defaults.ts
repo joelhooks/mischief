@@ -10,6 +10,10 @@ const DocumentCapability = Schema.Union([
   Schema.Literals([
     "submitPlan",
     "inspectRun",
+    "answerRun",
+    "abortRun",
+    "resumeRun",
+    "reviseRun",
     "thinkStatus",
     "inspectDeskWake",
     "openApi",
@@ -19,7 +23,15 @@ const DocumentCapability = Schema.Union([
 export const FleetDefaults = Schema.fromJsonString(
   Schema.Struct({
     everyone: Schema.Array(DocumentCapability),
-    desks: Schema.Array(Schema.Literal("armWatch")),
+    desks: Schema.Array(
+      Schema.Literals([
+        "armWatch",
+        "listWatches",
+        "inspectWatch",
+        "cancelWatch",
+        "completeWatch",
+      ])
+    ),
   })
 );
 

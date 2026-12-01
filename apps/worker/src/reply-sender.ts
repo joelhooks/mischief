@@ -132,6 +132,7 @@ export const replyAuditLine = (entry: {
   readonly comparison: SenderComparison;
   readonly from: string | undefined;
   readonly issuer: string;
+  readonly reason?: string | undefined;
   readonly result: ReplyResult;
   readonly runId: string | undefined;
 }) =>
@@ -140,6 +141,7 @@ export const replyAuditLine = (entry: {
     comparison: entry.comparison,
     from: entry.from ?? null,
     issuer: entry.issuer,
+    reason: entry.reason,
     result: entry.result,
     route: "public",
     runId: entry.runId ?? null,
@@ -164,6 +166,7 @@ const resultOf = async (response: Response): Promise<ReplyResult> => {
 const logReply = Effect.fn("reply.audit")(function* logReply(entry: {
   readonly body: string;
   readonly issuer: string;
+  readonly reason?: string | undefined;
   readonly result: ReplyResult;
 }) {
   const now = yield* DateTime.now;
@@ -176,6 +179,7 @@ const logReply = Effect.fn("reply.audit")(function* logReply(entry: {
       comparison: comparisonOf(entry.issuer, line),
       from,
       issuer: entry.issuer,
+      reason: entry.reason,
       result: entry.result,
       runId: Option.getOrUndefined(runIdOf(entry.body)),
     })
@@ -186,11 +190,12 @@ export const auditPublicReply = async (
   capability: string,
   issuer: string,
   body: string,
-  response: Response
+  response: Response,
+  reason?: string
 ) => {
   if (capability === "deliverReply") {
     await Effect.runPromise(
-      logReply({ body, issuer, result: await resultOf(response) })
+      logReply({ body, issuer, reason, result: await resultOf(response) })
     );
   }
 

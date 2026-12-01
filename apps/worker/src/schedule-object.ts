@@ -4,7 +4,11 @@ import type { ScheduleObject } from "@mischief/plan-run";
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Option } from "effect";
 
-import { fleetMailPolicy, submissionReachReason } from "./fleet-mail-policy.js";
+import {
+  FLEET_MAIL_HEADER,
+  fleetMailPolicy,
+  submissionReachReason,
+} from "./fleet-mail-policy.js";
 import type { Env } from "./plan-run-object.js";
 import { OBJECT_HEADER, objectOf, rememberObject } from "./postbox-mail.js";
 import { POSTBOX_NAME } from "./postbox-object.js";
@@ -58,7 +62,10 @@ export class Schedule extends DurableObject<Env> {
     rememberObject(this.ctx.storage, request.headers.get(OBJECT_HEADER));
 
     if (new URL(request.url).pathname === "/createSchedule") {
-      this.fleetMail.remember(request);
+      if (request.headers.get(FLEET_MAIL_HEADER) === "self") {
+        this.fleetMail.remember();
+      }
+
       const body = await request.clone().text();
 
       const reason = Option.match(objectOf(this.ctx.storage), {

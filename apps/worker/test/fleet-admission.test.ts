@@ -1,5 +1,7 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A loopback Rat King fixture must hold a raw response open to exercise cancellation.
 import { createServer } from "node:http";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- The loopback fixture writes a Node HTTP response.
+import type { ServerResponse } from "node:http";
 
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
@@ -13,13 +15,14 @@ import { Clock, Effect, FileSystem, Layer, Path, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { build } from "esbuild";
 
+import { DEFAULT_FLEET_GRANTS, FleetDefaults } from "../src/fleet-defaults.js";
 import { GET_PEER, RESOLVE_NAME } from "../src/fleet-peer.js";
 import { OBJECT_HEADER } from "../src/postbox-mail.js";
+import cutover from "./fixtures/rat-king-cutover.json" with { type: "json" };
 import {
   bearer,
   freshCaller,
   getJson,
-  kill,
   post,
   postStored,
   prepare,
@@ -28,6 +31,48 @@ import {
 import type { Caller, Workerd } from "./workerd.js";
 
 const services = Layer.merge(NodeServices.layer, FetchHttpClient.layer);
+
+type ReplyFault = null | {
+  readonly status: number;
+  readonly body: Schema.Json;
+};
+
+const respondFault = (
+  response: ServerResponse,
+  fault: ReplyFault | undefined
+) => {
+  if (fault === undefined) {
+    return false;
+  }
+
+  if (fault !== null) {
+    response.writeHead(fault.status).end(JSON.stringify(fault.body));
+  }
+
+  return true;
+};
+
+const fixtureRoute = (name: string) => {
+  if (name === cutover.templateRoute.name) {
+    return cutover.templateRoute;
+  }
+
+  if (name === "example/redirected") {
+    return {
+      chain: [name, "example/other"],
+      did: "did:web:example.other.pi.ratking-fleet.invalid",
+      name: "example/other",
+    };
+  }
+
+  const host = name.replace("/", ".");
+
+  return {
+    chain: [name],
+    did: `did:web:${host}${name.includes("/") ? ".pi" : ""}.ratking-fleet.invalid`,
+    name,
+  };
+};
 
 const mailboxFixture = (documents: readonly Caller[]) =>
   Effect.gen(function* fixture() {
@@ -50,10 +95,8 @@ const mailboxFixture = (documents: readonly Caller[]) =>
     const sent: string[] = [];
     const retiredNames = new Set(["example/retired"]);
 
-    const peerFailures = new Map<
-      string,
-      { readonly status: number; readonly error: string }
-    >();
+    const peerFailures = new Map<string, ReplyFault>();
+    const nameFailures = new Map<string, ReplyFault>();
 
     const peers = new Map(
       documents.map((caller) => [caller.did, caller.document])
@@ -81,32 +124,17 @@ const mailboxFixture = (documents: readonly Caller[]) =>
       if (nsid === RESOLVE_NAME) {
         queries.push(name);
 
+        if (respondFault(response, nameFailures.get(name))) {
+          return;
+        }
+
         if (retiredNames.has(name)) {
-          response.writeHead(410).end(JSON.stringify({ error: "Retired" }));
+          response.writeHead(410).end(JSON.stringify(cutover.retired));
 
           return;
         }
 
-        if (name === "example/redirected") {
-          response.end(
-            JSON.stringify({
-              chain: [name, "other"],
-              did: "did:web:other.ratking-fleet.invalid",
-              name: "other",
-            })
-          );
-
-          return;
-        }
-
-        const host = name.replace("/", ".");
-        response.end(
-          JSON.stringify({
-            chain: [name],
-            did: `did:web:${host}${name.includes("/") ? ".pi" : ""}.ratking-fleet.invalid`,
-            name,
-          })
-        );
+        response.end(JSON.stringify(fixtureRoute(name)));
 
         return;
       }
@@ -139,13 +167,8 @@ const mailboxFixture = (documents: readonly Caller[]) =>
       queries.push(did);
 
       const document = peers.get(did);
-      const outage = peerFailures.get(did);
 
-      if (outage !== undefined) {
-        response
-          .writeHead(outage.status)
-          .end(JSON.stringify({ error: outage.error }));
-
+      if (respondFault(response, peerFailures.get(did))) {
         return;
       }
 
@@ -163,7 +186,7 @@ const mailboxFixture = (documents: readonly Caller[]) =>
       }
 
       if (document === undefined) {
-        response.writeHead(404).end(JSON.stringify({ error: "NotRegistered" }));
+        response.writeHead(404).end(JSON.stringify(cutover.unregistered));
 
         return;
       }
@@ -267,6 +290,7 @@ const mailboxFixture = (documents: readonly Caller[]) =>
       retiredNames,
       peers,
       peerFailures,
+      nameFailures,
       sent,
     };
   });
@@ -277,6 +301,25 @@ const spec = (world: Workerd, caller: Caller) =>
       getJson(world, "/openapi.json", authorization)
     )
   );
+
+const shippedGrants = Schema.decodeSync(FleetDefaults)(DEFAULT_FLEET_GRANTS);
+
+const explicitControlGrants = JSON.stringify({
+  everyone: [
+    ...shippedGrants.everyone,
+    "answerRun",
+    "abortRun",
+    "resumeRun",
+    "reviseRun",
+  ],
+  desks: [
+    ...shippedGrants.desks,
+    "listWatches",
+    "inspectWatch",
+    "cancelWatch",
+    "completeWatch",
+  ],
+});
 
 const questionPlan = {
   defaults: { agent: {} },
@@ -371,7 +414,7 @@ it.live(
       const world = yield* prepare(30_000, [listed], undefined, {
         bundle,
         fleetAdmission: "on",
-        fleetDefaults: "",
+        fleetDefaults: explicitControlGrants,
         holdAlarmTo: "sample/desk",
         admissionReservedNames: "fixture-system",
         mailReach: JSON.stringify({ [desk.did]: ["example/worker"] }),
@@ -409,13 +452,7 @@ it.live(
       const forged = { ...desk, key: worker.key };
       expect((yield* spec(world, forged)).status).toBe(401);
       expect((yield* spec(world, forged)).status).toBe(401);
-      expect(mail.queries).toEqual([
-        "example/ops-desk2",
-        desk.did,
-        "example/ops-desk2",
-        desk.did,
-      ]);
-      mail.queries.length = 0;
+      expect(mail.queries).toEqual(["example/ops-desk2", desk.did]);
 
       const accepted = yield* Effect.all(
         Array.from({ length: 6 }, () => spec(world, desk)),
@@ -923,7 +960,7 @@ it.live(
 );
 
 it.live(
-  "the production adapter preserves a typed negative without waking or poisoning another caller",
+  "the cutover template route yields typed NotRegistered without waking or caching the miss",
   () =>
     Effect.gen(function* registration() {
       const first = yield* freshCaller("example.unregistered.pi");
@@ -935,24 +972,17 @@ it.live(
         watchMail: mail,
       });
 
-      const child = yield* start(world);
+      yield* start(world);
       const refusal = yield* spec(world, first);
       expect(refusal.status).toBe(401);
       expect(refusal.body).toMatchObject({ code: "NotRegistered" });
       expect(mail.mailboxWakes).toEqual([]);
 
+      expect(mail.queries).toEqual([cutover.templateRoute.name, first.did]);
       mail.peers.set(first.did, first.document);
-      expect((yield* spec(world, first)).body).toMatchObject({
-        code: "NotRegistered",
-      });
-      expect(mail.queries).toEqual(["example/unregistered", first.did]);
-      expect((yield* spec(world, next)).status).toBe(200);
-      expect(mail.mailboxWakes).toEqual([next.did]);
-
-      yield* kill(child);
-      yield* start(world);
       expect((yield* spec(world, first)).status).toBe(200);
-      expect(mail.mailboxWakes).toEqual([next.did, first.did]);
+      expect((yield* spec(world, next)).status).toBe(200);
+      expect(mail.mailboxWakes).toEqual([first.did, next.did]);
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
 );
@@ -968,7 +998,7 @@ for (const [status, error] of [
       Effect.gen(function* transient() {
         const desk = yield* freshCaller("example.desk.pi");
         const mail = yield* mailboxFixture([desk]);
-        mail.peerFailures.set(desk.did, { status, error });
+        mail.peerFailures.set(desk.did, { status, body: { error } });
 
         const world = yield* prepare(30_000, [], undefined, {
           fleetAdmission: "on",
@@ -992,6 +1022,347 @@ for (const [status, error] of [
     30_000
   );
 }
+
+for (const [label, fault] of [
+  ["404", { status: 404, body: { error: "NotRegistered" } }],
+  ["5xx", { status: 503, body: { error: "MailboxUnavailable" } }],
+  ["timeout", null],
+  ["200 missing chain", { status: 200, body: { name: "example/desk" } }],
+] as const) {
+  it.live(
+    `the resolveRecipient ${label} does not reach getPeerDocument or poison a retry`,
+    () =>
+      Effect.gen(function* nameFault() {
+        const desk = yield* freshCaller("example.desk.pi");
+        const mail = yield* mailboxFixture([desk]);
+        mail.nameFailures.set("example/desk", fault);
+
+        const world = yield* prepare(30_000, [], undefined, {
+          fleetAdmission: "on",
+          watchMail: mail,
+        });
+
+        yield* start(world);
+        expect((yield* spec(world, desk)).status).toBe(503);
+        expect(mail.queries).toEqual(["example/desk"]);
+        expect(mail.mailboxWakes).toEqual([]);
+
+        mail.nameFailures.delete("example/desk");
+        expect((yield* spec(world, desk)).status).toBe(200);
+        expect(mail.queries).toEqual([
+          "example/desk",
+          "example/desk",
+          desk.did,
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    30_000
+  );
+}
+
+it.live(
+  "a malformed peer 200 is transient and the same caller can retry",
+  () =>
+    Effect.gen(function* malformedDocument() {
+      const desk = yield* freshCaller("example.desk.pi");
+      const mail = yield* mailboxFixture([desk]);
+      mail.peerFailures.set(desk.did, {
+        status: 200,
+        body: { document: { id: desk.did } },
+      });
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+      expect((yield* spec(world, desk)).status).toBe(503);
+
+      mail.peerFailures.delete(desk.did);
+      expect((yield* spec(world, desk)).status).toBe(200);
+      expect(mail.queries).toEqual([
+        "example/desk",
+        desk.did,
+        "example/desk",
+        desk.did,
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "forged waves reuse fetched keys and leave capacity for an unrelated cold admission",
+  () =>
+    Effect.gen(function* forgedWaves() {
+      const victims = yield* Effect.all([
+        freshCaller("example.victim-one.pi"),
+        freshCaller("example.victim-two.pi"),
+      ]);
+
+      const legitimate = yield* freshCaller("example.new-desk.pi");
+      const mail = yield* mailboxFixture([...victims, legitimate]);
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+
+      const forged = victims.map((victim) => ({
+        ...victim,
+        key: legitimate.key,
+      }));
+
+      const flood = (caller: Caller) =>
+        Effect.gen(function* wave() {
+          for (let index = 0; index < 12; index += 1) {
+            expect((yield* spec(world, caller)).status).toBe(401);
+          }
+        });
+
+      yield* Effect.forEach(forged, flood, { concurrency: "unbounded" });
+      yield* Effect.all(
+        [
+          Effect.forEach(forged, flood, { concurrency: "unbounded" }),
+          spec(world, legitimate).pipe(
+            Effect.tap(({ status }) =>
+              Effect.sync(() => {
+                expect(status).toBe(200);
+              })
+            )
+          ),
+        ],
+        { concurrency: "unbounded" }
+      );
+
+      expect(mail.mailboxWakes.toSorted()).toEqual(
+        [...victims.map(({ did }) => did), legitimate.did].toSorted()
+      );
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "default fleet inspection cannot settle its own ask-joel gate or control its run",
+  () =>
+    Effect.gen(function* defaultGrants() {
+      const caller = yield* freshCaller("example.worker.pi");
+      const mail = yield* mailboxFixture([caller]);
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+      const runId = "fleet-ask-joel";
+      expect(
+        (yield* post(
+          world,
+          "submitPlan",
+          { runId, plan: questionPlan },
+          caller
+        )).body
+      ).toMatchObject({ status: "waiting-for-joel" });
+
+      for (const [capability, body] of [
+        ["answerRun", { runId, reply: "yes" }],
+        ["abortRun", { runId }],
+        ["resumeRun", { runId }],
+        ["reviseRun", { runId, plan: questionPlan, dryRun: true }],
+      ] as const) {
+        expect(
+          (yield* postStored(world, capability, body, caller)).status
+        ).toBe(403);
+      }
+
+      expect(
+        (yield* postStored(world, "inspectRun", { runId }, caller)).body
+      ).toMatchObject({ status: "waiting-for-joel" });
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "the default fleet desk grant arms watches without granting their management",
+  () =>
+    Effect.gen(function* armOnly() {
+      const desk = yield* freshCaller("example.desk.pi");
+      const mail = yield* mailboxFixture([desk]);
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        watchMail: mail,
+        watchOwners: [],
+      });
+
+      yield* start(world);
+
+      const armed = yield* postStored(
+        world,
+        "armWatch",
+        { ...watch, notify: { to: ["example/desk"], cc: [] } },
+        desk
+      );
+
+      expect(armed.status).toBe(200);
+
+      const { watchId } = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ watchId: Schema.String })
+      )(armed.body);
+
+      expect((yield* postStored(world, "listWatches", {}, desk)).status).toBe(
+        403
+      );
+
+      for (const capability of [
+        "inspectWatch",
+        "cancelWatch",
+        "completeWatch",
+      ]) {
+        expect(
+          (yield* postStored(
+            world,
+            capability,
+            { watchId, requestId: "proof" },
+            desk
+          )).status
+        ).toBe(403);
+      }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "a refused fleet reply uses the public reply audit with a reason and no reply text",
+  () =>
+    Effect.gen(function* replyAudit() {
+      const caller = yield* freshCaller("example.worker.pi");
+      const mail = yield* mailboxFixture([caller]);
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      const logs: string[] = [];
+      yield* start(world, logs);
+
+      const refused = yield* postStored(
+        world,
+        "deliverReply",
+        {
+          body: "audit fixture private content",
+          from: "shadow/judge",
+          replyTo: "audit-run/judge#1",
+        },
+        caller
+      );
+
+      expect(refused.status).toBe(403);
+
+      const audit = logs
+        .join("")
+        .split("\n")
+        .find((line) => line.includes("deliverReply {"));
+
+      expect(audit).toContain('"route":"public"');
+      expect(audit).toContain(
+        '"reason":"Fleet callers cannot use deliverReply.'
+      );
+      expect(audit).toContain('"result":"refused"');
+      expect(audit).toContain('"runId":"audit-run"');
+      expect(audit).toContain('"comparison":"mismatch"');
+      expect(logs.join("")).not.toContain("audit fixture private content");
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "listed callers retain run and watch operations with the production binding present and the flag off",
+  () =>
+    Effect.gen(function* offParity() {
+      const listed = yield* freshCaller("listed.desk.pi");
+      const unlisted = yield* freshCaller("example.desk.pi");
+      const mail = yield* mailboxFixture([unlisted]);
+
+      const world = yield* prepare(30_000, [listed], undefined, {
+        fleetAdmission: "off",
+        watchMail: mail,
+        watchOwners: [listed.did],
+      });
+
+      yield* start(world);
+      expect((yield* spec(world, listed)).status).toBe(200);
+      expect((yield* spec(world, unlisted)).status).toBe(401);
+      const runId = "listed-off-parity";
+      expect(
+        (yield* post(
+          world,
+          "submitPlan",
+          { runId, plan: questionPlan },
+          listed
+        )).status
+      ).toBe(200);
+      expect(
+        (yield* postStored(world, "inspectRun", { runId }, listed)).body
+      ).toMatchObject({ status: "waiting-for-joel" });
+      expect(
+        (yield* post(world, "answerRun", { runId, reply: "yes" }, listed)).body
+      ).toMatchObject({ status: "done" });
+
+      const armed = yield* postStored(
+        world,
+        "armWatch",
+        { ...watch, notify: { to: ["listed/desk"], cc: [] } },
+        listed
+      );
+
+      expect(armed.status).toBe(200);
+
+      const { watchId } = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ watchId: Schema.String })
+      )(armed.body);
+
+      expect(
+        (yield* postStored(world, "listWatches", {}, listed)).body
+      ).toMatchObject({ watches: [{ watchId }] });
+      expect(
+        (yield* postStored(world, "inspectWatch", { watchId }, listed)).status
+      ).toBe(200);
+      expect(
+        (yield* postStored(
+          world,
+          "cancelWatch",
+          { watchId, requestId: "off-parity" },
+          listed
+        )).status
+      ).toBe(200);
+      expect(mail.queries).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "a scoped configured reserved name is refused before lookup",
+  () =>
+    Effect.gen(function* configuredReserve() {
+      const desk = yield* freshCaller("example.policy-desk.pi");
+      const mail = yield* mailboxFixture([desk]);
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        admissionReservedNames: "example/policy-desk",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+      expect((yield* spec(world, desk)).status).toBe(401);
+      expect(mail.queries).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
 
 for (const [label, names] of [
   ["host keys", ["fixture.host", "fixture-host"]],
@@ -1122,8 +1493,8 @@ it.live(
         [retired, 401, "retired"],
         [redirected, 401, "does not resolve directly"],
         [unknown, 401, "did not find"],
-        [mismatch, 401, "does not match"],
-        [privateKey, 401, "private members"],
+        [mismatch, 503, "does not match"],
+        [privateKey, 503, "private members"],
         [failing, 503, "lookup failed"],
         [timeout, 503, "timed out"],
       ] as const) {
@@ -1146,9 +1517,10 @@ it.live(
       expect(mail.mailboxWakes).toContain(mismatch.did);
       const count = mail.queries.length;
       expect((yield* spec(on, unknown)).status).toBe(401);
-      expect(mail.queries).toHaveLength(count);
       expect((yield* spec(on, failing)).status).toBe(200);
       expect(mail.queries.slice(count)).toEqual([
+        "example/unknown",
+        unknown.did,
         "example/lookup-error",
         failing.did,
       ]);

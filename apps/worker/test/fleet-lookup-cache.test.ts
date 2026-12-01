@@ -4,7 +4,6 @@ import { Effect, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 
 import { fleetLookupCache } from "../src/fleet-lookup-cache.js";
-import type { FleetPeer } from "../src/fleet-lookup-cache.js";
 
 const missing = { reason: "unknown", status: 401 } as const;
 
@@ -30,13 +29,15 @@ it.effect.prop(
   ({ copies, distinct }) =>
     Effect.gen(function* burst() {
       const calls: string[] = [];
-      const gate = Promise.withResolvers<FleetPeer>();
+      const gate = Promise.withResolvers<undefined>();
 
       const { peer: lookup } = fleetLookupCache(
         async (did) => {
           calls.push(did);
 
-          return await gate.promise;
+          await gate.promise;
+
+          return publicPeer(did);
         },
         () => 0
       );
@@ -51,7 +52,7 @@ it.effect.prop(
       );
 
       expect(calls).toEqual(names.slice(0, 4));
-      gate.resolve(missing);
+      gate.resolve(undefined);
 
       const replies = yield* Effect.promise(
         async () =>
@@ -72,10 +73,10 @@ it.effect.prop(
       );
       expect(
         yield* Effect.promise(async () => await lookup("caller-0", "caller-0"))
-      ).toEqual({ peer: missing, source: "cache" });
+      ).toMatchObject({ peer: publicPeer("caller-0"), source: "cache" });
       expect(
         yield* Effect.promise(async () => await lookup("caller-4", "caller-4"))
-      ).toMatchObject({ peer: missing, source: "lookup" });
+      ).toMatchObject({ peer: publicPeer("caller-4"), source: "lookup" });
     })
 );
 
@@ -92,10 +93,10 @@ it.effect.prop(
       let calls = 0;
 
       const directory = fleetLookupCache(
-        async () => {
+        async (did) => {
           calls += 1;
 
-          return await Promise.resolve(missing);
+          return await Promise.resolve(publicPeer(did));
         },
         () => now
       );
@@ -138,7 +139,7 @@ it.effect.prop(
 );
 
 it.effect.prop(
-  "verified replacements keep the one-minute refresh cooldown",
+  "proved keys can refresh immediately but replacements keep the one-minute cooldown",
   {
     retries: Arbitrary.schema(
       Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 40 }))
@@ -147,7 +148,6 @@ it.effect.prop(
   ({ retries }) =>
     Effect.gen(function* cooldown() {
       const did = "rotate";
-      const { document } = publicPeer(did);
       let now = 100;
       let calls = 0;
 
@@ -160,68 +160,97 @@ it.effect.prop(
         () => now
       );
 
-      directory.verified(document, 600_000);
-      expect(
-        (yield* Effect.promise(
-          async () => await directory.peer(did, did, 600_000)
-        )).source
-      ).toBe("lookup");
-      directory.verified(document, 600_100);
+      const read = (version?: number) =>
+        Effect.promise(async () => await directory.peer(did, did, version));
+
+      const first = yield* read();
+      expect(first.source).toBe("lookup");
+      expect((yield* read()).cachedFor).toBeUndefined();
+      directory.authenticated(did, first.confirm ?? -1);
+
+      const cached = yield* read();
+      const version = cached.cachedFor;
+      expect(version).toBeDefined();
+      const refreshed = yield* read(version);
+      expect(refreshed.source).toBe("lookup");
+      directory.authenticated(did, refreshed.confirm ?? -1);
+
       now = 60_099;
 
       for (let index = 0; index < retries; index += 1) {
-        expect(
-          (yield* Effect.promise(
-            async () => await directory.peer(did, did, 600_100)
-          )).source
-        ).toBe("cache");
+        const hit = yield* read();
+        expect(hit.source).toBe("cache");
+        expect(hit.cachedFor).toBeUndefined();
       }
 
-      expect(calls).toBe(1);
-      now = 60_100;
-      expect(
-        (yield* Effect.promise(
-          async () => await directory.peer(did, did, 600_100)
-        )).source
-      ).toBe("lookup");
       expect(calls).toBe(2);
+      now = 60_100;
+      const eligible = yield* read();
+      expect(eligible.cachedFor).toBeDefined();
+      expect((yield* read(eligible.cachedFor)).source).toBe("lookup");
+      expect(calls).toBe(3);
+    })
+);
+
+it.effect.prop(
+  "a DID exhausting two misses cannot spend another DID's global tokens",
+  {
+    retries: Arbitrary.schema(
+      Schema.Int.check(Schema.isBetween({ minimum: 3, maximum: 50 }))
+    ),
+  },
+  ({ retries }) =>
+    Effect.gen(function* perDid() {
+      let now = 0;
+      const calls: string[] = [];
+
+      const directory = fleetLookupCache(
+        async (did) => {
+          calls.push(did);
+
+          return await Promise.resolve(
+            did === "valid" ? publicPeer(did) : missing
+          );
+        },
+        () => now
+      );
+
+      const read = (did: string) =>
+        Effect.promise(async () => await directory.peer(did, did));
+
+      for (let index = 0; index < retries; index += 1) {
+        expect((yield* read("missing")).source).toBe(
+          index < 2 ? "lookup" : "busy"
+        );
+      }
+
+      expect((yield* read("valid")).source).toBe("lookup");
+      expect(calls).toEqual(["missing", "missing", "valid"]);
+      now = 59_999;
+      expect((yield* read("missing")).source).toBe("busy");
+      now = 60_000;
+      expect((yield* read("missing")).source).toBe("lookup");
     })
 );
 
 it.effect(
-  "expires negative decisions after one minute and public documents after ten",
+  "unproved documents expire after ten minutes while misses are not cached",
   () =>
     Effect.gen(function* expiry() {
       let now = 0;
 
-      const { peer: lookup, verified } = fleetLookupCache(
+      const directory = fleetLookupCache(
         async (did) =>
           await Promise.resolve(did === "missing" ? missing : publicPeer(did)),
         () => now
       );
 
       const read = (did: string) =>
-        Effect.promise(async () => await lookup(did, did));
+        Effect.promise(async () => await directory.peer(did, did));
 
       expect((yield* read("public")).source).toBe("lookup");
-      const candidate = yield* read("public");
-      expect(candidate.source).toBe("lookup");
-
-      const proof = yield* "expiresAt" in candidate &&
-      "document" in candidate.peer
-        ? Effect.succeed({
-            document: candidate.peer.document,
-            expiresAt: candidate.expiresAt,
-          })
-        : Effect.die("expected an uncached public document");
-
-      verified(proof.document, proof.expiresAt);
-
+      expect((yield* read("public")).source).toBe("cache");
       expect((yield* read("missing")).source).toBe("lookup");
-
-      now = 59_999;
-      expect((yield* read("missing")).source).toBe("cache");
-      now = 60_000;
       expect((yield* read("missing")).source).toBe("lookup");
       now = 599_999;
       expect((yield* read("public")).source).toBe("cache");

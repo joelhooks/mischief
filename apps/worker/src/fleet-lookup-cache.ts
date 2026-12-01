@@ -1,15 +1,32 @@
 // @effect-diagnostics asyncFunction:off -- the cache shares in-flight Durable Object I/O promises.
 import type { Document } from "@rat-king/mailbox-client/auth";
 
+interface PublicPeer {
+  readonly document: typeof Document.Type;
+}
+
 export type FleetPeer =
-  | { readonly document: typeof Document.Type }
+  | PublicPeer
   | {
       readonly code?: "NotRegistered" | undefined;
       readonly reason: string;
       readonly status: 401 | 503;
     };
 
-const REFUSED_TTL_MS = 60_000;
+interface LookupResult {
+  readonly peer: FleetPeer;
+  readonly source: "cache" | "lookup" | "single-flight" | "busy";
+  readonly cachedFor?: number | undefined;
+  readonly confirm?: number | undefined;
+}
+
+interface CachedPeer {
+  readonly expiresAt: number;
+  readonly generation: number;
+  readonly peer: PublicPeer;
+  authentic: boolean;
+  refreshAfter: number;
+}
 
 const PUBLIC_TTL_MS = 600_000;
 
@@ -23,63 +40,65 @@ const REFILL_MS = 500;
 
 const REFRESH_COOLDOWN_MS = 60_000;
 
+const PER_DID_LIMIT = 2;
+
+const PER_DID_WINDOW_MS = 60_000;
+
+const putBounded = <A>(entries: Map<string, A>, did: string, entry: A) => {
+  entries.delete(did);
+
+  if (entries.size >= MAX_ENTRIES) {
+    const oldest = entries.keys().next();
+
+    if (oldest.done !== true) {
+      entries.delete(oldest.value);
+    }
+  }
+
+  entries.set(did, entry);
+};
+
+const busy = {
+  peer: {
+    reason: "Mischief's local fleet lookup capacity is busy",
+    status: 503,
+  },
+  source: "busy",
+} as const;
+
 export const fleetLookupCache = (
   lookup: (did: string, name: string) => Promise<FleetPeer>,
   now: () => number
 ) => {
-  const cache = new Map<
-    string,
-    {
-      readonly expiresAt: number;
-      readonly peer: FleetPeer;
-      refreshAfter?: number;
-    }
-  >();
+  const cache = new Map<string, CachedPeer>();
 
   const inFlight = new Map<
     string,
-    Promise<{ peer: FleetPeer; expiresAt: number }>
+    Promise<{ peer: FleetPeer; confirm?: number }>
   >();
 
-  const negatives = new Map<
+  const attempts = new Map<
     string,
-    { readonly expiresAt: number; readonly peer: FleetPeer }
+    { readonly until: number; readonly starts: number }
   >();
 
-  const remember = (
-    entries: typeof cache,
-    did: string,
-    peer: FleetPeer,
-    expiresAt: number
-  ) => {
-    if (expiresAt <= now() || (entries.get(did)?.expiresAt ?? 0) >= expiresAt) {
-      return;
-    }
-
-    const refreshAfter = entries.get(did)?.refreshAfter;
-    entries.delete(did);
-
-    if (entries.size >= MAX_ENTRIES) {
-      const oldest = entries.keys().next();
-
-      if (oldest.done !== true) {
-        entries.delete(oldest.value);
-      }
-    }
-
-    entries.set(
-      did,
-      refreshAfter === undefined
-        ? { expiresAt, peer }
-        : { expiresAt, peer, refreshAfter }
-    );
-  };
-
+  let generation = 0;
   let tokens = COLD_BURST;
   let last = now();
 
-  const charge = () => {
-    const at = Math.max(last, now());
+  const charge = (did: string, time: number) => {
+    const window = attempts.get(did);
+
+    const current =
+      window !== undefined && window.until > time
+        ? window
+        : { starts: 0, until: time + PER_DID_WINDOW_MS };
+
+    if (current.starts >= PER_DID_LIMIT) {
+      return false;
+    }
+
+    const at = Math.max(last, time);
     tokens = Math.min(COLD_BURST, tokens + (at - last) / REFILL_MS);
     last = at;
 
@@ -88,60 +107,79 @@ export const fleetLookupCache = (
     }
 
     tokens -= 1;
+    putBounded(attempts, did, {
+      starts: current.starts + 1,
+      until: current.until,
+    });
 
     return true;
   };
 
-  const peer = async (did: string, name: string, refresh?: number) => {
+  const peer = async (
+    did: string,
+    name: string,
+    refresh?: number
+  ): Promise<LookupResult> => {
+    const at = now();
     const cached = cache.get(did);
-    const negative = negatives.get(did);
-
-    if (negative !== undefined && negative.expiresAt > now()) {
-      return { peer: negative.peer, source: "cache" };
-    }
-
-    if (
-      cached !== undefined &&
-      cached.expiresAt > now() &&
-      (cached.expiresAt !== refresh || (cached.refreshAfter ?? 0) > now())
-    ) {
-      return {
-        peer: cached.peer,
-        cachedFor: cached.expiresAt,
-        source: "cache",
-      };
-    }
-
     const pending = inFlight.get(did);
+
+    if (cached !== undefined && cached.expiresAt > at) {
+      const mayRefresh =
+        at >= cached.refreshAfter &&
+        (cached.authentic ||
+          at >= cached.expiresAt - PUBLIC_TTL_MS + REFRESH_COOLDOWN_MS);
+
+      if (cached.generation === refresh && pending !== undefined) {
+        return { ...(await pending), source: "single-flight" };
+      }
+
+      if (!mayRefresh || cached.generation !== refresh) {
+        return {
+          peer: cached.peer,
+          cachedFor: mayRefresh ? cached.generation : undefined,
+          confirm: cached.authentic ? undefined : cached.generation,
+          source: "cache",
+        };
+      }
+    }
 
     if (pending !== undefined) {
       return { ...(await pending), source: "single-flight" };
     }
 
-    if (inFlight.size >= LOOKUP_LIMIT || !charge()) {
-      return {
-        peer: {
-          reason: "Mischief's local fleet lookup capacity is busy",
-          status: 503 as const,
-        },
-        source: "busy",
-      };
+    if (inFlight.size >= LOOKUP_LIMIT || !charge(did, at)) {
+      return busy;
     }
 
-    if (cached !== undefined && cached.expiresAt === refresh) {
-      cached.refreshAfter = now() + REFRESH_COOLDOWN_MS;
+    const isRefresh = cached !== undefined && cached.generation === refresh;
+    const refreshAfter = isRefresh ? at + REFRESH_COOLDOWN_MS : at;
+
+    if (isRefresh) {
+      cached.refreshAfter = refreshAfter;
     }
 
     const settled = lookup(did, name)
       .then((result) => {
-        const expiresAt = now() + PUBLIC_TTL_MS;
+        if ("status" in result) {
+          if (result.status === 401) {
+            cache.delete(did);
+          }
 
-        if ("status" in result && result.status === 401) {
-          cache.delete(did);
-          remember(negatives, did, result, now() + REFUSED_TTL_MS);
+          return { peer: result };
         }
 
-        return { peer: result, expiresAt };
+        const expiresAt = now() + PUBLIC_TTL_MS;
+        generation += 1;
+        putBounded(cache, did, {
+          authentic: false,
+          expiresAt,
+          generation,
+          peer: result,
+          refreshAfter,
+        });
+
+        return { peer: result, confirm: generation };
       })
       .finally(() => {
         inFlight.delete(did);
@@ -154,9 +192,11 @@ export const fleetLookupCache = (
 
   return {
     peer,
-    verified: (document: typeof Document.Type, expiresAt: number) => {
-      if ((negatives.get(document.id)?.expiresAt ?? 0) <= now()) {
-        remember(cache, document.id, { document }, expiresAt);
+    authenticated: (did: string, confirmed: number) => {
+      const entry = cache.get(did);
+
+      if (entry !== undefined && entry.generation === confirmed) {
+        entry.authentic = true;
       }
     },
   };

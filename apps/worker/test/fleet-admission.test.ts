@@ -1020,8 +1020,8 @@ it.live(
   30_000
 );
 
-const unconfirmedProbes: readonly (readonly [string, ReplyFault])[] = [
-  ["bootstrap 404", { status: 404, body: { error: "DocumentNotFound" } }],
+const unconfirmedProbes: readonly (readonly [string, ReplyFault, number])[] = [
+  ["bootstrap 404", { status: 404, body: { error: "DocumentNotFound" } }, 60],
   [
     "bootstrap 200",
     {
@@ -1035,16 +1035,18 @@ const unconfirmedProbes: readonly (readonly [string, ReplyFault])[] = [
         },
       },
     },
+    60,
   ],
   [
     "issuer unavailable",
     { status: 503, body: { error: "MailboxUnavailable" } },
+    10,
   ],
-  ["unregistered signer", { status: 401, body: cutover.unregistered }],
-  ["timeout", null],
+  ["unregistered signer", { status: 401, body: cutover.unregistered }, 60],
+  ["timeout", null, 10],
 ];
 
-for (const [label, fault] of unconfirmedProbes) {
+for (const [label, fault, hold] of unconfirmedProbes) {
   it.live(
     `the ${label} probe blocks unlisted peer I/O and leaves listed callers working`,
     () =>
@@ -1064,10 +1066,18 @@ for (const [label, fault] of unconfirmedProbes) {
         expect(mail.probe.calls).toEqual([]);
 
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          expect(yield* spec(world, unlisted)).toMatchObject({
+          const refusal = yield* spec(world, unlisted);
+          expect(refusal).toMatchObject({
             status: 503,
             body: { code: "FleetDirectoryUnconfirmed" },
           });
+          const retryAfter = Number(refusal.retryAfter);
+          expect(retryAfter).toBeGreaterThanOrEqual(1);
+          expect(retryAfter).toBeLessThanOrEqual(hold);
+
+          if (attempt === 0) {
+            expect(retryAfter).toBe(hold);
+          }
         }
 
         expect((yield* spec(world, listed)).status).toBe(200);
@@ -1652,6 +1662,11 @@ it.live(
         ),
         Effect.retry({ schedule: Schedule.spaced("10 millis"), times: 200 })
       );
+      const blocked = yield* freshCaller("example.cold-four.pi");
+      expect(yield* spec(world, blocked)).toMatchObject({
+        status: 503,
+        retryAfter: "1",
+      });
       expect((yield* spec(world, rotated)).status).toBe(200);
       expect(mail.mailboxWakes).toEqual([desk.did, desk.did]);
       expect((yield* Fiber.join(flooding)).map(({ status }) => status)).toEqual(
@@ -1685,10 +1700,13 @@ it.live(
       expect(mail.mailboxWakes).toEqual([caller.did, rotated.did]);
 
       for (let i = 0; i < 12; i += 1) {
-        expect(yield* spec(world, rejected)).toMatchObject({
+        const refusal = yield* spec(world, rejected);
+        expect(refusal).toMatchObject({
           status: 503,
           body: { code: "FleetKeyRefreshCoolingDown" },
         });
+        expect(Number(refusal.retryAfter)).toBeGreaterThanOrEqual(1);
+        expect(Number(refusal.retryAfter)).toBeLessThanOrEqual(60);
       }
 
       expect((yield* spec(world, rotated)).status).toBe(200);

@@ -1,16 +1,24 @@
 const PROBE_TTL_MS = 60_000;
 
+const PROBE_RETRY_MS = 10_000;
+
+export type FleetDirectoryObservation =
+  | "projected"
+  | "unconfirmed"
+  | "retryable";
+
 export const fleetDirectoryMode = (
-  probe: () => Promise<boolean>,
+  probe: () => Promise<FleetDirectoryObservation>,
   now: () => number
 ) => {
-  let result: Promise<boolean> | undefined;
+  let result: Promise<{ expiresAt: number; projected: boolean }> | undefined;
   let expiresAt = 0;
 
-  const observe = (projected: boolean) => {
-    expiresAt = now() + PROBE_TTL_MS;
+  const observe = (observation: FleetDirectoryObservation) => {
+    expiresAt =
+      now() + (observation === "retryable" ? PROBE_RETRY_MS : PROBE_TTL_MS);
 
-    return projected;
+    return { expiresAt, projected: observation === "projected" };
   };
 
   // @effect-diagnostics-next-line asyncFunction:off -- The probe shares its in-flight RPC Promise.
@@ -18,10 +26,15 @@ export const fleetDirectoryMode = (
     if (result === undefined || now() >= expiresAt) {
       expiresAt = Number.POSITIVE_INFINITY;
       result = probe()
-        .catch(() => false)
+        .catch(() => "retryable" as const)
         .then(observe);
     }
 
-    return await result;
+    const observed = await result;
+
+    return {
+      projected: observed.projected,
+      retryAfter: Math.max(1, Math.ceil((observed.expiresAt - now()) / 1000)),
+    };
   };
 };

@@ -57,7 +57,10 @@ const refused = (error: AuthRefused) =>
       : { code: error.code, error: error.reason },
     {
       status: error.unavailable === true ? 503 : 401,
-      headers: error.busy === true ? { "Retry-After": "1" } : {},
+      headers:
+        error.retryAfter === undefined
+          ? {}
+          : { "Retry-After": String(error.retryAfter) },
     }
   );
 

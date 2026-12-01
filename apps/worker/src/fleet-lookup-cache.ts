@@ -12,6 +12,7 @@ export type FleetPeer =
   | {
       readonly code?: FleetRefusalCode | undefined;
       readonly reason: string;
+      readonly retryAfter?: number | undefined;
       readonly status: 401 | 503;
     };
 
@@ -27,8 +28,8 @@ interface CachedPeer {
   readonly generation: number;
   readonly peer: PublicPeer;
   readonly keySet: string;
-  notBefore: number;
-  refreshDelay: number;
+  readonly refreshAfterFirstProof: number;
+  readonly refreshDelay: number;
   refreshAfter: number;
 }
 
@@ -83,20 +84,23 @@ const keySetOf = ({ document }: PublicPeer): string =>
 const busy = {
   peer: {
     reason: "Mischief's local fleet lookup capacity is busy",
+    retryAfter: 1,
     status: 503,
   },
   source: "busy",
 } as const;
 
-const coolingDown = {
-  peer: {
-    code: "FleetKeyRefreshCoolingDown",
-    reason:
-      "Mischief recently checked the fleet key and is backing off before checking again",
-    status: 503,
-  },
-  source: "cache",
-} as const;
+const coolingDown = (remainingMs: number) =>
+  ({
+    peer: {
+      code: "FleetKeyRefreshCoolingDown",
+      reason:
+        "Mischief recently checked the fleet key and is backing off before checking again",
+      retryAfter: Math.ceil(remainingMs / 1000),
+      status: 503,
+    },
+    source: "cache",
+  }) as const;
 
 export const fleetLookupCache = (
   lookup: (did: string, name: string) => Promise<FleetPeer>,
@@ -120,7 +124,7 @@ export const fleetLookupCache = (
   let last = now();
   let coldInFlight = 0;
 
-  const charge = (did: string, time: number, known: boolean) => {
+  const charge = (did: string, time: number, reserved: number) => {
     const window = attempts.get(did);
 
     const current =
@@ -136,7 +140,7 @@ export const fleetLookupCache = (
     tokens = Math.min(BURST, tokens + (at - last) / REFILL_MS);
     last = at;
 
-    if (tokens < (known ? 1 : 1 + RESERVED_TOKENS)) {
+    if (tokens < 1 + reserved) {
       return false;
     }
 
@@ -163,7 +167,7 @@ export const fleetLookupCache = (
       ? Math.min(PUBLIC_TTL_MS, previous.refreshDelay * 2)
       : REFRESH_MIN_MS;
 
-    const notBefore = previous === undefined ? at : at + REFRESH_MIN_MS;
+    const refreshAfter = at + delay;
 
     generation += 1;
 
@@ -171,9 +175,9 @@ export const fleetLookupCache = (
       expiresAt: now() + PUBLIC_TTL_MS,
       generation,
       keySet,
-      notBefore,
       peer: result,
-      refreshAfter: at + delay,
+      refreshAfter,
+      refreshAfterFirstProof: previous === undefined ? at : refreshAfter,
       refreshDelay: delay,
     };
 
@@ -202,10 +206,7 @@ export const fleetLookupCache = (
       return {
         peer: cached.peer,
         cachedFor: cached.generation,
-        confirm:
-          proven === undefined || cached.refreshDelay > REFRESH_MIN_MS
-            ? cached.generation
-            : undefined,
+        confirm: proven === undefined ? cached.generation : undefined,
         source: "cache",
       };
     }
@@ -215,26 +216,22 @@ export const fleetLookupCache = (
     }
 
     if (cached !== undefined && at < cached.refreshAfter) {
-      return coolingDown;
+      return coolingDown(cached.refreshAfter - at);
     }
 
     const known = proven !== undefined;
+    const tokensToLeave = known ? Number(hasCurrent) : RESERVED_TOKENS;
 
     if (
       inFlight.size >= LOOKUP_LIMIT ||
       (!known && coldInFlight >= LOOKUP_LIMIT - RESERVED_SLOTS) ||
-      !charge(did, at, known)
+      !charge(did, at, tokensToLeave)
     ) {
       return busy;
     }
 
     if (!known) {
       coldInFlight += 1;
-    }
-
-    if (cached !== undefined) {
-      cached.notBefore = at + REFRESH_MIN_MS;
-      cached.refreshAfter = cached.notBefore;
     }
 
     const settled = lookup(did, name)
@@ -267,11 +264,10 @@ export const fleetLookupCache = (
     peer,
     retainedAttemptCount: () => attempts.size,
     authenticated: (did: string, confirmed: number) => {
-      const entry = verified.get(did) ?? unproved.get(did);
+      const entry = unproved.get(did);
 
       if (entry !== undefined && entry.generation === confirmed) {
-        entry.refreshAfter = entry.notBefore;
-        entry.refreshDelay = REFRESH_MIN_MS;
+        entry.refreshAfter = entry.refreshAfterFirstProof;
         unproved.delete(did);
         putBounded(verified, did, entry);
       }

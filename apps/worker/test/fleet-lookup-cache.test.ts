@@ -7,12 +7,23 @@ import { fleetLookupCache } from "../src/fleet-lookup-cache.js";
 
 const missing = { reason: "unknown", status: 401 } as const;
 
-const publicPeer = (id: string) => ({
+const publicPeer = (id: string, x = "fixture") => ({
   document: {
-    authentication: [],
+    authentication: [`${id}#atproto`],
     id,
     keyAgreement: [],
-    verificationMethod: [],
+    verificationMethod: [
+      {
+        controller: id,
+        id: `${id}#atproto`,
+        publicKeyJwk: {
+          crv: "P-256" as const,
+          kty: "EC" as const,
+          x,
+          y: "fixture",
+        },
+      },
+    ],
   },
 });
 
@@ -155,7 +166,7 @@ it.effect.prop(
         async () => {
           calls += 1;
 
-          return await Promise.resolve(publicPeer(did));
+          return await Promise.resolve(publicPeer(did, String(calls)));
         },
         () => now
       );
@@ -175,7 +186,10 @@ it.effect.prop(
       const version = cached.cachedFor;
       expect(version).toBeDefined();
       const refreshed = yield* read(version);
-      expect(refreshed.source).toBe("lookup");
+      expect(refreshed).toMatchObject({
+        peer: publicPeer(did, "2"),
+        source: "lookup",
+      });
       directory.authenticated(did, refreshed.confirm ?? -1);
 
       now = 60_099;
@@ -327,7 +341,7 @@ it.effect(
 );
 
 it.effect.prop(
-  "unchanged refreshes double the wait up to ten minutes and a valid request resets it",
+  "unchanged refreshes double the wait up to ten minutes even between valid logins",
   {
     probes: Arbitrary.schema(
       Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 30 }))
@@ -358,6 +372,7 @@ it.effect.prop(
 
       for (const wait of [120_000, 240_000, 480_000, 600_000, 600_000]) {
         const started = now;
+        directory.authenticated(did, current.confirm ?? -1);
 
         for (let index = 0; index < probes; index += 1) {
           now = started + Math.floor(((index + 1) * (wait - 1)) / probes);
@@ -376,12 +391,58 @@ it.effect.prop(
         0, 0, 120_000, 360_000, 840_000, 1_440_000, 2_040_000,
       ]);
       directory.authenticated(did, current.confirm ?? -1);
-      now += 59_999;
+      now += 60_000;
       expect((yield* read(current.confirm)).peer).toMatchObject({
+        retryAfter: 540,
+        status: 503,
+      });
+      now += 539_999;
+      expect((yield* read(current.confirm)).peer).toMatchObject({
+        retryAfter: 1,
         status: 503,
       });
       now += 1;
       expect((yield* read(current.confirm)).source).toBe("lookup");
+    })
+);
+
+it.effect(
+  "an expired verified key can retry a transient provider failure without cooling down",
+  () =>
+    Effect.gen(function* retryExpired() {
+      let now = 0;
+      let calls = 0;
+
+      const unavailable = {
+        reason: "Rat King unavailable",
+        status: 503,
+      } as const;
+
+      const directory = fleetLookupCache(
+        async (did) => {
+          calls += 1;
+
+          return await Promise.resolve(
+            calls === 2 ? unavailable : publicPeer(did)
+          );
+        },
+        () => now
+      );
+
+      const did = "desk";
+
+      const read = () =>
+        Effect.promise(async () => await directory.peer(did, did));
+
+      const first = yield* read();
+      directory.authenticated(did, first.confirm ?? -1);
+      now = 600_000;
+      expect((yield* read()).peer).toEqual(unavailable);
+      expect(yield* read()).toMatchObject({
+        peer: publicPeer(did),
+        source: "lookup",
+      });
+      expect(calls).toBe(3);
     })
 );
 
@@ -437,6 +498,60 @@ it.effect(
       expect(rotated.peer).toEqual(offered);
       now = 180_000;
       expect((yield* read(rotated.confirm)).source).toBe("lookup");
+    })
+);
+
+it.effect.prop(
+  "reject-triggered refreshes leave a token for a verified desk whose document expired",
+  {
+    extras: Arbitrary.schema(
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 24 }))
+    ),
+  },
+  ({ extras }) =>
+    Effect.gen(function* measureReserve() {
+      let now = 0;
+
+      const directory = fleetLookupCache(
+        async (did) => await Promise.resolve(publicPeer(did)),
+        () => now
+      );
+
+      const read = (did: string, refresh?: number) =>
+        Effect.promise(async () => await directory.peer(did, did, refresh));
+
+      const desk = yield* read("expiry-desk");
+      directory.authenticated("expiry-desk", desk.confirm ?? -1);
+      now = 500_000;
+      const victims = ["victim-one", "victim-two"];
+
+      for (const did of victims) {
+        const seeded = yield* read(did);
+        directory.authenticated(did, seeded.confirm ?? -1);
+      }
+
+      now = 600_000;
+
+      for (let index = 0; index < 6 + extras; index += 1) {
+        expect((yield* read(`cold-${index}`)).source).toBe(
+          index < 6 ? "lookup" : "busy"
+        );
+      }
+
+      let rejectStarts = 0;
+
+      for (const did of victims) {
+        const hit = yield* read(did);
+        expect(hit.cachedFor).toBeDefined();
+        const refusedKey = yield* read(did, hit.cachedFor);
+        rejectStarts += Number(refusedKey.source === "lookup");
+      }
+
+      const renewal = yield* read("expiry-desk");
+      expect(
+        { rejectStarts, expiryLookup: renewal.source },
+        `reject-triggered starts: ${rejectStarts}; expiry lookup: ${renewal.source}`
+      ).toEqual({ rejectStarts: 1, expiryLookup: "lookup" });
     })
 );
 

@@ -85473,19 +85473,24 @@ import { Effect as Effect69, Result as Result12 } from "effect";
 
 // src/fleet-directory-mode.ts
 var PROBE_TTL_MS = 6e4;
+var PROBE_RETRY_MS = 1e4;
 var fleetDirectoryMode = (probe2, now) => {
   let result;
   let expiresAt = 0;
-  const observe2 = (projected) => {
-    expiresAt = now() + PROBE_TTL_MS;
-    return projected;
+  const observe2 = (observation) => {
+    expiresAt = now() + (observation === "retryable" ? PROBE_RETRY_MS : PROBE_TTL_MS);
+    return { expiresAt, projected: observation === "projected" };
   };
   return async () => {
     if (result === void 0 || now() >= expiresAt) {
       expiresAt = Number.POSITIVE_INFINITY;
-      result = probe2().catch(() => false).then(observe2);
+      result = probe2().catch(() => "retryable").then(observe2);
     }
-    return await result;
+    const observed = await result;
+    return {
+      projected: observed.projected,
+      retryAfter: Math.max(1, Math.ceil((observed.expiresAt - now()) / 1e3))
+    };
   };
 };
 
@@ -85521,18 +85526,20 @@ var keySetOf = ({ document }) => JSON.stringify(
 var busy = {
   peer: {
     reason: "Mischief's local fleet lookup capacity is busy",
+    retryAfter: 1,
     status: 503
   },
   source: "busy"
 };
-var coolingDown = {
+var coolingDown = (remainingMs) => ({
   peer: {
     code: "FleetKeyRefreshCoolingDown",
     reason: "Mischief recently checked the fleet key and is backing off before checking again",
+    retryAfter: Math.ceil(remainingMs / 1e3),
     status: 503
   },
   source: "cache"
-};
+});
 var fleetLookupCache = (lookup, now) => {
   const verified2 = /* @__PURE__ */ new Map();
   const unproved = /* @__PURE__ */ new Map();
@@ -85542,7 +85549,7 @@ var fleetLookupCache = (lookup, now) => {
   let tokens = BURST;
   let last = now();
   let coldInFlight = 0;
-  const charge = (did2, time, known) => {
+  const charge = (did2, time, reserved) => {
     const window2 = attempts.get(did2);
     const current = window2 !== void 0 && window2.until > time ? window2 : { starts: 0, until: time + PER_DID_WINDOW_MS };
     if (current.starts >= PER_DID_LIMIT) {
@@ -85551,7 +85558,7 @@ var fleetLookupCache = (lookup, now) => {
     const at = Math.max(last, time);
     tokens = Math.min(BURST, tokens + (at - last) / REFILL_MS);
     last = at;
-    if (tokens < (known ? 1 : 1 + RESERVED_TOKENS)) {
+    if (tokens < 1 + reserved) {
       return false;
     }
     tokens -= 1;
@@ -85565,15 +85572,15 @@ var fleetLookupCache = (lookup, now) => {
     const keySet = keySetOf(result);
     const unchanged = previous2 !== void 0 && previous2.keySet === keySet;
     const delay = unchanged ? Math.min(PUBLIC_TTL_MS, previous2.refreshDelay * 2) : REFRESH_MIN_MS;
-    const notBefore = previous2 === void 0 ? at : at + REFRESH_MIN_MS;
+    const refreshAfter = at + delay;
     generation += 1;
     const entry3 = {
       expiresAt: now() + PUBLIC_TTL_MS,
       generation,
       keySet,
-      notBefore,
       peer: result,
-      refreshAfter: at + delay,
+      refreshAfter,
+      refreshAfterFirstProof: previous2 === void 0 ? at : refreshAfter,
       refreshDelay: delay
     };
     if (known && unchanged) {
@@ -85594,7 +85601,7 @@ var fleetLookupCache = (lookup, now) => {
       return {
         peer: cached.peer,
         cachedFor: cached.generation,
-        confirm: proven === void 0 || cached.refreshDelay > REFRESH_MIN_MS ? cached.generation : void 0,
+        confirm: proven === void 0 ? cached.generation : void 0,
         source: "cache"
       };
     }
@@ -85602,18 +85609,15 @@ var fleetLookupCache = (lookup, now) => {
       return { ...await pending, source: "single-flight" };
     }
     if (cached !== void 0 && at < cached.refreshAfter) {
-      return coolingDown;
+      return coolingDown(cached.refreshAfter - at);
     }
     const known = proven !== void 0;
-    if (inFlight.size >= LOOKUP_LIMIT || !known && coldInFlight >= LOOKUP_LIMIT - RESERVED_SLOTS || !charge(did2, at, known)) {
+    const tokensToLeave = known ? Number(hasCurrent) : RESERVED_TOKENS;
+    if (inFlight.size >= LOOKUP_LIMIT || !known && coldInFlight >= LOOKUP_LIMIT - RESERVED_SLOTS || !charge(did2, at, tokensToLeave)) {
       return busy;
     }
     if (!known) {
       coldInFlight += 1;
-    }
-    if (cached !== void 0) {
-      cached.notBefore = at + REFRESH_MIN_MS;
-      cached.refreshAfter = cached.notBefore;
     }
     const settled2 = lookup(did2, name).then((result) => {
       if ("status" in result) {
@@ -85637,10 +85641,9 @@ var fleetLookupCache = (lookup, now) => {
     peer,
     retainedAttemptCount: () => attempts.size,
     authenticated: (did2, confirmed) => {
-      const entry3 = verified2.get(did2) ?? unproved.get(did2);
+      const entry3 = unproved.get(did2);
       if (entry3 !== void 0 && entry3.generation === confirmed) {
-        entry3.refreshAfter = entry3.notBefore;
-        entry3.refreshDelay = REFRESH_MIN_MS;
+        entry3.refreshAfter = entry3.refreshAfterFirstProof;
         unproved.delete(did2);
         putBounded(verified2, did2, entry3);
       }
@@ -85919,7 +85922,8 @@ var FleetPeerRefused = class extends Schema107.TaggedError()(
   {
     code: Schema107.optionalKey(Schema107.Literal("NotRegistered")),
     reason: Schema107.String,
-    status: Schema107.Literals([401, 503])
+    status: Schema107.Literals([401, 503]),
+    upstreamStatus: Schema107.optionalKey(Schema107.Int)
   }
 ) {
 };
@@ -85986,7 +85990,11 @@ var signedQuery = Effect68.fn("FleetAdmission.query")(function* signedQuery2(env
         status: 401
       });
     }
-    return yield* lookupFailed();
+    return yield* new FleetPeerRefused({
+      reason: "Rat King lookup failed",
+      status: 503,
+      upstreamStatus: response.status
+    });
   }
   return yield* response.text.pipe(Effect68.mapError(lookupFailed));
 });
@@ -85998,8 +86006,13 @@ var probeProjectedDirectory = Effect68.fn("FleetAdmission.probe")(
     const did2 = `did:web:probe-${random}.pi.ratking-fleet.invalid`;
     return yield* signedQuery(env, GET_PEER, ["did", did2]).pipe(
       Effect68.match({
-        onFailure: ({ code }) => code === "NotRegistered",
-        onSuccess: () => false
+        onFailure: ({ code, upstreamStatus }) => {
+          if (code === "NotRegistered") {
+            return "projected";
+          }
+          return upstreamStatus === void 0 || upstreamStatus >= 500 ? "retryable" : "unconfirmed";
+        },
+        onSuccess: () => "unconfirmed"
       })
     );
   },
@@ -86007,7 +86020,10 @@ var probeProjectedDirectory = Effect68.fn("FleetAdmission.probe")(
   Effect68.provide(
     Layer29.merge(FetchHttpClient2.layer, SecureRandom4.layerWebCrypto)
   ),
-  Effect68.timeoutOrElse({ duration: 3e3, orElse: () => Effect68.succeed(false) })
+  Effect68.timeoutOrElse({
+    duration: 3e3,
+    orElse: () => Effect68.succeed("retryable")
+  })
 );
 var lookupFleetPeer = Effect68.fn("FleetAdmission.lookup")(
   function* lookupFleetPeer2(env, did2, name) {
@@ -86052,26 +86068,27 @@ var FleetRegistration = class extends Context36.Service()("@mischief/worker/Flee
   static ratKing(env) {
     return Layer30.succeed(this, {
       peer: (did2, name) => lookupFleetPeer(env, did2, name),
-      projected: probeProjectedDirectory(env)
+      probe: probeProjectedDirectory(env)
     });
   }
 };
 
 // src/fleet-directory-object.ts
 var FLEET_DIRECTORY = "fleet-admission";
-var unconfirmed = {
+var unconfirmed = (retryAfter) => ({
   peer: {
     code: "FleetDirectoryUnconfirmed",
     reason: "Rat King's projected directory is unconfirmed; ask the Mischief desk to check directory mode",
+    retryAfter,
     status: 503
   },
   source: "directory"
-};
+});
 var FleetDirectory = class extends DurableObject3 {
   registration = FleetRegistration.ratKing(this.env);
-  projected = fleetDirectoryMode(
+  mode = fleetDirectoryMode(
     async () => await Effect69.runPromise(
-      FleetRegistration.use(({ projected }) => projected).pipe(
+      FleetRegistration.use(({ probe: probe2 }) => probe2).pipe(
         Effect69.provide(this.registration)
       )
     ),
@@ -86094,7 +86111,8 @@ var FleetDirectory = class extends DurableObject3 {
     Date.now
   );
   async peer(did2, name, refresh) {
-    return await this.projected() ? await this.lookup.peer(did2, name, refresh) : unconfirmed;
+    const mode = await this.mode();
+    return mode.projected ? await this.lookup.peer(did2, name, refresh) : unconfirmed(mode.retryAfter);
   }
   authenticated(did2, generation) {
     this.lookup.authenticated(did2, generation);
@@ -90489,18 +90507,20 @@ var ephemeralClass = (name) => {
 };
 
 // src/fleet-resolver.ts
-var fleetRefusal = (status, reason, busy2 = false, code) => new ServiceAuthFailure2({
+var fleetRefusal = (status, reason, busy2 = false, code, retryAfter) => new ServiceAuthFailure2({
   error: code ?? (busy2 ? "FleetAdmissionBusy" : refusalCode(status)),
   message: `${reason}. ${retryGuide(status)}.`,
-  response: {},
+  response: retryAfter === void 0 ? {} : { retryAfter },
   status
 });
 var refusalCode = (status) => status === 503 ? "FleetAdmissionUnavailable" : "FleetAdmissionRefused";
 var retryGuide = (status) => status === 503 ? "Wait, then retry with a fresh signed request" : "Use a registered, non-ephemeral fleet identity and retry with a fresh signed request";
-var refused2 = (name, status, reason, source, code) => Effect91.logInfo("Fleet caller refused").pipe(
+var refused2 = (name, status, reason, source, code, retryAfter) => Effect91.logInfo("Fleet caller refused").pipe(
   Effect91.annotateLogs({ name, reason, source }),
   Effect91.andThen(
-    Effect91.fail(fleetRefusal(status, reason, source === "busy", code))
+    Effect91.fail(
+      fleetRefusal(status, reason, source === "busy", code, retryAfter)
+    )
   )
 );
 var needsExplicitEntry = (name, env) => {
@@ -90577,7 +90597,8 @@ var fleetResolver = (env, callers, onResolved, refresh) => documentResolver2(
         result.peer.status,
         result.peer.reason,
         result.source,
-        result.peer.code
+        result.peer.code,
+        result.peer.retryAfter
       );
     }
     yield* Effect91.logInfo("Fleet caller document resolved").pipe(
@@ -90792,13 +90813,14 @@ var FleetRefusalCodeSchema = Schema129.Literals([
   "FleetDirectoryUnconfirmed",
   "FleetKeyRefreshCoolingDown"
 ]);
+var RetryAfterSeconds = Schema129.Int.check(Schema129.isGreaterThan(0));
 var AuthRefused = class extends Schema129.TaggedError()(
   "AuthRefused",
   {
     reason: Schema129.String,
     code: Schema129.optionalKey(FleetRefusalCodeSchema),
     unavailable: Schema129.optionalKey(Schema129.Boolean),
-    busy: Schema129.optionalKey(Schema129.Boolean)
+    retryAfter: Schema129.optional(RetryAfterSeconds)
   }
 ) {
 };
@@ -90809,14 +90831,19 @@ var CachedKeyRejected = class extends Data11.TaggedError("CachedKeyRejected") {
 var NSID_PREFIX = "sh.mschf.mischief.";
 var SKEW_SECONDS = 5;
 var MINT = `Mint a fresh Rat King service token with serviceToken from @rat-king/mailbox-client/auth (ES256, signed with your DID's #atproto key): iss your DID, aud the host's audience, lxm ${NSID_PREFIX}<capability>, a unique jti of at least 16 characters, iat now and exp at most 60 seconds later. Send it as Authorization: Bearer <token>. If your DID is not on the host's allowlist, ask the Mischief operator to add your DID document.`;
+var RetryHint = Schema130.Struct({ retryAfter: RetryAfterSeconds });
 var serviceAuthRefusal = (request2, verifying, failure6) => {
   const fleetCode = Schema130.decodeUnknownOption(FleetRefusalCodeSchema)(
     failure6.error
   );
+  const retryAfter = failure6.status === 503 ? Option73.getOrUndefined(
+    Schema130.decodeUnknownOption(RetryHint)(failure6.response)
+  )?.retryAfter : void 0;
   if (Option73.isSome(fleetCode)) {
     return new AuthRefused({
       code: fleetCode.value,
       reason: failure6.message ?? failure6.error,
+      retryAfter,
       unavailable: failure6.status === 503
     });
   }
@@ -90824,7 +90851,7 @@ var serviceAuthRefusal = (request2, verifying, failure6) => {
     return new AuthRefused({
       reason: failure6.message ?? failure6.error,
       unavailable: failure6.status === 503,
-      busy: failure6.error === "FleetAdmissionBusy"
+      retryAfter
     });
   }
   const refusal3 = new AuthRefused({
@@ -91244,7 +91271,7 @@ var refused3 = (error) => Response.json(
   error.code === void 0 ? { error: error.reason } : { code: error.code, error: error.reason },
   {
     status: error.unavailable === true ? 503 : 401,
-    headers: error.busy === true ? { "Retry-After": "1" } : {}
+    headers: error.retryAfter === void 0 ? {} : { "Retry-After": String(error.retryAfter) }
   }
 );
 var fleetDecision = (name, reason) => {

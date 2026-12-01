@@ -10,23 +10,25 @@ import type { Env } from "./plan-run-object.js";
 
 export const FLEET_DIRECTORY = "fleet-admission";
 
-const unconfirmed = {
-  peer: {
-    code: "FleetDirectoryUnconfirmed",
-    reason:
-      "Rat King's projected directory is unconfirmed; ask the Mischief desk to check directory mode",
-    status: 503,
-  },
-  source: "directory",
-} as const;
+const unconfirmed = (retryAfter: number) =>
+  ({
+    peer: {
+      code: "FleetDirectoryUnconfirmed",
+      reason:
+        "Rat King's projected directory is unconfirmed; ask the Mischief desk to check directory mode",
+      retryAfter,
+      status: 503,
+    },
+    source: "directory",
+  }) as const;
 
 export class FleetDirectory extends DurableObject<Env> {
   private readonly registration = FleetRegistration.ratKing(this.env);
 
-  private readonly projected = fleetDirectoryMode(
+  private readonly mode = fleetDirectoryMode(
     async () =>
       await Effect.runPromise(
-        FleetRegistration.use(({ projected }) => projected).pipe(
+        FleetRegistration.use(({ probe }) => probe).pipe(
           Effect.provide(this.registration)
         )
       ),
@@ -58,9 +60,11 @@ export class FleetDirectory extends DurableObject<Env> {
     name: string,
     refresh?: number
   ): Promise<FleetLookupResult> {
-    return (await this.projected())
+    const mode = await this.mode();
+
+    return mode.projected
       ? await this.lookup.peer(did, name, refresh)
-      : unconfirmed;
+      : unconfirmed(mode.retryAfter);
   }
 
   authenticated(did: string, generation: number) {

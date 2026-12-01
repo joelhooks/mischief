@@ -8,6 +8,7 @@ import { Clock, Effect, Layer, Option, Predicate, Schema } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
+import type { FleetDirectoryObservation } from "./fleet-directory-mode.js";
 import type { Env } from "./plan-run-object.js";
 
 export const GET_PEER = "sh.mschf.ratking.mailbox.getPeerDocument";
@@ -66,6 +67,7 @@ export class FleetPeerRefused extends Schema.TaggedError<FleetPeerRefused>()(
     code: Schema.optionalKey(Schema.Literal("NotRegistered")),
     reason: Schema.String,
     status: Schema.Literals([401, 503]),
+    upstreamStatus: Schema.optionalKey(Schema.Int),
   }
 ) {}
 
@@ -171,7 +173,11 @@ const signedQuery = Effect.fn("FleetAdmission.query")(function* signedQuery(
       });
     }
 
-    return yield* lookupFailed();
+    return yield* new FleetPeerRefused({
+      reason: "Rat King lookup failed",
+      status: 503,
+      upstreamStatus: response.status,
+    });
   }
 
   return yield* response.text.pipe(Effect.mapError(lookupFailed));
@@ -187,8 +193,16 @@ export const probeProjectedDirectory = Effect.fn("FleetAdmission.probe")(
 
     return yield* signedQuery(env, GET_PEER, ["did", did]).pipe(
       Effect.match({
-        onFailure: ({ code }) => code === "NotRegistered",
-        onSuccess: () => false,
+        onFailure: ({ code, upstreamStatus }): FleetDirectoryObservation => {
+          if (code === "NotRegistered") {
+            return "projected";
+          }
+
+          return upstreamStatus === undefined || upstreamStatus >= 500
+            ? "retryable"
+            : "unconfirmed";
+        },
+        onSuccess: (): FleetDirectoryObservation => "unconfirmed",
       })
     );
   },
@@ -196,7 +210,10 @@ export const probeProjectedDirectory = Effect.fn("FleetAdmission.probe")(
   Effect.provide(
     Layer.merge(FetchHttpClient.layer, SecureRandom.layerWebCrypto)
   ),
-  Effect.timeoutOrElse({ duration: 3000, orElse: () => Effect.succeed(false) })
+  Effect.timeoutOrElse({
+    duration: 3000,
+    orElse: () => Effect.succeed("retryable" as const),
+  })
 );
 
 export const lookupFleetPeer = Effect.fn("FleetAdmission.lookup")(

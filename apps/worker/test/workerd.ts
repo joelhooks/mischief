@@ -390,7 +390,11 @@ export const getJson = ({ port }: Workerd, route: string, authorization = "") =>
     HttpClient.execute,
     Effect.flatMap((response) =>
       response.json.pipe(
-        Effect.map((json) => ({ body: json, status: response.status }))
+        Effect.map((json) => ({
+          body: json,
+          retryAfter: response.headers["retry-after"],
+          status: response.status,
+        }))
       )
     )
   );

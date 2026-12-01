@@ -1,6 +1,7 @@
 import { NodeServices } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
 import {
+  Clock,
   Deferred,
   Effect,
   Fiber,
@@ -13,6 +14,7 @@ import {
 } from "effect";
 import type { Cause } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { TestClock } from "effect/testing";
 
 import { Sandbox } from "../src/sandbox-service.js";
 import { RUNNER_SOURCE, layerSubprocess } from "../src/sandbox-subprocess.js";
@@ -287,19 +289,67 @@ describe("sandbox lifetime", () => {
   it.live("escalates interruption and kills resistant descendants", () =>
     escalation("interrupt")
   );
-  it.live("bounds an infinite loop after a capability reply", () =>
+  it.live(
+    "bounds a busy loop after a capability reply",
+    () =>
+      Effect.gen(function* boundsBusyLoop() {
+        const sandbox = yield* Sandbox;
+        const replies: number[] = [];
+
+        const error = yield* sandbox.run(
+          "await tools.ready({}); for (;;) {}",
+          () =>
+            Clock.currentTimeMillis.pipe(
+              Effect.tap((now) =>
+                Effect.sync(() => {
+                  replies.push(now);
+                })
+              ),
+              Effect.as({ ok: true, value: null })
+            )
+        );
+
+        const finishedAt = yield* Clock.currentTimeMillis;
+
+        expect(replies).toHaveLength(1);
+        expect(error.diagnostic?.kind).toBe("TimeoutExceeded");
+        const afterReply = finishedAt - (replies[0] ?? finishedAt);
+
+        expect(afterReply).toBeGreaterThanOrEqual(500);
+        expect(afterReply).toBeLessThan(2500);
+      }).pipe(
+        Effect.provide(
+          layerSubprocess({ timeout: "3 seconds" }).pipe(
+            Layer.provide(NodeServices.layer)
+          )
+        )
+      ),
+    60_000
+  );
+  it.effect("bounds a stalled continuation after a capability reply", () =>
     Effect.gen(function* boundsContinuation() {
       const sandbox = yield* Sandbox;
+      const continued = yield* Deferred.make<true>();
 
-      const error = yield* sandbox.run(
-        "await tools.ready({}); for (;;) {}",
-        () => Effect.succeed({ ok: true, value: null })
-      );
+      const run = yield* sandbox
+        .run(
+          "await tools.first({}); await tools.continued({}); await new Promise(() => {})",
+          (name) =>
+            (name === "continued"
+              ? Deferred.succeed(continued, true)
+              : Effect.void
+            ).pipe(Effect.as({ ok: true, value: null } as const))
+        )
+        .pipe(Effect.forkScoped);
 
+      yield* Deferred.await(continued);
+      expect(run.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust("60 seconds");
+      const error = yield* Fiber.join(run);
       expect(error.diagnostic?.kind).toBe("TimeoutExceeded");
     }).pipe(
       Effect.provide(
-        layerSubprocess({ timeout: "300 millis" }).pipe(
+        layerSubprocess({ timeout: "60 seconds" }).pipe(
           Layer.provide(NodeServices.layer)
         )
       )

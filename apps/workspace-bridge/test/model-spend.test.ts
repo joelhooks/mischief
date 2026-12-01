@@ -5,7 +5,6 @@ import {
   ConfigProvider,
   Deferred,
   Effect,
-  Exit,
   Fiber,
   Layer,
   Predicate,
@@ -468,17 +467,25 @@ for (const scenario of ["restart", "persistent"] as const) {
           yield* Ref.set(available, true);
         }
 
-        yield* TestClock.adjust("1 second");
+        const ticks = yield* Effect.gen(function* settle() {
+          for (let tick = 1; tick <= 30; tick += 1) {
+            yield* TestClock.adjust("1 second");
+            yield* Effect.yieldNow;
 
-        const finished = yield* TestClock.withLive(
-          Fiber.join(prompt).pipe(Effect.timeout("1 second"), Effect.exit)
-        );
+            if (prompt.pollUnsafe() !== undefined) {
+              return tick;
+            }
+          }
 
-        if (Exit.isFailure(finished)) {
-          yield* TestClock.adjust("10 seconds");
-        }
+          return 0;
+        });
 
-        const response = yield* finished;
+        expect(
+          ticks,
+          "the prompt had not settled after 30 one-second clock ticks past its deadline; the outage retry never ran or never gave up"
+        ).toBeGreaterThan(0);
+
+        const response = yield* Fiber.join(prompt);
 
         expect(response.status).toBe(scenario === "restart" ? 200 : 503);
         expect(yield* Ref.get(calls)).toBe(scenario === "restart" ? 1 : 0);

@@ -6,7 +6,7 @@ import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApiBuilder, OpenApi } from "effect/http-api";
 
-import { canonicalName } from "./fleet-names.js";
+import { reservedAlias } from "./fleet-names.js";
 import { hashPeonText } from "./peon-crypto.js";
 import { peonGranted } from "./peon-grants.js";
 import type { Env } from "./plan-run-object.js";
@@ -62,7 +62,7 @@ const listWatches = Effect.fn("Watch.list")(function* listWatchPage(
         (owner === undefined || owner === watch.owner) &&
         (target === undefined ||
           [...watch.notify.to, ...watch.notify.cc].some(
-            (name) => canonicalName(name) === canonicalName(target)
+            (name) => reservedAlias(name) === reservedAlias(target)
           ))
       ) {
         watches.push(watch);

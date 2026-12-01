@@ -15,6 +15,7 @@ import type { Env } from "./plan-run-object.js";
 import { OBJECT_HEADER } from "./postbox-mail.js";
 import { POSTBOX_NAME } from "./postbox-object.js";
 import { READ_ONLY, replayLedger } from "./replay-ledger.js";
+import { auditPublicReply, bodyRefusal } from "./reply-sender.js";
 import { NO_RUN_ID, runIdOf } from "./run-address.js";
 import {
   NO_SCHEDULE_ID,
@@ -199,10 +200,26 @@ const admit = async (
   return { fleetName, issuer: caller.success.iss };
 };
 
-const reachChecked = (capability: string, fleet: boolean) =>
+const fleetReachChecked = (capability: string) =>
   capability === "submitPlan" ||
   capability === "createSchedule" ||
-  (fleet && capability === "reviseRun");
+  capability === "reviseRun";
+
+const requestBodyRefusal = (
+  capability: string,
+  issuer: string,
+  body: string,
+  env: Env,
+  fleet: boolean
+) =>
+  fleet && fleetReachChecked(capability)
+    ? Option.map(
+        Option.fromUndefinedOr(
+          submissionReachReason(issuer, body, env.MISCHIEF_MAIL_REACH, true)
+        ),
+        (reason) => Response.json({ error: reason }, { status: 403 })
+      )
+    : bodyRefusal(capability, issuer, body, env);
 
 declare const __BUNDLE_COMMIT__: string;
 
@@ -312,17 +329,16 @@ export default {
     const body = await request.text();
     const fleetMail = fleetName !== undefined;
 
-    if (reachChecked(capability, fleetMail)) {
-      const reason = submissionReachReason(
-        issuer,
-        body,
-        env.MISCHIEF_MAIL_REACH,
-        fleetMail
-      );
+    const refusal = requestBodyRefusal(
+      capability,
+      issuer,
+      body,
+      env,
+      fleetMail
+    );
 
-      if (reason !== undefined) {
-        return Response.json({ error: reason }, { status: 403 });
-      }
+    if (Option.isSome(refusal)) {
+      return await auditPublicReply(capability, issuer, body, refusal.value);
     }
 
     if (SCHEDULE_CAPABILITIES.has(capability)) {
@@ -352,14 +368,19 @@ export default {
     const runId = runIdOf(body);
 
     if (Option.isNone(runId)) {
-      return Response.json({ error: NO_RUN_ID }, { status: 400 });
+      return await auditPublicReply(
+        capability,
+        issuer,
+        body,
+        Response.json({ error: NO_RUN_ID }, { status: 400 })
+      );
     }
 
     const run = env.PLAN_RUN.get(
       env.PLAN_RUN.idFromName(`${issuer}/${runId.value}`)
     );
 
-    return await run.fetch(
+    const response = await run.fetch(
       new Request(request.url, {
         body,
         headers: markFleetMail(
@@ -372,5 +393,7 @@ export default {
         method: request.method,
       })
     );
+
+    return await auditPublicReply(capability, issuer, body, response);
   },
 } satisfies ExportedHandler<Env>;

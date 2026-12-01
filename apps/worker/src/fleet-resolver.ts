@@ -1,5 +1,5 @@
 // @effect-diagnostics asyncFunction:off -- Durable Object RPC is a Promise API.
-import { callerName } from "@mischief/core";
+import { callerName, reservedAlias } from "@mischief/core";
 import {
   documentResolver,
   ServiceAuthFailure,
@@ -10,7 +10,6 @@ import { Effect, Option } from "effect";
 import { ephemeralClass } from "./ephemeral-name.js";
 import { DEFAULT_ADMISSION_RESERVED_NAMES } from "./fleet-defaults.js";
 import { FLEET_DIRECTORY } from "./fleet-directory-object.js";
-import { canonicalName } from "./fleet-names.js";
 import type { Env } from "./plan-run-object.js";
 
 const fleetRefusal = (status: 401 | 503, reason: string, busy = false) =>
@@ -41,7 +40,7 @@ const refused = (
   );
 
 const needsExplicitEntry = (name: string, env: Env) => {
-  const canonical = canonicalName(name);
+  const canonical = reservedAlias(name);
 
   return (
     canonical === "mischief/worker" ||
@@ -53,7 +52,7 @@ const needsExplicitEntry = (name: string, env: Env) => {
       (names) =>
         names
           ?.split(",")
-          .some((target) => canonicalName(target.trim()) === canonical) === true
+          .some((target) => reservedAlias(target.trim()) === canonical) === true
     )
   );
 };

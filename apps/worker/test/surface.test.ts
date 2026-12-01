@@ -4,9 +4,8 @@ import { Effect, Layer, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 import { FetchHttpClient } from "effect/http";
 
+import { freshCaller } from "./callers.js";
 import { bearer, getJson, post, prepare, start } from "./workerd.js";
-
-const DESKS = ["alpha", "beta"] as const;
 
 const askPlan = {
   defaults: { agent: {} },
@@ -16,7 +15,7 @@ const askPlan = {
     maxSteps: 20,
     maxThinking: "low",
     models: ["sol"],
-    names: DESKS.map((desk) => `desk/${desk}`),
+    names: ["desk/alpha"],
     thresholds: { judge: 0.8 },
   },
   goal: "Ask two desks in turn",
@@ -41,7 +40,7 @@ const askPlan = {
           step: {
             kind: "ask",
             message: "beta?",
-            to: "desk/beta",
+            to: "desk/alpha",
             writes: "beta",
           },
         },
@@ -51,6 +50,40 @@ const askPlan = {
     },
   },
 };
+
+const askPlanFor = (desk: string) => ({
+  ...askPlan,
+  envelope: { ...askPlan.envelope, names: [`desk/${desk}`] },
+  machine: {
+    id: "asks",
+    initial: "first",
+    states: {
+      end: { type: "final" },
+      first: {
+        meta: {
+          step: {
+            kind: "ask",
+            message: "first?",
+            to: `desk/${desk}`,
+            writes: "first",
+          },
+        },
+        on: { replied: { target: "second" } },
+      },
+      second: {
+        meta: {
+          step: {
+            kind: "ask",
+            message: "second?",
+            to: `desk/${desk}`,
+            writes: "second",
+          },
+        },
+        on: { replied: { target: "end" } },
+      },
+    },
+  },
+});
 
 const ReportSchema = Schema.Struct({
   awaiting: Schema.optionalKey(
@@ -64,6 +97,29 @@ const decodeReport = Schema.decodeUnknownSync(ReportSchema);
 
 const SpecSchema = Schema.Struct({
   paths: Schema.Record(Schema.String, Schema.Json),
+});
+
+const DeliverSpec = Schema.Struct({
+  components: Schema.Struct({
+    schemas: Schema.Record(Schema.String, Schema.Json),
+  }),
+  paths: Schema.Struct({
+    "/deliverReply": Schema.Struct({
+      post: Schema.Struct({
+        responses: Schema.Struct({
+          "422": Schema.Struct({
+            content: Schema.Struct({
+              "application/json": Schema.Struct({
+                schema: Schema.Struct({
+                  anyOf: Schema.Array(Schema.Struct({ $ref: Schema.String })),
+                }),
+              }),
+            }),
+          }),
+        }),
+      }),
+    }),
+  }),
 });
 
 const services = Layer.merge(NodeServices.layer, FetchHttpClient.layer);
@@ -81,59 +137,93 @@ it.live.prop(
   },
   ({ runIds }) =>
     Effect.gen(function* property() {
-      const world = yield* prepare(30_000, [], undefined, {
-        mayMail: DESKS.map((desk) => `desk/${desk}`),
+      const beta = yield* freshCaller("desk.beta.pi");
+
+      const world = yield* prepare(30_000, [beta], undefined, {
+        driverName: "desk.alpha.pi",
+        mailReach: JSON.stringify({
+          "did:web:desk.alpha.pi.ratking-fleet.invalid": ["desk/alpha"],
+          [beta.did]: ["desk/beta"],
+        }),
       });
 
       yield* start(world);
 
-      for (const runId of runIds) {
-        const submitted = decodeReport(
-          (yield* post(world, "submitPlan", { plan: askPlan, runId })).body
-        );
+      const desks = [
+        ["alpha", world.driver],
+        ["beta", beta],
+      ] as const;
 
-        expect(submitted.status).toBe("waiting-for-reply");
-      }
-
-      for (const desk of DESKS) {
+      for (const [desk, caller] of desks) {
         for (const runId of runIds) {
-          const waiting = decodeReport(
-            (yield* post(world, "inspectRun", { runId })).body
+          const submitted = decodeReport(
+            (yield* post(
+              world,
+              "submitPlan",
+              { plan: askPlanFor(desk), runId: `${desk}-${runId}` },
+              caller
+            )).body
           );
 
-          const replyTo = waiting.awaiting?.[0]?.messageId ?? "";
-
-          expect(replyTo.startsWith(`${runId}/`)).toBe(true);
-
-          const delivered = yield* post(world, "deliverReply", {
-            body: `${runId} ${desk} ok`,
-            from: `desk/${desk}`,
-            replyTo,
-          });
-
-          expect(delivered.status).toBe(200);
+          expect(submitted.status).toBe("waiting-for-reply");
         }
       }
 
-      for (const runId of runIds) {
-        const final = decodeReport(
-          (yield* post(world, "inspectRun", { runId })).body
-        );
+      for (const [desk, caller] of desks) {
+        for (const runId of runIds) {
+          for (const step of ["first", "second"]) {
+            const waiting = decodeReport(
+              (yield* post(
+                world,
+                "inspectRun",
+                { runId: `${desk}-${runId}` },
+                caller
+              )).body
+            );
 
-        expect(final.status).toBe("done");
-        expect(final.docs).toMatchObject({
-          alpha: `${runId} alpha ok`,
-          beta: `${runId} beta ok`,
-        });
+            const replyTo = waiting.awaiting?.[0]?.messageId ?? "";
+
+            expect(replyTo.startsWith(`${desk}-${runId}/`)).toBe(true);
+
+            const delivered = yield* post(
+              world,
+              "deliverReply",
+              {
+                body: `${runId} ${desk} ${step}`,
+                from: `desk/${desk}`,
+                replyTo,
+              },
+              caller
+            );
+
+            expect(delivered.status).toBe(200);
+          }
+
+          const final = decodeReport(
+            (yield* post(
+              world,
+              "inspectRun",
+              { runId: `${desk}-${runId}` },
+              caller
+            )).body
+          );
+
+          expect(final.status).toBe("done");
+          expect(final.docs).toMatchObject({
+            first: `${runId} ${desk} first`,
+            second: `${runId} ${desk} second`,
+          });
+        }
       }
 
-      const spec = yield* Schema.decodeUnknownEffect(SpecSchema)(
-        (yield* getJson(
-          world,
-          "/openapi.json",
-          yield* bearer(world.driver, "openApi")
-        )).body
-      );
+      const specBody = (yield* getJson(
+        world,
+        "/openapi.json",
+        yield* bearer(world.driver, "openApi")
+      )).body;
+
+      const spec = yield* Schema.decodeUnknownEffect(SpecSchema)(specBody);
+      const delivery = yield* Schema.decodeUnknownEffect(DeliverSpec)(specBody);
 
       const anonymous = yield* getJson(world, "/openapi.json");
 
@@ -144,6 +234,17 @@ it.live.prop(
         body: { commit: "local", version: "local" },
         status: 200,
       });
+
+      const refused = delivery.paths["/deliverReply"].post.responses[
+        "422"
+      ].content["application/json"].schema.anyOf.map(({ $ref }) =>
+        $ref.split("/").at(-1)
+      );
+
+      expect(refused).toContain("ReplyRefusedEncoded");
+      expect(Object.keys(delivery.components.schemas)).toContain(
+        "ReplyRefusedEncoded"
+      );
 
       expect(Object.keys(spec.paths)).toEqual(
         expect.arrayContaining([
@@ -197,7 +298,9 @@ it.live(
   "on the shadow host, parallel judges park the run until shadow/judge answers each one by replyTo",
   () =>
     Effect.gen(function* gates() {
-      const world = yield* prepare(30_000);
+      const world = yield* prepare(30_000, [], undefined, {
+        driverName: "shadow.judge.pi",
+      });
 
       yield* start(world);
 

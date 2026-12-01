@@ -2,11 +2,14 @@ import { expect, it } from "@effect/vitest";
 import { Effect, Option, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 
-import {
-  callerName,
-  callerReach,
-  mailReachReason,
-} from "../src/comms/mail-reach.js";
+import { callerName } from "../src/comms/fleet-names.js";
+import { callerReach, mailReachReason } from "../src/comms/mail-reach.js";
+
+const RESERVED_DIDS = [
+  "did:web:cliproxy-owner.muster.ratking-fleet.invalid",
+  "did:web:claude-bridge-owner.muster.ratking-fleet.invalid",
+  "did:web:rubicon-fitness-owner.muster.ratking-fleet.invalid",
+];
 
 const CALLERS = [
   ["did:web:agent-graph.driver.pi.ratking-fleet.invalid", "agent-graph/driver"],
@@ -99,3 +102,10 @@ it.effect("unrecognised DIDs and malformed reach never open the grant", () =>
     ).toContain("MISCHIEF_MAIL_REACH");
   })
 );
+
+it("the muster owner DIDs stay outside mail reach although callerName names them", () => {
+  for (const did of RESERVED_DIDS.slice(0, 3)) {
+    expect(Option.isSome(callerName(did)), did).toBe(true);
+    expect(callerReach(did).names, did).toStrictEqual([]);
+  }
+});

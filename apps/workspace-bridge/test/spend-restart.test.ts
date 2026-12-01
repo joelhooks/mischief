@@ -51,6 +51,8 @@ import { Boxes } from "./dist/box/manager.js";
 import { spendRoutes } from "./dist/box/spend-http.js";
 import { SpendLedger } from "./dist/box/spend-ledger.js";
 const [, file, fixtureBearer] = process.argv;
+process.stdin.once("end", () => process.exit(0));
+process.stdin.resume();
 const unused = () => Effect.die("Unexpected lifecycle action");
 const boxes = Layer.succeed(Boxes, Boxes.of({
   act: unused, create: unused, inspect: unused, tail: unused,
@@ -69,6 +71,100 @@ const processLife = Effect.gen(function* () {
 });
 NodeRuntime.runMain(processLife.pipe(Effect.scoped));
 `;
+
+const spawnFixture = (dir: string, key: Redacted.Redacted) =>
+  Effect.gen(function* spawnFixtureChild() {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const transport = yield* HttpClient.HttpClient;
+
+    const child = yield* spawner.spawn(
+      ChildProcess.make(
+        process.execPath,
+        [
+          "--input-type=module",
+          "--eval",
+          managerFixture,
+          `${dir}/spend.sqlite`,
+          Redacted.value(key),
+        ],
+        { extendEnv: false, forceKillAfter: "250 millis", stdin: "pipe" }
+      )
+    );
+
+    const origin = yield* child.stdout.pipe(
+      Stream.decodeText(),
+      Stream.splitLines,
+      Stream.runHead,
+      Effect.flatMap(Effect.fromOption),
+      Effect.timeoutOrElse({
+        duration: "30 seconds",
+        orElse: () =>
+          Effect.die(
+            "the spend fixture printed no origin line within 30 seconds; it did not start"
+          ),
+      })
+    );
+
+    const client = transport.pipe(
+      HttpClient.mapRequestInput((request) =>
+        HttpClientRequest.setUrl(
+          request,
+          new URL(new URL(request.url).pathname, origin).href
+        )
+      )
+    );
+
+    return { child, client };
+  });
+
+const expectProcessGone = (pid: number) =>
+  Effect.gen(function* probe() {
+    const code = yield* Effect.flip(
+      Effect.try({
+        catch: (error) =>
+          error instanceof Error && "code" in error
+            ? String(error.code)
+            : "other",
+
+        try: () => process.kill(pid, 0),
+      })
+    );
+
+    expect(code).toBe("ESRCH");
+  });
+
+it.live(
+  "a fixture whose test fails inside its scope is still gone once the scope closes",
+  () =>
+    Effect.gen(function* failingScope() {
+      const fs = yield* FileSystem.FileSystem;
+      const pids = yield* Ref.make<readonly number[]>([]);
+
+      const exit = yield* Effect.gen(function* inside() {
+        const dir = yield* fs.makeTempDirectoryScoped({
+          prefix: "shared-spend-",
+        });
+
+        const fixture = yield* spawnFixture(
+          dir,
+          Redacted.make("fixture-bearer")
+        );
+
+        yield* Ref.set(pids, [fixture.child.pid]);
+        expect(yield* fixture.child.isRunning).toBe(true);
+
+        return yield* Effect.fail("the test body failed on purpose");
+      }).pipe(Effect.scoped, Effect.exit);
+
+      expect(exit._tag).toBe("Failure");
+
+      for (const pid of yield* Ref.get(pids)) {
+        yield* expectProcessGone(pid);
+      }
+    }).pipe(
+      Effect.provide(Layer.merge(NodeServices.layer, FetchHttpClient.layer))
+    )
+);
 
 it.live(
   "the box manager refuses to start when its spend and control keys match",
@@ -116,44 +212,7 @@ it.live(
       const checkpointed = yield* Deferred.make<true>();
       const upstreamCalls = yield* Ref.make(0);
 
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const transport = yield* HttpClient.HttpClient;
-
-      const startManager = Effect.gen(function* startManager() {
-        const child = yield* spawner.spawn(
-          ChildProcess.make(
-            process.execPath,
-            [
-              "--input-type=module",
-              "--eval",
-              managerFixture,
-              `${dir}/spend.sqlite`,
-              Redacted.value(key),
-            ],
-            { extendEnv: false }
-          )
-        );
-
-        const origin = yield* child.stdout.pipe(
-          Stream.decodeText(),
-          Stream.splitLines,
-          Stream.runHead,
-          Effect.flatMap(Effect.fromOption),
-          Effect.timeout("5 seconds")
-        );
-
-        const client = transport.pipe(
-          HttpClient.mapRequestInput((request) =>
-            HttpClientRequest.setUrl(
-              request,
-              new URL(new URL(request.url).pathname, origin).href
-            )
-          )
-        );
-
-        return { client, child };
-      });
-
+      const startManager = spawnFixture(dir, key);
       const first = yield* startManager;
       const active = yield* Ref.make(first.client);
 
@@ -277,7 +336,18 @@ it.live(
       expect(deniedAfterRefund.status).toBe(429);
       expect(yield* deniedAfterRefund.text).toContain("SpendCap");
       expect(yield* Ref.get(upstreamCalls)).toBe(4);
+
+      return [first.child, restarted.child] as const;
     }).pipe(
+      Effect.scoped,
+      Effect.tap(
+        Effect.fnUntraced(function* assertExited(children) {
+          for (const child of children) {
+            expect(yield* child.isRunning).toBe(false);
+            yield* expectProcessGone(child.pid);
+          }
+        })
+      ),
       Effect.provide(Layer.merge(NodeServices.layer, FetchHttpClient.layer)),
       Effect.provideService(Tracer.DisablePropagation, true)
     )

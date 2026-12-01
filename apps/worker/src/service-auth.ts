@@ -3,9 +3,9 @@ import {
   DidResolver,
   ReplayAuthority,
 } from "@rat-king/mailbox-client/auth";
-import { Clock, Data, Effect } from "effect";
+import { Clock, Data, Effect, Option, Schema } from "effect";
 
-import { AuthRefused } from "./auth-refused.js";
+import { AuthRefused, FleetRefusalCodeSchema } from "./auth-refused.js";
 
 export class CachedKeyRejected extends Data.TaggedError("CachedKeyRejected")<{
   readonly refusal: AuthRefused;
@@ -34,10 +34,15 @@ export const serviceAuthRefusal = (
     readonly status: number;
   }
 ): AuthRefused | CachedKeyRejected => {
-  if (failure.error === "NotRegistered") {
+  const fleetCode = Schema.decodeUnknownOption(FleetRefusalCodeSchema)(
+    failure.error
+  );
+
+  if (Option.isSome(fleetCode)) {
     return new AuthRefused({
-      code: "NotRegistered",
+      code: fleetCode.value,
       reason: failure.message ?? failure.error,
+      unavailable: failure.status === 503,
     });
   }
 

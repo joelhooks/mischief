@@ -4,7 +4,8 @@ import {
   Document,
   serviceToken,
 } from "@rat-king/mailbox-client/auth";
-import { Clock, Effect, Option, Predicate, Schema } from "effect";
+import { Clock, Effect, Layer, Option, Predicate, Schema } from "effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import type { Env } from "./plan-run-object.js";
@@ -175,6 +176,28 @@ const signedQuery = Effect.fn("FleetAdmission.query")(function* signedQuery(
 
   return yield* response.text.pipe(Effect.mapError(lookupFailed));
 });
+
+export const probeProjectedDirectory = Effect.fn("FleetAdmission.probe")(
+  function* probe(env: Env) {
+    const random = yield* SecureRandom.SecureRandom.use((service) =>
+      service.uuidV4()
+    );
+
+    const did = `did:web:probe-${random}.pi.ratking-fleet.invalid`;
+
+    return yield* signedQuery(env, GET_PEER, ["did", did]).pipe(
+      Effect.match({
+        onFailure: ({ code }) => code === "NotRegistered",
+        onSuccess: () => false,
+      })
+    );
+  },
+  Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+  Effect.provide(
+    Layer.merge(FetchHttpClient.layer, SecureRandom.layerWebCrypto)
+  ),
+  Effect.timeoutOrElse({ duration: 3000, orElse: () => Effect.succeed(false) })
+);
 
 export const lookupFleetPeer = Effect.fn("FleetAdmission.lookup")(
   function* lookupFleetPeer(env: Env, did: string, name: string) {

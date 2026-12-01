@@ -92,6 +92,11 @@ const freePort = Effect.callback<number>((resume) => {
   });
 });
 
+const textBinding = (name: string, value: string | undefined) =>
+  value === undefined
+    ? ""
+    : `(name = ${JSON.stringify(name)}, text = ${JSON.stringify(value)}),`;
+
 const configOf = (
   dir: string,
   port: number,
@@ -103,7 +108,11 @@ const configOf = (
   boxPort: number | undefined,
   peonReaders: readonly string[],
   watchOwners: readonly string[] | undefined,
-  watchMail: { readonly port: number; readonly identity: string } | undefined
+  watchMail: { readonly port: number; readonly identity: string } | undefined,
+  fleetAdmission: "on" | "off" | undefined,
+  fleetDefaults: string | undefined,
+  holdAlarmTo: string | undefined,
+  admissionReservedNames: string | undefined
 ) => `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
@@ -122,9 +131,12 @@ const worker :Workerd.Worker = (
   durableObjectNamespaces = [
     (className = "PlanRun", uniqueKey = "mischief-plan-run", enableSql = true),
     (className = "ServiceTokenLedger", uniqueKey = "mischief-service-tokens", enableSql = true),
+    (className = "DeskWaker", uniqueKey = "mischief-desk-waker", enableSql = true),
     (className = "Postbox", uniqueKey = "mischief-postbox", enableSql = true),
     (className = "Schedule", uniqueKey = "mischief-schedule", enableSql = true),
     (className = "CallerThinks", uniqueKey = "mischief-caller-thinks", enableSql = true),
+    ${fleetAdmission === undefined ? "" : '(className = "FleetDirectory", uniqueKey = "mischief-fleet-directory", enableSql = true),'}
+
     ${watchOwners === undefined ? "" : '(className = "WatchObject", uniqueKey = "mischief-watch", enableSql = true),'}
     ${boxPort === undefined ? "" : '(className = "Peon", uniqueKey = "mischief-peon", enableSql = true), (className = "PeonTemplates", uniqueKey = "mischief-peon-templates", enableSql = true),'}
   ],
@@ -132,9 +144,15 @@ const worker :Workerd.Worker = (
   bindings = [
     (name = "PLAN_RUN", durableObjectNamespace = "PlanRun"),
     (name = "SERVICE_TOKENS", durableObjectNamespace = "ServiceTokenLedger"),
+    (name = "DESK_WAKER", durableObjectNamespace = "DeskWaker"),
+    (name = "MISCHIEF_DESK_WAKE", text = "on"),
     (name = "POSTBOX", durableObjectNamespace = "Postbox"),
     (name = "SCHEDULE", durableObjectNamespace = "Schedule"),
     (name = "CALLER_THINKS", durableObjectNamespace = "CallerThinks"),
+    ${fleetAdmission === undefined ? "" : `(name = "FLEET_DIRECTORY", durableObjectNamespace = "FleetDirectory"), (name = "MISCHIEF_FLEET_ADMISSION", text = "${fleetAdmission}"),`}
+    ${fleetDefaults === undefined ? "" : `(name = "MISCHIEF_FLEET_DEFAULTS", text = ${JSON.stringify(fleetDefaults)}),`}
+    ${textBinding("MISCHIEF_ADMISSION_RESERVED_NAMES", admissionReservedNames)}
+    ${holdAlarmTo === undefined ? "" : `(name = "MISCHIEF_HOLD_ALARM_TO", text = ${JSON.stringify(holdAlarmTo)}),`}
     ${watchOwners === undefined ? "" : '(name = "WATCH", durableObjectNamespace = "WatchObject"), (name = "MISCHIEF_WATCH_HTTP_HOSTS", text = "checks.example.invalid"),'}
     ${
       boxPort === undefined
@@ -197,6 +215,10 @@ export const prepare = (
   jevKey?: string,
   options: {
     readonly bundle?: string;
+    readonly fleetAdmission?: "on" | "off";
+    readonly fleetDefaults?: string;
+    readonly holdAlarmTo?: string;
+    readonly admissionReservedNames?: string;
     readonly stepKinds?: string;
     readonly mayMail?: readonly string[];
     readonly mailReach?: string;
@@ -247,7 +269,11 @@ export const prepare = (
         boxPort,
         options.peonReaders ?? [],
         options.watchOwners,
-        options.watchMail
+        options.watchMail,
+        options.fleetAdmission,
+        options.fleetDefaults,
+        options.holdAlarmTo,
+        options.admissionReservedNames
       ) + (boxPort === undefined ? "" : boxConfig)
     );
 
@@ -381,7 +407,7 @@ const exited = (child: ChildProcess) =>
 export const kill = (child: ChildProcess) =>
   Effect.sync(() => child.kill("SIGKILL")).pipe(Effect.andThen(exited(child)));
 
-export const start = (world: Workerd) =>
+export const start = (world: Workerd, logs?: string[]) =>
   Effect.gen(function* startWorkerd() {
     const path = yield* Path.Path;
     const app = yield* appDir;
@@ -393,12 +419,21 @@ export const start = (world: Workerd) =>
           ["serve", "--control-fd=1", "config.capnp"],
           {
             cwd: world.dir,
-            stdio: ["ignore", "pipe", "ignore"],
+            stdio: ["ignore", "pipe", logs === undefined ? "ignore" : "pipe"],
           }
         )
       ),
       kill
     );
+
+    if (logs !== undefined) {
+      const capture = (chunk: Buffer) => {
+        logs.push(chunk.toString());
+      };
+
+      child.stderr?.on("data", capture);
+      child.stdout?.on("data", capture);
+    }
 
     yield* listening(child, world.port);
     yield* post(world, "inspectRun", {});

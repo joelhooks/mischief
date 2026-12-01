@@ -7,6 +7,7 @@ import { nameFor } from "./fleet-names.js";
 import type { PostboxRpc } from "./postbox-mail.js";
 
 export interface NoticePorts {
+  readonly selfOnly?: () => boolean;
   readonly mailReach?: () => string | undefined;
   readonly objectName: () => Option.Option<string>;
   readonly postbox: () => Pick<PostboxRpc, "seal" | "send">;

@@ -10,6 +10,7 @@ import type { SqlStorage } from "@mischief/plan-run";
 import { Effect, Option, Schema } from "effect";
 
 import { withDeadline } from "./call-deadline.js";
+import { markFleetMail } from "./fleet-mail-policy.js";
 import { OBJECT_HEADER, objectOf } from "./postbox-mail.js";
 
 export const SUBMIT_WAIT_MS = 5000;
@@ -84,7 +85,8 @@ const unanswered = (
 export const wakeRuns = <Id>(
   objects: RunObjects<Id>,
   storage: SqlStorage,
-  keepAlive: (pending: Promise<unknown>) => void
+  keepAlive: (pending: Promise<unknown>) => void,
+  selfOnly: () => boolean = () => false
 ): WakeRuns["Service"] => {
   const scheduleFor = Effect.suspend(() =>
     Option.match(objectOf(storage), {
@@ -114,10 +116,13 @@ export const wakeRuns = <Id>(
       .fetch(
         new Request(`https://mischief.internal/${capability}`, {
           body: JSON.stringify(body),
-          headers: {
-            "content-type": "application/json",
-            [OBJECT_HEADER]: `${owner}/${runId}`,
-          },
+          headers: markFleetMail(
+            new Headers({
+              "content-type": "application/json",
+              [OBJECT_HEADER]: `${owner}/${runId}`,
+            }),
+            selfOnly()
+          ),
           method: "POST",
         })
       );

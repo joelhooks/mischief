@@ -13,6 +13,7 @@ export interface HostTelemetry {
   readonly model: string;
   readonly cliproxyKey?: string | undefined;
   readonly cliproxyUrl?: string | undefined;
+  readonly redactHost?: boolean;
   readonly readDay: (day: string) => Effect.Effect<typeof ThinkDaySchema.Type>;
 }
 
@@ -21,6 +22,7 @@ export const thinkTelemetry = ({
   cliproxyUrl,
   model,
   readDay,
+  redactHost = false,
 }: HostTelemetry) =>
   ThinkTelemetry.of({
     read: Effect.gen(function* readThinkTelemetry() {
@@ -34,14 +36,16 @@ export const thinkTelemetry = ({
           source:
             "THINK_DEFAULT in @mischief/thinking; design ledger 2026-10-16",
         },
-        host: {
-          model,
-          wired:
-            model === "faux" ||
-            (model === "cliproxy" &&
-              (cliproxyKey ?? "") !== "" &&
-              (cliproxyUrl ?? "") !== ""),
-        },
+        host: redactHost
+          ? { model: "redacted", wired: false }
+          : {
+              model,
+              wired:
+                model === "faux" ||
+                (model === "cliproxy" &&
+                  (cliproxyKey ?? "") !== "" &&
+                  (cliproxyUrl ?? "") !== ""),
+            },
         today: {
           ...today,
           day,

@@ -3,7 +3,7 @@ import { defineContract } from "@mischief/capability/contract";
 import { toHttpApi } from "@mischief/capability/http-api";
 import { implement } from "@mischief/capability/implement";
 import { DeskInspection, DeskName } from "@mischief/core/desk-wake";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
@@ -28,7 +28,8 @@ export const inspectDeskWake = defineContract("inspectDeskWake", {
 export const serveDeskWake = async (
   request: Request,
   env: Env,
-  issuer: string
+  issuer: string,
+  fleetName?: string
 ) => {
   const wakers = env.DESK_WAKER;
 
@@ -42,7 +43,21 @@ export const serveDeskWake = async (
     );
   }
 
-  if (issuer !== env.MISCHIEF_DESK_WAKE_SENDER) {
+  if (fleetName !== undefined) {
+    const input = Schema.decodeUnknownOption(
+      Schema.fromJsonString(inspectDeskWake.input)
+    )(await request.clone().text());
+
+    if (Option.isNone(input) || input.value.name !== fleetName) {
+      return Response.json(
+        {
+          error:
+            "Fleet callers can inspect only their own desk wake state. Pass your own Rat King desk name and retry.",
+        },
+        { status: 403 }
+      );
+    }
+  } else if (issuer !== env.MISCHIEF_DESK_WAKE_SENDER) {
     return Response.json(
       {
         error:

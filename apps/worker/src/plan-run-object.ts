@@ -17,7 +17,6 @@ import {
   redriveAttemptsLayer,
   stepKindsFrom,
   thinkConcurrencyLayer,
-  submitMailReachReason,
 } from "@mischief/core";
 import type { Callable, ThinkReceipt } from "@mischief/core";
 import { makePlanRun, mailOutboxSql } from "@mischief/plan-run";
@@ -49,6 +48,12 @@ import {
   alarmOnHolds,
   mailOnce,
 } from "./escalation.js";
+import type { FleetDirectory } from "./fleet-directory-object.js";
+import {
+  FLEET_MAIL_HEADER,
+  fleetMailPolicy,
+  submissionReachReason,
+} from "./fleet-mail-policy.js";
 import {
   fixJudgeAtFirstSubmit,
   forgetUnlessStored,
@@ -73,6 +78,10 @@ import type { WatchObject } from "./watch-object.js";
 const TELEMETRY_DESK = "pi-durable/desk";
 
 export interface Env {
+  readonly FLEET_DIRECTORY?: DurableObjectNamespace<FleetDirectory>;
+  readonly MISCHIEF_FLEET_ADMISSION?: string;
+  readonly MISCHIEF_FLEET_DEFAULTS?: string;
+  readonly MISCHIEF_ADMISSION_RESERVED_NAMES?: string;
   readonly WATCH?: DurableObjectNamespace<WatchObject>;
   readonly MISCHIEF_WATCH_HTTP_HOSTS?: string;
   readonly DESK_WAKER?: DurableObjectNamespace<DeskWaker>;
@@ -171,6 +180,7 @@ const judgeFor = (env: Env, storage: DurableObjectStorage) => {
 };
 
 export class PlanRun extends DurableObject<Env> {
+  private readonly fleetMail = fleetMailPolicy(this.ctx.storage);
   private readonly runtime: Runtime;
 
   constructor(
@@ -269,6 +279,7 @@ export class PlanRun extends DurableObject<Env> {
 
     const mailPorts = {
       mailReach: () => env.MISCHIEF_MAIL_REACH,
+      selfOnly: this.fleetMail.selfOnly,
       objectName: () => objectOf(ctx.storage),
       postbox,
       storage: ctx.storage,
@@ -367,7 +378,8 @@ export class PlanRun extends DurableObject<Env> {
         judgeFor(env, ctx.storage),
         reachableMail(
           () => objectOf(ctx.storage),
-          () => env.MISCHIEF_MAIL_REACH
+          () => env.MISCHIEF_MAIL_REACH,
+          this.fleetMail.selfOnly
         ).pipe(
           Layer.provide(
             env.MISCHIEF_IDENTITY === undefined || env.MISCHIEF_IDENTITY === ""
@@ -405,6 +417,10 @@ export class PlanRun extends DurableObject<Env> {
       return await this.runtime.fetch(request);
     }
 
+    if (request.headers.get(FLEET_MAIL_HEADER) === "self") {
+      this.fleetMail.remember();
+    }
+
     const body = await request.clone().text();
     const object = objectOf(this.ctx.storage);
 
@@ -412,10 +428,11 @@ export class PlanRun extends DurableObject<Env> {
       onNone: () =>
         "this run has no submitting caller identity. Resubmit it through the Worker so mail reach can be checked",
       onSome: (name) =>
-        submitMailReachReason(
+        submissionReachReason(
           name.slice(0, name.lastIndexOf("/")),
           body,
-          this.env.MISCHIEF_MAIL_REACH
+          this.env.MISCHIEF_MAIL_REACH,
+          this.fleetMail.selfOnly()
         ),
     });
 

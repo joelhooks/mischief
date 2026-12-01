@@ -29,6 +29,6 @@
       }
     ],
     "types": ["node", "@cloudflare/workers-types"],
-    "lib": ["ES2023"]
+    "lib": ["ES2023", "ES2024.Promise"]
   }
 }

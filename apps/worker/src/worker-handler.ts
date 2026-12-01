@@ -6,6 +6,10 @@ import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 
 import { serveDeskWake } from "./desk-waker-http.js";
+import { fleetGrants } from "./fleet-defaults.js";
+import { markFleetMail, submissionReachReason } from "./fleet-mail-policy.js";
+import { fleetResolver } from "./fleet-resolver.js";
+import type { ResolvedFleetPeer } from "./fleet-resolver.js";
 import { servePeon } from "./peon-http.js";
 import type { Env } from "./plan-run-object.js";
 import { OBJECT_HEADER } from "./postbox-mail.js";
@@ -18,7 +22,11 @@ import {
   SCHEDULE_CAPABILITIES,
   scheduleIdOf,
 } from "./schedule-address.js";
-import { authenticate, NSID_PREFIX } from "./service-auth.js";
+import {
+  authenticate,
+  CachedKeyRejected,
+  NSID_PREFIX,
+} from "./service-auth.js";
 import type { AuthRefused } from "./service-auth.js";
 import { thinkStatusHttp } from "./think-status-http.js";
 import { thinkTelemetry } from "./think-telemetry.js";
@@ -29,14 +37,198 @@ const NOT_CONFIGURED =
 
 const CallersFromJson = Schema.fromJsonString(Documents);
 
-const servicesFor = (env: Env, callers: DocumentsValue) =>
+const servicesFor = (
+  env: Env,
+  callers: DocumentsValue,
+  onResolved: (peer: ResolvedFleetPeer) => void,
+  refresh?: number
+) =>
   Layer.merge(
-    staticResolver(callers),
+    env.MISCHIEF_FLEET_ADMISSION === "on"
+      ? fleetResolver(env, callers, onResolved, refresh)
+      : staticResolver(callers),
     replayLedger((issuer) => env.SERVICE_TOKENS.getByName(issuer), READ_ONLY)
   );
 
 const refused = (error: AuthRefused) =>
-  Response.json({ error: error.reason }, { status: 401 });
+  Response.json(
+    error.code === undefined
+      ? { error: error.reason }
+      : { code: error.code, error: error.reason },
+    {
+      status: error.unavailable === true ? 503 : 401,
+      headers: error.busy === true ? { "Retry-After": "1" } : {},
+    }
+  );
+
+const fleetDecision = (name: string, reason?: string) => {
+  Effect.runSync(
+    Effect.logInfo(
+      reason === undefined ? "Fleet caller admitted" : "Fleet caller refused"
+    ).pipe(
+      Effect.annotateLogs({ name, reason: reason ?? "verified and granted" })
+    )
+  );
+};
+
+const FLEET_REPLY_REFUSAL =
+  "Fleet callers cannot use deliverReply. Send the signed reply through Mischief's Rat King Postbox.";
+
+const refuseFleetReply = async (request: Request, issuer: string) =>
+  await auditPublicReply(
+    "deliverReply",
+    issuer,
+    await request.text(),
+    Response.json(
+      { error: "NotGranted", message: FLEET_REPLY_REFUSAL },
+      { status: 403 }
+    ),
+    FLEET_REPLY_REFUSAL
+  );
+
+const fleetCapabilityRefusal = (
+  config: string | undefined,
+  name: string,
+  capability: string
+) => {
+  const grants = fleetGrants(config, name);
+
+  if (Option.isNone(grants)) {
+    fleetDecision(name, "invalid defaults");
+
+    return Response.json(
+      {
+        error:
+          "MISCHIEF_FLEET_DEFAULTS is invalid. Ask the Mischief desk to correct the host config, then retry with a fresh signed request.",
+      },
+      { status: 503 }
+    );
+  }
+
+  if (!grants.value.has(capability)) {
+    fleetDecision(name, "not granted");
+
+    return Response.json(
+      {
+        error: "NotGranted",
+        message:
+          "Fleet defaults do not grant this capability. Use an allowed capability or ask the Mischief desk for an explicit caller grant, then retry with a fresh signed request.",
+      },
+      { status: 403 }
+    );
+  }
+
+  fleetDecision(name);
+
+  return null;
+};
+
+const admit = async (
+  request: Request,
+  env: Env,
+  did: string,
+  callers: DocumentsValue,
+  capability: string
+) => {
+  let resolved: ResolvedFleetPeer | undefined;
+
+  const verify = () =>
+    authenticate({
+      audience: `${did}#mischief`,
+      authorization: request.headers.get("authorization"),
+      lxm: `${NSID_PREFIX}${capability}`,
+    });
+
+  const attempt = async (refresh?: number) =>
+    await Effect.runPromise(
+      verify().pipe(
+        Effect.result,
+        Effect.provide(
+          servicesFor(
+            env,
+            callers,
+            (peer) => {
+              resolved = peer;
+            },
+            refresh
+          )
+        )
+      )
+    );
+
+  const first = await attempt();
+  const cachedFor = resolved?.cachedFor;
+
+  const caller =
+    Result.isFailure(first) &&
+    first.failure instanceof CachedKeyRejected &&
+    cachedFor !== undefined
+      ? await attempt(cachedFor)
+      : first;
+
+  const fleetName = resolved?.name;
+
+  if (Result.isFailure(caller)) {
+    if (fleetName !== undefined) {
+      fleetDecision(fleetName, "service authentication failed");
+    }
+
+    return {
+      refusal: refused(
+        caller.failure instanceof CachedKeyRejected
+          ? caller.failure.refusal
+          : caller.failure
+      ),
+    };
+  }
+
+  if (resolved !== undefined) {
+    try {
+      await resolved.confirmKey?.();
+    } catch {
+      Effect.runSync(Effect.logWarning("Verified fleet key was not confirmed"));
+    }
+
+    if (capability === "deliverReply") {
+      fleetDecision(resolved.name, FLEET_REPLY_REFUSAL);
+
+      return { refusal: await refuseFleetReply(request, caller.success.iss) };
+    }
+
+    const refusal = fleetCapabilityRefusal(
+      env.MISCHIEF_FLEET_DEFAULTS,
+      resolved.name,
+      capability
+    );
+
+    if (refusal !== null) {
+      return { refusal };
+    }
+  }
+
+  return { fleetName, issuer: caller.success.iss };
+};
+
+const fleetReachChecked = (capability: string) =>
+  capability === "submitPlan" ||
+  capability === "createSchedule" ||
+  capability === "reviseRun";
+
+const requestBodyRefusal = (
+  capability: string,
+  issuer: string,
+  body: string,
+  env: Env,
+  fleet: boolean
+) =>
+  fleet && fleetReachChecked(capability)
+    ? Option.map(
+        Option.fromUndefinedOr(
+          submissionReachReason(issuer, body, env.MISCHIEF_MAIL_REACH, true)
+        ),
+        (reason) => Response.json({ error: reason }, { status: 403 })
+      )
+    : bodyRefusal(capability, issuer, body, env);
 
 declare const __BUNDLE_COMMIT__: string;
 
@@ -73,17 +265,19 @@ export default {
     const capability =
       pathname === "/openapi.json" ? "openApi" : pathname.slice(1);
 
-    const caller = await Effect.runPromise(
-      authenticate({
-        audience: `${env.MISCHIEF_DID}#mischief`,
-        authorization: request.headers.get("authorization"),
-        lxm: `${NSID_PREFIX}${capability}`,
-      }).pipe(Effect.result, Effect.provide(servicesFor(env, callers.value)))
+    const admission = await admit(
+      request,
+      env,
+      env.MISCHIEF_DID,
+      callers.value,
+      capability
     );
 
-    if (Result.isFailure(caller)) {
-      return refused(caller.failure);
+    if (admission.refusal !== undefined) {
+      return admission.refusal;
     }
+
+    const { fleetName, issuer } = admission;
 
     if (request.method === "GET" && pathname === "/openapi.json") {
       const base = mischiefApiSpec();
@@ -100,15 +294,15 @@ export default {
     }
 
     if (capability === "inspectDeskWake") {
-      return await serveDeskWake(request, env, caller.success.iss);
+      return await serveDeskWake(request, env, issuer, fleetName);
     }
 
     if (watchCapabilityNames.has(capability)) {
-      return await serveWatch(request, env, caller.success.iss);
+      return await serveWatch(request, env, issuer, fleetName);
     }
 
     if (peonCapabilityNames.has(capability)) {
-      return await servePeon(request, env, caller.success.iss, capability);
+      return await servePeon(request, env, issuer, capability);
     }
 
     if (capability === "thinkStatus") {
@@ -117,6 +311,7 @@ export default {
           cliproxyKey: env.MISCHIEF_CLIPROXY_KEY,
           cliproxyUrl: env.MISCHIEF_CLIPROXY_URL,
           model: env.MISCHIEF_MODEL,
+          redactHost: fleetName !== undefined,
           readDay: (day) =>
             Effect.promise(
               async () =>
@@ -141,16 +336,18 @@ export default {
     }
 
     const body = await request.text();
+    const fleetMail = fleetName !== undefined;
 
-    const refusal = bodyRefusal(capability, caller.success.iss, body, env);
+    const refusal = requestBodyRefusal(
+      capability,
+      issuer,
+      body,
+      env,
+      fleetMail
+    );
 
     if (Option.isSome(refusal)) {
-      return await auditPublicReply(
-        capability,
-        caller.success.iss,
-        body,
-        refusal.value
-      );
+      return await auditPublicReply(capability, issuer, body, refusal.value);
     }
 
     if (SCHEDULE_CAPABILITIES.has(capability)) {
@@ -160,15 +357,18 @@ export default {
         return Response.json({ error: NO_SCHEDULE_ID }, { status: 400 });
       }
 
-      const name = `${caller.success.iss}/${scheduleId.value}`;
+      const name = `${issuer}/${scheduleId.value}`;
 
       return await env.SCHEDULE.get(env.SCHEDULE.idFromName(name)).fetch(
         new Request(request.url, {
           body,
-          headers: {
-            "content-type": "application/json",
-            [OBJECT_HEADER]: name,
-          },
+          headers: markFleetMail(
+            new Headers({
+              "content-type": "application/json",
+              [OBJECT_HEADER]: name,
+            }),
+            fleetMail
+          ),
           method: request.method,
         })
       );
@@ -179,32 +379,30 @@ export default {
     if (Option.isNone(runId)) {
       return await auditPublicReply(
         capability,
-        caller.success.iss,
+        issuer,
         body,
         Response.json({ error: NO_RUN_ID }, { status: 400 })
       );
     }
 
     const run = env.PLAN_RUN.get(
-      env.PLAN_RUN.idFromName(`${caller.success.iss}/${runId.value}`)
+      env.PLAN_RUN.idFromName(`${issuer}/${runId.value}`)
     );
 
     const response = await run.fetch(
       new Request(request.url, {
         body,
-        headers: {
-          "content-type": "application/json",
-          [OBJECT_HEADER]: `${caller.success.iss}/${runId.value}`,
-        },
+        headers: markFleetMail(
+          new Headers({
+            "content-type": "application/json",
+            [OBJECT_HEADER]: `${issuer}/${runId.value}`,
+          }),
+          fleetMail
+        ),
         method: request.method,
       })
     );
 
-    return await auditPublicReply(
-      capability,
-      caller.success.iss,
-      body,
-      response
-    );
+    return await auditPublicReply(capability, issuer, body, response);
   },
 } satisfies ExportedHandler<Env>;

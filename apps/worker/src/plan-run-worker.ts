@@ -1,6 +1,7 @@
 import type { Callable } from "@mischief/core";
 
 import { CallerThinks } from "./caller-think-object.js";
+import { FleetDirectory } from "./fleet-directory-object.js";
 import { Peon } from "./peon-object.js";
 import { PeonTemplates } from "./peon-registry.js";
 import { planRunClass } from "./plan-run-class.js";
@@ -17,6 +18,7 @@ export interface PlanRunWorkerOptions {
 
 export const planRunWorker = ({ callables }: PlanRunWorkerOptions) => ({
   CallerThinks,
+  FleetDirectory,
   Peon,
   PeonTemplates,
   PlanRun: planRunClass(registeredCallables(callables)),

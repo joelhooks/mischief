@@ -1,6 +1,6 @@
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { Cause, Effect, Exit, Path, Schema } from "effect";
+import { Cause, ConfigProvider, Effect, Exit, Path, Schema } from "effect";
 
 import { buildWorker, INSTANCE } from "../celld-build.ts";
 import type { BuildInput } from "../celld-build.ts";
@@ -39,11 +39,13 @@ const previousMigrations = [
 const bindingsWithWatch = [
   ...previousBindings,
   { class_name: "WatchObject", name: "WATCH" },
+  { class_name: "FleetDirectory", name: "FLEET_DIRECTORY" },
 ];
 
 const migrationsWithWatch = [
   ...previousMigrations,
   { new_sqlite_classes: ["WatchObject"], tag: "v7-watch" },
+  { new_sqlite_classes: ["FleetDirectory"], tag: "v8-fleet-directory" },
 ];
 
 const ConfigurationSchema = Schema.fromJsonString(
@@ -79,10 +81,14 @@ it.effect(
       expect(configuration.durable_objects.bindings).toEqual(bindingsWithWatch);
       expect(configuration.migrations).toEqual(migrationsWithWatch);
       expect(configuration.vars.MISCHIEF_PEON_BOXES).toBe("off");
+      expect(configuration.vars.MISCHIEF_FLEET_ADMISSION).toBe("off");
       expect(Object.keys(configuration.vars).toSorted()).toEqual([
+        "MISCHIEF_ADMISSION_RESERVED_NAMES",
         "MISCHIEF_CALLERS",
         "MISCHIEF_CALLER_THINKS",
         "MISCHIEF_DID",
+        "MISCHIEF_FLEET_ADMISSION",
+        "MISCHIEF_FLEET_DEFAULTS",
         "MISCHIEF_GUARD_MS",
         "MISCHIEF_HOLD_ALARM_TO",
         "MISCHIEF_JUDGE",
@@ -105,6 +111,37 @@ it.effect(
       expect(prepared.bundle).toMatch(/export \{[^}]*\bPeonTemplates\b/u);
       expect(prepared.bundle).toMatch(/export \{[^}]*\bWatchObject\b/u);
       expect(prepared.bundle).not.toMatch(/from "node:/u);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  60_000
+);
+
+it.effect(
+  "an explicit opt-in emits the requested fleet defaults with the same directory migration",
+  () =>
+    Effect.gen(function* enabled() {
+      const defaults = '{"everyone":["inspectSchedule"],"desks":["armWatch"]}';
+
+      const reserved = "example/control,example/alias";
+
+      const provider = ConfigProvider.fromEnvRecord({
+        MISCHIEF_ADMISSION_RESERVED_NAMES: reserved,
+        MISCHIEF_FLEET_ADMISSION: "on",
+        MISCHIEF_FLEET_DEFAULTS: defaults,
+      });
+
+      const prepared = yield* buildWorker(buildInput).pipe(
+        Effect.provide(ConfigProvider.layer(provider))
+      );
+
+      const configuration = yield* decodeConfiguration(prepared.configuration);
+      expect(configuration.vars.MISCHIEF_FLEET_ADMISSION).toBe("on");
+      expect(configuration.vars.MISCHIEF_FLEET_DEFAULTS).toBe(defaults);
+      expect(configuration.vars.MISCHIEF_ADMISSION_RESERVED_NAMES).toBe(
+        reserved
+      );
+      expect(configuration.durable_objects.bindings).toEqual(bindingsWithWatch);
+      expect(configuration.migrations).toEqual(migrationsWithWatch);
+      expect(prepared.bundle).toMatch(/export \{[^}]*\bFleetDirectory\b/u);
     }).pipe(Effect.provide(NodeServices.layer)),
   60_000
 );
@@ -150,11 +187,13 @@ it.effect(
         ...previousBindings,
         { class_name: "DeskWaker", name: "DESK_WAKER" },
         { class_name: "WatchObject", name: "WATCH" },
+        { class_name: "FleetDirectory", name: "FLEET_DIRECTORY" },
       ]);
       expect(configuration.migrations).toEqual([
         ...previousMigrations,
         { new_sqlite_classes: ["DeskWaker"], tag: "v6-desk-waker" },
         { new_sqlite_classes: ["WatchObject"], tag: "v7-watch" },
+        { new_sqlite_classes: ["FleetDirectory"], tag: "v8-fleet-directory" },
       ]);
     }).pipe(Effect.provide(NodeServices.layer)),
   60_000

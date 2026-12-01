@@ -1,11 +1,12 @@
 // @effect-diagnostics asyncFunction:off -- Durable Object RPC stubs are Promise APIs.
-import { EscalateToSchema, mailReachReason } from "@mischief/core";
+import { EscalateToSchema } from "@mischief/core";
 import type { Held, QuestionInput, StepFailure } from "@mischief/core";
 import type { SqlStorage } from "@mischief/plan-run";
 import { Effect, Option, Schema } from "effect";
 
 import { withDeadline } from "./call-deadline.js";
 import type { ObjectCall } from "./call-deadline.js";
+import { recipientReachReason } from "./fleet-mail-policy.js";
 import type { PostboxRpc } from "./postbox-mail.js";
 
 const TARGET =
@@ -294,6 +295,7 @@ export const mailConfirmed = (
 };
 
 export interface CallerMailPorts {
+  readonly selfOnly?: () => boolean;
   readonly mailReach?: () => string | undefined;
   readonly objectName: () => Option.Option<string>;
   readonly postbox: () => Pick<PostboxRpc, "seal" | "send">;
@@ -308,11 +310,12 @@ export const callerMailOnce =
         onNone: () =>
           "the caller identity is missing. Submit through the Worker so mail reach can be checked",
         onSome: (name) =>
-          mailReachReason(
+          recipientReachReason(
             name.slice(0, name.lastIndexOf("/")),
             notice,
             to,
-            ports.mailReach?.()
+            ports.mailReach?.(),
+            ports.selfOnly?.() === true
           ),
       });
 

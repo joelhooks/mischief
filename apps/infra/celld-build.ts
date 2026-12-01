@@ -2,6 +2,7 @@ import { prepareDeployment } from "@rat-king/alchemy-nest";
 import type { Declaration } from "@rat-king/alchemy-nest";
 import { Effect, Path, Schema } from "effect";
 
+import { fleetAdmissionVars } from "./fleet-admission-config.ts";
 import { peonVars } from "./peon-config.ts";
 
 export const INSTANCE = "mischief";
@@ -104,6 +105,7 @@ export const buildWorker = ({
 
     const vars = {
       ...peons,
+      ...(yield* fleetAdmissionVars),
       MISCHIEF_CALLERS: callers,
       MISCHIEF_CALLER_THINKS: "40",
       MISCHIEF_DID: did,
@@ -159,6 +161,7 @@ export const buildWorker = ({
               ? []
               : [{ class_name: "DeskWaker", name: "DESK_WAKER" }]),
             { class_name: "WatchObject", name: "WATCH" },
+            { class_name: "FleetDirectory", name: "FLEET_DIRECTORY" },
           ],
         },
         migrations: [
@@ -167,6 +170,7 @@ export const buildWorker = ({
             ? []
             : [{ new_sqlite_classes: ["DeskWaker"], tag: "v6-desk-waker" }]),
           { new_sqlite_classes: ["WatchObject"], tag: "v7-watch" },
+          { new_sqlite_classes: ["FleetDirectory"], tag: "v8-fleet-directory" },
         ],
       },
       { commit, vars: workerVars, version }

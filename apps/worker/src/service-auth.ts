@@ -1,7 +1,15 @@
-import { authenticateClaims } from "@rat-king/mailbox-client/auth";
-import { Clock, Effect } from "effect";
+import {
+  authenticateClaims,
+  DidResolver,
+  ReplayAuthority,
+} from "@rat-king/mailbox-client/auth";
+import { Clock, Data, Effect } from "effect";
 
 import { AuthRefused } from "./auth-refused.js";
+
+export class CachedKeyRejected extends Data.TaggedError("CachedKeyRejected")<{
+  readonly refusal: AuthRefused;
+}> {}
 
 export { AuthRefused } from "./auth-refused.js";
 
@@ -17,26 +25,74 @@ export interface AuthRequest {
   readonly lxm: string;
 }
 
+export const serviceAuthRefusal = (
+  request: AuthRequest,
+  verifying: boolean,
+  failure: {
+    readonly error: string;
+    readonly message?: string | undefined;
+    readonly status: number;
+  }
+): AuthRefused | CachedKeyRejected => {
+  if (failure.error === "NotRegistered") {
+    return new AuthRefused({
+      code: "NotRegistered",
+      reason: failure.message ?? failure.error,
+    });
+  }
+
+  if (
+    failure.error === "FleetAdmissionUnavailable" ||
+    failure.error === "FleetAdmissionBusy" ||
+    failure.error === "FleetAdmissionRefused"
+  ) {
+    return new AuthRefused({
+      reason: failure.message ?? failure.error,
+      unavailable: failure.status === 503,
+      busy: failure.error === "FleetAdmissionBusy",
+    });
+  }
+
+  const refusal = new AuthRefused({
+    reason: `${failure.message ?? failure.error} (this request calls ${request.lxm} on ${request.audience}). ${MINT}`,
+  });
+
+  return verifying && failure.error === "AuthRequired"
+    ? new CachedKeyRejected({ refusal })
+    : refusal;
+};
+
 export const authenticate = Effect.fn("Mischief.authenticate")(
   function* authenticate(request: AuthRequest) {
     const now = yield* Clock.currentTimeMillis;
+    let verifying = false;
 
-    const claims = yield* authenticateClaims({
+    return yield* authenticateClaims({
       audience: request.audience,
       authorization: request.authorization,
       now,
       nsid: request.lxm,
       skewSeconds: SKEW_SECONDS,
     }).pipe(
+      Effect.updateService(DidResolver, (resolver) => ({
+        resolve: (...args) =>
+          resolver.resolve(...args).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                verifying = true;
+              })
+            )
+          ),
+      })),
+      Effect.updateService(ReplayAuthority, (replay) => ({
+        consume: (...args) =>
+          Effect.sync(() => {
+            verifying = false;
+          }).pipe(Effect.andThen(replay.consume(...args))),
+      })),
       Effect.catchTag("XrpcFailure", (failure) =>
-        Effect.fail(
-          new AuthRefused({
-            reason: `${failure.message ?? failure.error} (this request calls ${request.lxm} on ${request.audience}). ${MINT}`,
-          })
-        )
+        Effect.fail(serviceAuthRefusal(request, verifying, failure))
       )
     );
-
-    return claims;
   }
 );

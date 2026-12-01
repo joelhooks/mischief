@@ -3,7 +3,11 @@ import type { Document } from "@rat-king/mailbox-client/auth";
 
 export type FleetPeer =
   | { readonly document: typeof Document.Type }
-  | { readonly reason: string; readonly status: 401 | 503 };
+  | {
+      readonly code?: "NotRegistered" | undefined;
+      readonly reason: string;
+      readonly status: 401 | 503;
+    };
 
 const REFUSED_TTL_MS = 60_000;
 

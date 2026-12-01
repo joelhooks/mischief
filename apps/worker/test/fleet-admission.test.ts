@@ -19,6 +19,7 @@ import {
   bearer,
   freshCaller,
   getJson,
+  kill,
   post,
   postStored,
   prepare,
@@ -45,8 +46,14 @@ const mailboxFixture = (documents: readonly Caller[]) =>
 
     const queries: string[] = [];
     const mailboxWakes: string[] = [];
+    const hangingPeers = new Set<string>();
     const sent: string[] = [];
-    const retiredNames = new Set(["retired"]);
+    const retiredNames = new Set(["example/retired"]);
+
+    const peerFailures = new Map<
+      string,
+      { readonly status: number; readonly error: string }
+    >();
 
     const peers = new Map(
       documents.map((caller) => [caller.did, caller.document])
@@ -62,7 +69,7 @@ const mailboxFixture = (documents: readonly Caller[]) =>
       response.setHeader("content-type", "application/json");
       const nsid = url.pathname.slice("/xrpc/".length);
       const name = url.searchParams.get("name") ?? "";
-      const did = url.searchParams.get("did");
+      const did = url.searchParams.get("did") ?? "";
 
       if (nsid === GET_PEER || nsid === RESOLVE_NAME) {
         authorizations.push({
@@ -80,7 +87,7 @@ const mailboxFixture = (documents: readonly Caller[]) =>
           return;
         }
 
-        if (name === "redirected") {
+        if (name === "example/redirected") {
           response.end(
             JSON.stringify({
               chain: [name, "other"],
@@ -129,16 +136,25 @@ const mailboxFixture = (documents: readonly Caller[]) =>
         return;
       }
 
-      queries.push(did ?? "");
+      queries.push(did);
 
-      const document = did === null ? undefined : peers.get(did);
+      const document = peers.get(did);
+      const outage = peerFailures.get(did);
 
-      if (did === "did:web:timeout.ratking-fleet.invalid") {
+      if (outage !== undefined) {
+        response
+          .writeHead(outage.status)
+          .end(JSON.stringify({ error: outage.error }));
+
+        return;
+      }
+
+      if (hangingPeers.has(did)) {
         return;
       }
 
       if (
-        did === "did:web:lookup-error.ratking-fleet.invalid" &&
+        did === "did:web:example.lookup-error.pi.ratking-fleet.invalid" &&
         queries.filter((entry) => entry === did).length === 1
       ) {
         response.writeHead(502).end("{}");
@@ -154,7 +170,7 @@ const mailboxFixture = (documents: readonly Caller[]) =>
 
       mailboxWakes.push(document.id);
 
-      if (did === "did:web:mismatch.ratking-fleet.invalid") {
+      if (did === "did:web:example.mismatch.pi.ratking-fleet.invalid") {
         response.end(
           JSON.stringify({ document: { ...document, id: own.did } })
         );
@@ -162,7 +178,7 @@ const mailboxFixture = (documents: readonly Caller[]) =>
         return;
       }
 
-      if (did === "did:web:private.ratking-fleet.invalid") {
+      if (did === "did:web:example.private.pi.ratking-fleet.invalid") {
         response.end(
           JSON.stringify({
             document: {
@@ -247,8 +263,10 @@ const mailboxFixture = (documents: readonly Caller[]) =>
       queries,
       verifyTokens,
       mailboxWakes,
+      hangingPeers,
       retiredNames,
       peers,
+      peerFailures,
       sent,
     };
   });
@@ -429,7 +447,7 @@ it.live(
       expect(
         (yield* postStored(world, "thinkStatus", {}, listed)).body
       ).toMatchObject({ host: { model: "faux", wired: true } });
-      expect((yield* spec(world, bare)).status).toBe(200);
+      expect((yield* spec(world, bare)).status).toBe(401);
       const armed = yield* postStored(world, "armWatch", own, desk);
       expect(armed.status).toBe(200);
 
@@ -503,7 +521,9 @@ it.live(
         )).body
       ).toMatchObject({ code: "NotGranted" });
 
-      for (const caller of [worker, bareDeskSuffix, underscore]) {
+      expect((yield* spec(world, bareDeskSuffix)).status).toBe(401);
+
+      for (const caller of [worker, underscore]) {
         const refused = yield* postStored(world, "listWatches", {}, caller);
         expect(refused.body).toMatchObject({ error: "NotGranted" });
       }
@@ -658,14 +678,10 @@ it.live(
       expect(mail.queries).toEqual([
         "example/ops-desk2",
         desk.did,
-        "reserved-test",
-        bare.did,
         "another/desk",
         otherDesk.did,
         "example/worker",
         worker.did,
-        "worker-desk",
-        bareDeskSuffix.did,
         "example/ops_team-desk",
         underscore.did,
       ]);
@@ -856,29 +872,167 @@ it.live(
 );
 
 it.live(
-  "production cannot probe Rat King while registration is pending",
+  "production adapter admits a registered desk with its grants",
   () =>
-    Effect.gen(function* pending() {
+    Effect.gen(function* registered() {
       const desk = yield* freshCaller("example.desk.pi");
       const mail = yield* mailboxFixture([desk]);
 
       const world = yield* prepare(30_000, [], undefined, {
         fleetAdmission: "on",
         watchMail: mail,
+        watchOwners: [],
       });
 
       yield* start(world);
-      const result = yield* spec(world, desk);
-      expect(result.status).toBe(503);
-      expect(JSON.stringify(result.body)).toContain(
-        "pending Rat King's no-wake registration lookup"
-      );
-      expect(mail.queries).toEqual([]);
-      expect(mail.mailboxWakes).toEqual([]);
-      expect((yield* spec(world, world.driver)).status).toBe(200);
+
+      expect((yield* spec(world, desk)).status).toBe(200);
+      expect(
+        (yield* postStored(
+          world,
+          "armWatch",
+          { ...watch, notify: { to: ["example/desk"], cc: [] } },
+          desk
+        )).status
+      ).toBe(200);
+      expect(mail.queries).toEqual(["example/desk", desk.did]);
+      expect(mail.mailboxWakes).toEqual([desk.did]);
+      yield* mail.verifyTokens;
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
 );
+
+it.live(
+  "a listed caller bypasses the production provider even if its published document differs",
+  () =>
+    Effect.gen(function* listedPrecedence() {
+      const listed = yield* freshCaller("listed.desk.pi");
+      const differentKey = yield* freshCaller("listed.desk.pi");
+      const mail = yield* mailboxFixture([differentKey]);
+
+      const world = yield* prepare(30_000, [listed], undefined, {
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+      expect((yield* spec(world, listed)).status).toBe(200);
+      expect(mail.queries).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "the production adapter preserves a typed negative without waking or poisoning another caller",
+  () =>
+    Effect.gen(function* registration() {
+      const first = yield* freshCaller("example.unregistered.pi");
+      const next = yield* freshCaller("example.registered.pi");
+      const mail = yield* mailboxFixture([next]);
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      const child = yield* start(world);
+      const refusal = yield* spec(world, first);
+      expect(refusal.status).toBe(401);
+      expect(refusal.body).toMatchObject({ code: "NotRegistered" });
+      expect(mail.mailboxWakes).toEqual([]);
+
+      mail.peers.set(first.did, first.document);
+      expect((yield* spec(world, first)).body).toMatchObject({
+        code: "NotRegistered",
+      });
+      expect(mail.queries).toEqual(["example/unregistered", first.did]);
+      expect((yield* spec(world, next)).status).toBe(200);
+      expect(mail.mailboxWakes).toEqual([next.did]);
+
+      yield* kill(child);
+      yield* start(world);
+      expect((yield* spec(world, first)).status).toBe(200);
+      expect(mail.mailboxWakes).toEqual([next.did, first.did]);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+for (const [status, error] of [
+  [404, "DocumentNotFound"],
+  [503, "NotRegistered"],
+  [401, "NotRegistered"],
+] as const) {
+  it.live(
+    `a Rat King ${status} ${error} is transient and does not poison the next attempt`,
+    () =>
+      Effect.gen(function* transient() {
+        const desk = yield* freshCaller("example.desk.pi");
+        const mail = yield* mailboxFixture([desk]);
+        mail.peerFailures.set(desk.did, { status, error });
+
+        const world = yield* prepare(30_000, [], undefined, {
+          fleetAdmission: "on",
+          watchMail: mail,
+        });
+
+        yield* start(world);
+        expect((yield* spec(world, desk)).status).toBe(503);
+        expect(mail.mailboxWakes).toEqual([]);
+
+        mail.peerFailures.delete(desk.did);
+        expect((yield* spec(world, desk)).status).toBe(200);
+        expect(mail.mailboxWakes).toEqual([desk.did]);
+        expect(mail.queries).toEqual([
+          "example/desk",
+          desk.did,
+          "example/desk",
+          desk.did,
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    30_000
+  );
+}
+
+for (const [label, names] of [
+  ["host keys", ["fixture.host", "fixture-host"]],
+  ["phone keys", ["joel-iphone"]],
+  [
+    "auto-named Pi keys",
+    ["example.pi-724da1d0dc4f134c0747.pi", "pi-724da1d0dc4f134c0747.pi"],
+  ],
+  ["Mischief's own key", ["mischief.worker.pi"]],
+  [
+    "Muster owner keys",
+    ["rubicon-fitness-owner.muster", "fixture-owner.muster"],
+  ],
+] as const) {
+  it.live(
+    `refuses registered ${label} before lookup`,
+    () =>
+      Effect.gen(function* refusesIdentity() {
+        const callers = yield* Effect.all(
+          names.map((name) => freshCaller(name))
+        );
+
+        const mail = yield* mailboxFixture(callers);
+
+        const world = yield* prepare(30_000, [], undefined, {
+          fleetAdmission: "on",
+          watchMail: mail,
+        });
+
+        yield* start(world);
+
+        for (const caller of callers) {
+          expect((yield* spec(world, caller)).status).toBe(401);
+        }
+
+        expect(mail.queries).toEqual([]);
+        expect(mail.mailboxWakes).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    30_000
+  );
+}
 
 it.live(
   "a rotated key refetches once and rejected signatures cannot spend another lookup",
@@ -922,13 +1076,13 @@ it.live(
   "the Worker fails closed on unavailable, invalid, unknown and retired peers; ephemeral and flag-off requests never look up a peer",
   () =>
     Effect.gen(function* refuses() {
-      const retired = yield* freshCaller("retired");
-      const redirected = yield* freshCaller("redirected");
-      const unknown = yield* freshCaller("unknown");
-      const mismatch = yield* freshCaller("mismatch");
-      const privateKey = yield* freshCaller("private");
-      const failing = yield* freshCaller("lookup-error");
-      const timeout = yield* freshCaller("timeout");
+      const retired = yield* freshCaller("example.retired.pi");
+      const redirected = yield* freshCaller("example.redirected.pi");
+      const unknown = yield* freshCaller("example.unknown.pi");
+      const mismatch = yield* freshCaller("example.mismatch.pi");
+      const privateKey = yield* freshCaller("example.private.pi");
+      const failing = yield* freshCaller("example.lookup-error.pi");
+      const timeout = yield* freshCaller("example.timeout.pi");
       const probe = yield* freshCaller("example.probe-desk.pi");
       const session = yield* freshCaller("pi-deadbeef.pi");
 
@@ -938,7 +1092,10 @@ it.live(
         redirected,
         mismatch,
         privateKey,
+        timeout,
       ]);
+
+      mail.hangingPeers.add(timeout.did);
 
       const off = yield* prepare(30_000, [], undefined, {
         fleetAdmission: "off",
@@ -991,7 +1148,12 @@ it.live(
       expect((yield* spec(on, unknown)).status).toBe(401);
       expect(mail.queries).toHaveLength(count);
       expect((yield* spec(on, failing)).status).toBe(200);
-      expect(mail.queries.slice(count)).toEqual(["lookup-error", failing.did]);
+      expect(mail.queries.slice(count)).toEqual([
+        "example/lookup-error",
+        failing.did,
+      ]);
+      mail.hangingPeers.delete(timeout.did);
+      expect((yield* spec(on, timeout)).status).toBe(200);
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
 );

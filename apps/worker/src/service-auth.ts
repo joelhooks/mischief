@@ -34,6 +34,13 @@ export const serviceAuthRefusal = (
     readonly status: number;
   }
 ): AuthRefused | CachedKeyRejected => {
+  if (failure.error === "NotRegistered") {
+    return new AuthRefused({
+      code: "NotRegistered",
+      reason: failure.message ?? failure.error,
+    });
+  }
+
   if (
     failure.error === "FleetAdmissionUnavailable" ||
     failure.error === "FleetAdmissionBusy" ||

@@ -10,7 +10,7 @@ import type { Env } from "./plan-run-object.js";
 export const FLEET_DIRECTORY = "fleet-admission";
 
 export class FleetDirectory extends DurableObject<Env> {
-  protected readonly registration = FleetRegistration.pending;
+  private readonly registration = FleetRegistration.ratKing(this.env);
 
   private readonly lookup = fleetLookupCache(
     async (did, name) =>
@@ -21,7 +21,11 @@ export class FleetDirectory extends DurableObject<Env> {
           Effect.map((result) =>
             Result.isSuccess(result)
               ? { document: result.success }
-              : { reason: result.failure.reason, status: result.failure.status }
+              : {
+                  code: result.failure.code,
+                  reason: result.failure.reason,
+                  status: result.failure.status,
+                }
           )
         )
       ),

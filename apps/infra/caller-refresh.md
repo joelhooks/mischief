@@ -72,7 +72,7 @@ Keep the desk's original manifest unchanged. It verifies file integrity, not ori
 
 ## Request-time admission on celld
 
-Keep `MISCHIEF_FLEET_ADMISSION=off`. The production registration adapter returns 503 without contacting Rat King until Rat King can distinguish registered DIDs from template DIDs without waking an unregistered mailbox. Listed callers still work. After that adapter lands and a rollout is approved, `MISCHIEF_FLEET_ADMISSION=on` will use the existing `MISCHIEF_IDENTITY`, `MISCHIEF_MAILBOX_DID`, and `MISCHIEF_MAILBOX_URL` bindings. Leave `MISCHIEF_FLEET_DEFAULTS` empty to use the shipped matrix, or set this JSON explicitly:
+`MISCHIEF_FLEET_ADMISSION=off` is the default. On a separately approved rollout, set `MISCHIEF_FLEET_ADMISSION=on` only against a Rat King endpoint with directory views cut over. The Worker uses its existing `MISCHIEF_IDENTITY`, `MISCHIEF_MAILBOX_DID`, and `MISCHIEF_MAILBOX_URL` bindings. If Rat King reverts to bootstrap lookup, turn Mischief admission off first: the no-wake guarantee for unregistered DIDs requires the directory registration check that runs after cutover. Leave `MISCHIEF_FLEET_DEFAULTS` empty to use the shipped matrix, or set this JSON explicitly:
 
 ```json
 {
@@ -101,6 +101,8 @@ With admission on, new non-ephemeral desks and workers no longer need routine ca
 ## Document-only caller access
 
 Set build-time `MISCHIEF_ADMISSION_RESERVED_NAMES` to a comma-separated list of any additional reserved names and aliases. Before rollout, reconcile `runtime.RAT_KING_ISSUER_RESERVED` in `rat-king-infra` (`state/fleet/stage.json`) with the `reserved` map in the Rat King client configuration (`~/.config/rat-king/pi.json`). Admission has no alias enumeration. It always refuses the built-in list (including `ship`, the `operator` alias), `mischief/worker`, and configured hold-alarm targets unless the caller is listed explicitly.
+
+Request-time callers must have a scoped `did:web:<project>.<row>.pi.ratking-fleet.invalid` identity and pass the same probe, canary and auto-named Pi exclusions as the offline generator. Host, phone, Muster owner, and other non-agent identities cannot trigger a lookup. A 404 `NotRegistered` from `getPeerDocument` is a definitive denial cached for one minute. Other 404s, upstream 5xx responses and timeouts return 503 and do not create a negative entry. Listed callers bypass discovery in either flag state.
 
 Document-only callers can use `submitPlan`, `inspectRun`, schedules, `thinkStatus`, `inspectDeskWake`, and `openApi`. For fleet-admitted callers, `inspectRun` also grants control of their own runs: `answerRun`, `abortRun`, `resumeRun`, and `reviseRun`. Revisions repeat the self-only reach check. Fleet callers cannot call `deliverReply` or `extendRun`. `inspectDeskWake` is self-only, and `thinkStatus` returns a fixed `host: {"model":"redacted","wired":false}` placeholder for fleet callers. Caller mail is self-only and the per-caller think cap applies. Peon box capabilities are not included. Listed callers need an explicit watch grant. For request-time callers, only Muster-style desk names get `armWatch`. This grant covers watch management, and watch notifications can go only to the caller's own name.
 

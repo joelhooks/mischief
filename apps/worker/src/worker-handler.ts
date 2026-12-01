@@ -52,7 +52,9 @@ const servicesFor = (
 
 const refused = (error: AuthRefused) =>
   Response.json(
-    { error: error.reason },
+    error.code === undefined
+      ? { error: error.reason }
+      : { code: error.code, error: error.reason },
     {
       status: error.unavailable === true ? 503 : 401,
       headers: error.busy === true ? { "Retry-After": "1" } : {},

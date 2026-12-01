@@ -12,9 +12,14 @@ import { DEFAULT_ADMISSION_RESERVED_NAMES } from "./fleet-defaults.js";
 import { FLEET_DIRECTORY } from "./fleet-directory-object.js";
 import type { Env } from "./plan-run-object.js";
 
-const fleetRefusal = (status: 401 | 503, reason: string, busy = false) =>
+const fleetRefusal = (
+  status: 401 | 503,
+  reason: string,
+  busy = false,
+  code?: "NotRegistered"
+) =>
   new ServiceAuthFailure({
-    error: busy ? "FleetAdmissionBusy" : refusalCode(status),
+    error: code ?? (busy ? "FleetAdmissionBusy" : refusalCode(status)),
     message: `${reason}. ${retryGuide(status)}.`,
     response: {},
     status,
@@ -32,11 +37,14 @@ const refused = (
   name: string,
   status: 401 | 503,
   reason: string,
-  source: string
+  source: string,
+  code?: "NotRegistered"
 ) =>
   Effect.logInfo("Fleet caller refused").pipe(
     Effect.annotateLogs({ name, reason, source }),
-    Effect.andThen(Effect.fail(fleetRefusal(status, reason, source === "busy")))
+    Effect.andThen(
+      Effect.fail(fleetRefusal(status, reason, source === "busy", code))
+    )
   );
 
 const needsExplicitEntry = (name: string, env: Env) => {
@@ -96,6 +104,18 @@ export const fleetResolver = (
         );
       }
 
+      if (
+        !did.endsWith(".pi.ratking-fleet.invalid") ||
+        !name.value.includes("/")
+      ) {
+        return yield* refused(
+          name.value,
+          401,
+          "fleet admission requires a project and row in the Rat King Pi DID template",
+          "name"
+        );
+      }
+
       const directory = env.FLEET_DIRECTORY;
 
       if (directory === undefined) {
@@ -136,7 +156,8 @@ export const fleetResolver = (
           name.value,
           result.peer.status,
           result.peer.reason,
-          result.source
+          result.source,
+          result.peer.code
         );
       }
 

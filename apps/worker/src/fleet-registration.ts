@@ -1,8 +1,10 @@
 import type { Document } from "@rat-king/mailbox-client/auth";
-import { Context, Effect, Layer } from "effect";
+import { Context, Layer } from "effect";
+import type { Effect } from "effect";
 
-import { fleetUnavailable } from "./fleet-peer.js";
+import { lookupFleetPeer } from "./fleet-peer.js";
 import type { FleetPeerRefused } from "./fleet-peer.js";
+import type { Env } from "./plan-run-object.js";
 
 export class FleetRegistration extends Context.Service<
   FleetRegistration,
@@ -13,12 +15,9 @@ export class FleetRegistration extends Context.Service<
     ) => Effect.Effect<typeof Document.Type, FleetPeerRefused>;
   }
 >()("@mischief/worker/FleetRegistration") {
-  static readonly pending = Layer.succeed(this, {
-    peer: () =>
-      Effect.fail(
-        fleetUnavailable(
-          "Fleet admission is pending Rat King's no-wake registration lookup; keep MISCHIEF_FLEET_ADMISSION off until that contract ships"
-        )
-      ),
-  });
+  static ratKing(env: Env) {
+    return Layer.succeed(this, {
+      peer: (did, name) => lookupFleetPeer(env, did, name),
+    });
+  }
 }

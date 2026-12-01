@@ -27,6 +27,13 @@ const PeerDocument = Schema.fromJsonString(
   Schema.Struct({ document: Schema.Json })
 );
 
+const RatKingError = Schema.fromJsonString(
+  Schema.Struct({
+    error: Schema.String,
+    message: Schema.optionalKey(Schema.String),
+  })
+);
+
 const hasPrivateMember = (value: Schema.Json): boolean => {
   if (
     value === null ||
@@ -49,7 +56,11 @@ const PublicDocument = Schema.Json.check(
 
 export class FleetPeerRefused extends Schema.TaggedError<FleetPeerRefused>()(
   "FleetPeerRefused",
-  { reason: Schema.String, status: Schema.Literals([401, 503]) }
+  {
+    code: Schema.optionalKey(Schema.Literal("NotRegistered")),
+    reason: Schema.String,
+    status: Schema.Literals([401, 503]),
+  }
 ) {}
 
 export const fleetUnavailable = (reason: string) =>
@@ -120,17 +131,30 @@ const signedQuery = Effect.fn("FleetAdmission.query")(function* signedQuery(
     )
   );
 
-  if (response.status === 410) {
-    return yield* fleetUnauthorized("the Rat King name is retired");
-  }
-
-  if (response.status === 404) {
-    return yield* fleetUnauthorized(
-      "Rat King did not find the name or its document"
-    );
-  }
-
   if (response.status !== 200) {
+    const body = yield* response.text.pipe(Effect.mapError(lookupFailed));
+    const error = Schema.decodeOption(RatKingError)(body);
+
+    if (
+      nsid === RESOLVE_NAME &&
+      response.status === 410 &&
+      Option.exists(error, ({ error: name }) => name === "Retired")
+    ) {
+      return yield* fleetUnauthorized("the Rat King name is retired");
+    }
+
+    if (
+      nsid === GET_PEER &&
+      response.status === 404 &&
+      Option.exists(error, ({ error: name }) => name === "NotRegistered")
+    ) {
+      return yield* new FleetPeerRefused({
+        code: "NotRegistered",
+        reason: "Rat King did not find a registered mailbox for the caller",
+        status: 401,
+      });
+    }
+
     return yield* lookupFailed();
   }
 

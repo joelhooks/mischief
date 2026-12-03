@@ -5,12 +5,16 @@ import {
   ServiceAuthFailure,
 } from "@rat-king/mailbox-client/auth";
 import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
-import { Effect, Option } from "effect";
+import { Clock, Effect, Function, Option } from "effect";
 
 import type { FleetRefusalCode } from "./auth-refused.js";
 import { ephemeralClass } from "./ephemeral-name.js";
 import { DEFAULT_ADMISSION_RESERVED_NAMES } from "./fleet-defaults.js";
 import { FLEET_DIRECTORY } from "./fleet-directory-object.js";
+import {
+  fixtureLookupBeforeDeadline,
+  peerWithFixtureBinding,
+} from "./fleet-lookup-evidence.js";
 import type { Env } from "./plan-run-object.js";
 
 const fleetRefusal = (
@@ -80,6 +84,8 @@ export const fleetResolver = (
   env: Env,
   callers: DocumentsValue,
   onResolved: (peer: ResolvedFleetPeer) => void,
+  digest: () => Promise<string | null>,
+  background: (task: Promise<void>) => void | Promise<void>,
   refresh?: number
 ) =>
   documentResolver(
@@ -132,19 +138,22 @@ export const fleetResolver = (
         );
       }
 
-      const result = yield* Effect.tryPromise({
-        catch: () =>
-          fleetRefusal(503, "Mischief's fleet directory did not answer"),
-        try: async () =>
-          await directory
-            .getByName(FLEET_DIRECTORY)
-            .peer(did, name.value, refresh),
-      }).pipe(
-        Effect.timeoutOrElse({
-          duration: 7000,
-          orElse: () =>
-            fleetRefusal(503, "Mischief's fleet directory timed out"),
-        }),
+      const clock = yield* Clock.Clock;
+
+      const result = yield* fixtureLookupBeforeDeadline(
+        async (signal) =>
+          await peerWithFixtureBinding(
+            directory.getByName(FLEET_DIRECTORY),
+            did,
+            name.value,
+            refresh,
+            digest,
+            () => clock.currentTimeMillisUnsafe(),
+            signal
+          ),
+        () => fleetRefusal(503, "Mischief's fleet directory did not answer"),
+        () => fleetRefusal(503, "Mischief's fleet directory timed out")
+      ).pipe(
         Effect.tapError(() =>
           Effect.logInfo("Fleet caller refused").pipe(
             Effect.annotateLogs({
@@ -155,6 +164,20 @@ export const fleetResolver = (
           )
         )
       );
+
+      if (result.confirmEvidence !== undefined) {
+        const confirmation = result.confirmEvidence().catch(Function.constVoid);
+
+        yield* Effect.tryPromise(async () => {
+          await background(confirmation);
+        }).pipe(
+          Effect.catch(() =>
+            Effect.logWarning(
+              "Lookup evidence confirmation could not be scheduled"
+            )
+          )
+        );
+      }
 
       if ("status" in result.peer) {
         return yield* refused(

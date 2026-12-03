@@ -9,6 +9,11 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import type { FleetDirectoryObservation } from "./fleet-directory-mode.js";
+import type {
+  LookupCapture,
+  LookupCaptureAtSend,
+} from "./fleet-lookup-evidence.js";
+import { tagLookupRequest } from "./fleet-lookup-wire.js";
 import type { Env } from "./plan-run-object.js";
 
 export const GET_PEER = "sh.mschf.ratking.mailbox.getPeerDocument";
@@ -79,10 +84,39 @@ const fleetUnauthorized = (reason: string) =>
 
 const lookupFailed = () => fleetUnavailable("Rat King lookup failed");
 
+const classifyLookupFailure = (
+  nsid: string,
+  status: number,
+  tag: string | null
+) => {
+  if (nsid === RESOLVE_NAME && status === 410 && tag === "Retired") {
+    return fleetUnauthorized("the Rat King name is retired");
+  }
+
+  if (nsid === RESOLVE_NAME && status === 409 && tag === "RoleUnresolved") {
+    return fleetUnauthorized("Rat King could not resolve the name directly");
+  }
+
+  if (nsid === GET_PEER && status === 404 && tag === "NotRegistered") {
+    return new FleetPeerRefused({
+      code: "NotRegistered",
+      reason: "Rat King did not find a registered mailbox for the caller",
+      status: 401,
+    });
+  }
+
+  return new FleetPeerRefused({
+    reason: "Rat King lookup failed",
+    status: 503,
+    upstreamStatus: status,
+  });
+};
+
 const signedQuery = Effect.fn("FleetAdmission.query")(function* signedQuery(
   env: Env,
   nsid: string,
-  param: readonly [string, string]
+  param: readonly [string, string],
+  captureAtSend?: LookupCaptureAtSend
 ) {
   const identity = Schema.decodeUnknownOption(IdentityJson)(
     env.MISCHIEF_IDENTITY
@@ -131,67 +165,108 @@ const signedQuery = Effect.fn("FleetAdmission.query")(function* signedQuery(
     )
   );
 
-  const response = yield* HttpClientRequest.get(url.href).pipe(
-    HttpClientRequest.bearerToken(token),
-    HttpClient.execute,
+  const request = HttpClientRequest.get(url.href).pipe(
+    HttpClientRequest.bearerToken(token)
+  );
+
+  const capture = captureAtSend?.();
+  const evidence = capture?.active() === true ? capture : undefined;
+
+  const outbound =
+    evidence === undefined
+      ? request
+      : tagLookupRequest(request, evidence.correlationId, evidence.kind);
+
+  const t0 = evidence === undefined ? null : yield* Clock.currentTimeMillis;
+
+  const response = yield* HttpClient.execute(outbound).pipe(
     Effect.mapError(() =>
       fleetUnavailable("Mischief could not reach Rat King for the lookup")
     )
   );
 
-  if (response.status !== 200) {
-    const body = yield* response.text.pipe(Effect.mapError(lookupFailed));
-    const error = Schema.decodeOption(RatKingError)(body);
+  const body = yield* response.text.pipe(Effect.mapError(lookupFailed));
+  const { status } = response;
 
-    if (
-      nsid === RESOLVE_NAME &&
-      response.status === 410 &&
-      Option.exists(error, ({ error: name }) => name === "Retired")
-    ) {
-      return yield* fleetUnauthorized("the Rat King name is retired");
-    }
+  const tag =
+    status === 200
+      ? null
+      : (Option.getOrUndefined(Schema.decodeOption(RatKingError)(body))
+          ?.error ?? null);
 
-    if (
-      nsid === RESOLVE_NAME &&
-      response.status === 409 &&
-      Option.exists(error, ({ error: name }) => name === "RoleUnresolved")
-    ) {
-      return yield* fleetUnauthorized(
-        "Rat King could not resolve the name directly"
-      );
-    }
-
-    if (
-      nsid === GET_PEER &&
-      response.status === 404 &&
-      Option.exists(error, ({ error: name }) => name === "NotRegistered")
-    ) {
-      return yield* new FleetPeerRefused({
-        code: "NotRegistered",
-        reason: "Rat King did not find a registered mailbox for the caller",
-        status: 401,
-      });
-    }
-
-    return yield* new FleetPeerRefused({
-      reason: "Rat King lookup failed",
-      status: 503,
-      upstreamStatus: response.status,
+  if (evidence !== undefined) {
+    evidence.complete(param[1], {
+      t0,
+      t1: yield* Clock.currentTimeMillis,
+      upstreamStatus: status,
+      upstreamTag: tag,
     });
   }
 
-  return yield* response.text.pipe(Effect.mapError(lookupFailed));
+  return status === 200
+    ? body
+    : yield* classifyLookupFailure(nsid, status, tag);
 });
 
-export const probeProjectedDirectory = Effect.fn("FleetAdmission.probe")(
-  function* probe(env: Env) {
+export const classifiedLookup = <A, E, R>(
+  lookup: (capture: LookupCaptureAtSend | undefined) => Effect.Effect<A, E, R>,
+  captureAtSend: LookupCaptureAtSend | undefined,
+  fallback: Effect.Effect<A, E>
+) => {
+  if (captureAtSend === undefined) {
+    return lookup(undefined).pipe(
+      Effect.timeoutOrElse({ duration: 3000, orElse: () => fallback })
+    );
+  }
+
+  return Effect.suspend(() => {
+    const capture = captureAtSend();
+    let publish: (() => void) | undefined;
+
+    const observe =
+      capture === undefined
+        ? undefined
+        : () => ({
+            ...capture,
+            complete: (...entry: Parameters<LookupCapture["complete"]>) => {
+              publish = () => {
+                capture.complete(...entry);
+              };
+            },
+          });
+
+    const settle = (publishEvidence?: () => void) =>
+      Effect.sync(() => {
+        if (publishEvidence === undefined) {
+          capture?.sendFailed();
+        } else {
+          publishEvidence();
+        }
+      });
+
+    return lookup(observe).pipe(
+      Effect.result,
+      Effect.timeoutOption(3000),
+      Effect.flatMap(
+        Option.match({
+          onNone: () => settle().pipe(Effect.andThen(fallback)),
+          onSome: (result) =>
+            settle(publish).pipe(Effect.andThen(Effect.fromResult(result))),
+        })
+      )
+    );
+  });
+};
+
+const probeDirectory = Effect.fn("FleetAdmission.probe")(
+  function* probe(env: Env, observe?: LookupCaptureAtSend) {
     const random = yield* SecureRandom.SecureRandom.use((service) =>
       service.uuidV4()
     );
 
     const did = `did:web:probe-${random}.pi.ratking-fleet.invalid`;
 
-    return yield* signedQuery(env, GET_PEER, ["did", did]).pipe(
+    return yield* signedQuery(env, GET_PEER, ["did", did], observe).pipe(
       Effect.match({
         onFailure: ({ code, upstreamStatus }): FleetDirectoryObservation => {
           if (code === "NotRegistered") {
@@ -209,15 +284,23 @@ export const probeProjectedDirectory = Effect.fn("FleetAdmission.probe")(
   Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
   Effect.provide(
     Layer.merge(FetchHttpClient.layer, SecureRandom.layerWebCrypto)
-  ),
-  Effect.timeoutOrElse({
-    duration: 3000,
-    orElse: () => Effect.succeed("retryable" as const),
-  })
+  )
 );
 
-export const lookupFleetPeer = Effect.fn("FleetAdmission.lookup")(
-  function* lookupFleetPeer(env: Env, did: string, name: string) {
+export const probeProjectedDirectory = (env: Env, capture?: LookupCapture) =>
+  classifiedLookup(
+    (observe) => probeDirectory(env, observe),
+    capture === undefined ? undefined : () => capture,
+    Effect.succeed<FleetDirectoryObservation>("retryable")
+  );
+
+const lookupPeer = Effect.fn("FleetAdmission.lookup")(
+  function* lookupPeer(
+    env: Env,
+    did: string,
+    name: string,
+    capture?: LookupCaptureAtSend
+  ) {
     const route = yield* signedQuery(env, RESOLVE_NAME, ["name", name]).pipe(
       Effect.flatMap(Schema.decodeEffect(NameRoute)),
       Effect.catchTag("SchemaError", () =>
@@ -236,7 +319,12 @@ export const lookupFleetPeer = Effect.fn("FleetAdmission.lookup")(
       );
     }
 
-    const document = yield* signedQuery(env, GET_PEER, ["did", did]).pipe(
+    const document = yield* signedQuery(
+      env,
+      GET_PEER,
+      ["did", did],
+      capture
+    ).pipe(
       Effect.flatMap(Schema.decodeEffect(PeerDocument)),
       Effect.flatMap(({ document: raw }) =>
         Schema.decodeEffect(PublicDocument)(raw)
@@ -255,9 +343,17 @@ export const lookupFleetPeer = Effect.fn("FleetAdmission.lookup")(
         );
   },
   Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
-  Effect.provide(FetchHttpClient.layer),
-  Effect.timeoutOrElse({
-    duration: 3000,
-    orElse: () => fleetUnavailable("Rat King lookup timed out"),
-  })
+  Effect.provide(FetchHttpClient.layer)
 );
+
+export const lookupFleetPeer = (
+  env: Env,
+  did: string,
+  name: string,
+  capture?: LookupCaptureAtSend
+) =>
+  classifiedLookup(
+    (observe) => lookupPeer(env, did, name, observe),
+    capture,
+    fleetUnavailable("Rat King lookup timed out")
+  );

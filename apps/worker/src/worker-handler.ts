@@ -7,6 +7,16 @@ import { Effect, Layer, Option, Result, Schema } from "effect";
 
 import { serveDeskWake } from "./desk-waker-http.js";
 import { fleetGrants } from "./fleet-defaults.js";
+import {
+  fleetEvidenceNames,
+  serveFleetEvidence,
+} from "./fleet-evidence-http.js";
+import {
+  LOOKUP_OPERATOR_DID,
+  lookupEvidenceConfigured,
+} from "./fleet-lookup-arm.js";
+import type { LookupEvidenceEnv } from "./fleet-lookup-arm.js";
+import { tokenDigestOf } from "./fleet-lookup-evidence.js";
 import { markFleetMail, submissionReachReason } from "./fleet-mail-policy.js";
 import { fleetResolver } from "./fleet-resolver.js";
 import type { ResolvedFleetPeer } from "./fleet-resolver.js";
@@ -26,6 +36,7 @@ import {
   authenticate,
   CachedKeyRejected,
   NSID_PREFIX,
+  serviceAuthRefusal,
 } from "./service-auth.js";
 import type { AuthRefused } from "./service-auth.js";
 import { thinkStatusHttp } from "./think-status-http.js";
@@ -41,11 +52,13 @@ const servicesFor = (
   env: Env,
   callers: DocumentsValue,
   onResolved: (peer: ResolvedFleetPeer) => void,
+  digest: () => Promise<string | null>,
+  background: (task: Promise<void>) => void | Promise<void>,
   refresh?: number
 ) =>
   Layer.merge(
     env.MISCHIEF_FLEET_ADMISSION === "on"
-      ? fleetResolver(env, callers, onResolved, refresh)
+      ? fleetResolver(env, callers, onResolved, digest, background, refresh)
       : staticResolver(callers),
     replayLedger((issuer) => env.SERVICE_TOKENS.getByName(issuer), READ_ONLY)
   );
@@ -126,12 +139,29 @@ const fleetCapabilityRefusal = (
   return null;
 };
 
+const ordinaryAuthRequired = (did: string, capability: string) => {
+  const failure = serviceAuthRefusal(
+    {
+      audience: `${did}#mischief`,
+      authorization: null,
+      lxm: `${NSID_PREFIX}${capability}`,
+    },
+    false,
+    { error: "AuthRequired", status: 401 }
+  );
+
+  return refused(
+    failure instanceof CachedKeyRejected ? failure.refusal : failure
+  );
+};
+
 const admit = async (
   request: Request,
-  env: Env,
+  env: LookupEvidenceEnv,
   did: string,
   callers: DocumentsValue,
-  capability: string
+  capability: string,
+  background: (task: Promise<void>) => void | Promise<void>
 ) => {
   let resolved: ResolvedFleetPeer | undefined;
 
@@ -153,6 +183,11 @@ const admit = async (
             (peer) => {
               resolved = peer;
             },
+            async () =>
+              await tokenDigestOf(
+                request.headers.get("authorization") ?? undefined
+              ),
+            background,
             refresh
           )
         )
@@ -183,6 +218,13 @@ const admit = async (
           : caller.failure
       ),
     };
+  }
+
+  if (
+    caller.success.iss === LOOKUP_OPERATOR_DID &&
+    lookupEvidenceConfigured(env)
+  ) {
+    return { refusal: ordinaryAuthRequired(did, capability) };
   }
 
   if (resolved !== undefined) {
@@ -242,8 +284,23 @@ const VERSION_PATH = "/.well-known/rat-king/version";
 const isVersionRequest = (request: Request) =>
   request.method === "GET" && new URL(request.url).pathname === VERSION_PATH;
 
+const privateEvidenceResponse = async (
+  request: Request,
+  env: LookupEvidenceEnv,
+  did: string,
+  capability: string
+) =>
+  (await serveFleetEvidence(request, env, capability)) ??
+  (lookupEvidenceConfigured(env)
+    ? ordinaryAuthRequired(did, capability)
+    : null);
+
 export default {
-  async fetch(request: Request, env: Env) {
+  async fetch(
+    request: Request,
+    env: LookupEvidenceEnv,
+    ctx?: ExecutionContext
+  ) {
     if (isVersionRequest(request)) {
       return Response.json({
         commit: __BUNDLE_COMMIT__,
@@ -255,6 +312,11 @@ export default {
       env.MISCHIEF_CALLERS ?? ""
     );
 
+    const { pathname } = new URL(request.url);
+
+    const capability =
+      pathname === "/openapi.json" ? "openApi" : pathname.slice(1);
+
     if (
       env.MISCHIEF_DID === undefined ||
       env.MISCHIEF_DID === "" ||
@@ -263,17 +325,32 @@ export default {
       return Response.json({ error: NOT_CONFIGURED }, { status: 503 });
     }
 
-    const { pathname } = new URL(request.url);
+    if (fleetEvidenceNames.has(capability)) {
+      const evidence = await privateEvidenceResponse(
+        request,
+        env,
+        env.MISCHIEF_DID,
+        capability
+      );
 
-    const capability =
-      pathname === "/openapi.json" ? "openApi" : pathname.slice(1);
+      if (evidence !== null) {
+        return evidence;
+      }
+    }
 
     const admission = await admit(
       request,
       env,
       env.MISCHIEF_DID,
       callers.value,
-      capability
+      capability,
+      (task): void | Promise<void> => {
+        if (ctx === undefined) {
+          return task;
+        }
+
+        ctx.waitUntil(task);
+      }
     );
 
     if (admission.refusal !== undefined) {

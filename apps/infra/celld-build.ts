@@ -3,6 +3,7 @@ import type { Declaration } from "@rat-king/alchemy-nest";
 import { Effect, Path, Schema } from "effect";
 
 import { fleetAdmissionVars } from "./fleet-admission-config.ts";
+import { lookupEvidenceVars } from "./lookup-evidence-config.ts";
 import { peonVars } from "./peon-config.ts";
 
 export const INSTANCE = "mischief";
@@ -103,9 +104,17 @@ export const buildWorker = ({
 
     const peons = yield* peonVars;
 
+    const evidence = yield* lookupEvidenceVars({
+      callers,
+      deskWakeSender,
+      mailReach,
+      peonGrants,
+    });
+
     const vars = {
       ...peons,
       ...(yield* fleetAdmissionVars),
+      ...evidence,
       MISCHIEF_CALLERS: callers,
       MISCHIEF_CALLER_THINKS: "40",
       MISCHIEF_DID: did,

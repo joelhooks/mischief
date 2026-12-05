@@ -319,6 +319,100 @@ for (const invalid of [true, false]) {
 }
 
 it.effect(
+  "idle refusals back off to an hourly ceiling and a live lease starts the count over",
+  () =>
+    Effect.gen(function* idleBackoff() {
+      const world = makeWorld();
+
+      yield* world.wake(trigger("first"));
+      yield* world.fire;
+      world.refuseLease("Opt-in required", false);
+
+      for (const [index, minutes] of [5, 20, 60, 60, 60].entries()) {
+        const current = yield* world.fire;
+        const now = yield* Clock.currentTimeMillis;
+
+        expect(current).toMatchObject({
+          alarmAt: now + minutes * 60_000,
+          consecutiveRetryableLeaseRefusals: index + 1,
+          reason: "Opt-in required",
+          state: "reading",
+        });
+        world.reboot();
+      }
+
+      world.setLease(null);
+      const unknown = yield* world.fire;
+      const now = yield* Clock.currentTimeMillis;
+
+      expect(unknown).toMatchObject({
+        alarmAt: now + 3_600_000,
+        consecutiveRetryableLeaseRefusals: 5,
+        reason: "Opt-in required",
+      });
+      world.setLease(true);
+      expect(yield* world.fire).toMatchObject({
+        consecutiveRetryableLeaseRefusals: 0,
+        reason: "",
+        state: "reading",
+      });
+      world.refuseLease("Opt-in required again", false);
+      expect(yield* world.fire).toMatchObject({
+        consecutiveRetryableLeaseRefusals: 1,
+        reason: "Opt-in required again",
+      });
+      expect(world.notices).toEqual([]);
+      expect(world.calls).toEqual(["first"]);
+    })
+);
+
+it.effect(
+  "invalid lease counts survive backoff and terminal failure and clear on a new successful wake",
+  () =>
+    Effect.gen(function* invalidRecovery() {
+      const world = makeWorld();
+
+      yield* world.wake(trigger("first"));
+      yield* world.fire;
+      world.invalidateLease("First bad lease");
+      yield* world.fire;
+      world.invalidateLease("Second bad lease");
+      yield* world.wake(trigger("retry"));
+      expect(yield* world.fire).toMatchObject({
+        consecutiveInvalidLeaseChecks: 2,
+        reason: "Second bad lease",
+        state: "backoff",
+      });
+      world.reboot();
+      world.setReceipt({ reason: "New restore failure", result: "failed" });
+      expect(yield* world.fire).toMatchObject({
+        consecutiveInvalidLeaseChecks: 2,
+        reason: "New restore failure",
+        state: "backoff",
+      });
+      world.setReceipt({
+        permanent: true,
+        reason: "Terminal restore refusal",
+        result: "failed",
+      });
+      expect(yield* world.fire).toMatchObject({
+        consecutiveInvalidLeaseChecks: 2,
+        reason: "Terminal restore refusal",
+        state: "wake-failed",
+      });
+      expect(world.notices).toEqual(["failed:retry"]);
+      yield* world.wake(trigger("recovery"));
+      world.setResult("restored");
+      expect(yield* world.fire).toMatchObject({
+        consecutiveInvalidLeaseChecks: 0,
+        reason: "restored",
+        state: "reading",
+      });
+      expect(world.calls).toEqual(["first", "retry", "retry", "recovery"]);
+    })
+);
+
+it.effect(
   "an explicitly permanent lease refusal stops probing even without pending mail, and fresh mail can wake again",
   () =>
     Effect.gen(function* permanentWithoutTrigger() {
@@ -400,6 +494,60 @@ it.effect(
     })
 );
 
+it.effect(
+  "mail arriving during an idle permanent refusal gets its own wake and truthful failure notice",
+  () =>
+    Effect.gen(function* joinIdleProbe() {
+      const entered = yield* Deferred.make<true>();
+      const release = yield* Deferred.make<true>();
+
+      const world = makeWorld(
+        Effect.void,
+        Deferred.succeed(entered, true).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.asVoid
+        )
+      );
+
+      yield* world.wake(trigger("previous"));
+      yield* world.fire;
+      world.refuseLease("Idle lease refused");
+
+      const probing = yield* world.fire.pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+
+      const joined = yield* world
+        .wake(trigger("joined-idle"))
+        .pipe(Effect.forkChild);
+
+      yield* TestClock.adjust(0);
+      yield* Deferred.succeed(release, true);
+      yield* Fiber.join(probing);
+      yield* Fiber.join(joined);
+
+      expect(world.notices).toEqual([]);
+      expect(yield* world.inspect).toMatchObject({
+        messageId: "joined-idle",
+        state: "waking",
+      });
+      world.setReceipt({
+        permanent: true,
+        reason: "New wake refused",
+        result: "failed",
+      });
+      expect(yield* world.fire).toMatchObject({
+        messageId: "joined-idle",
+        state: "wake-failed",
+      });
+      yield* world.wake(trigger("joined-idle", 23));
+      yield* world.alarm;
+      expect(world.calls).toEqual(["previous", "joined-idle"]);
+      expect(world.notices).toEqual(["failed:joined-idle"]);
+      expect(world.noticeText[0]).toContain("joined-idle");
+      expect(world.noticeText[0]).toContain("New wake refused");
+    })
+);
+
 for (const oldState of ["reading", "wake-failed"] as const) {
   it.effect(
     `a 695a200 ${oldState} row loads without replaying the old trigger`,
@@ -419,11 +567,11 @@ for (const oldState of ["reading", "wake-failed"] as const) {
         };
 
         world.storage.sql.exec(
-          "INSERT INTO desk_waker_state VALUES (1, ?)",
+          "INSERT INTO desk_waker_state (id, value) VALUES (1, ?)",
           JSON.stringify({ desk: oldDesk, name: desk })
         );
         world.storage.sql.exec(
-          "INSERT INTO desk_waker_messages VALUES ('legacy', 1, ?, 0)",
+          "INSERT INTO desk_waker_messages (message_id, seq, recorded_at, started_at) VALUES ('legacy', 1, ?, 0)",
           trigger("legacy").recordedAt
         );
         world.reboot();
@@ -658,6 +806,72 @@ it.effect(
 
       expect(world.notices).toEqual(["churn:wake-6"]);
       expect(world.calls).toHaveLength(9);
+    })
+);
+
+const RefusalHistory = Schema.Array(
+  Schema.Struct({
+    idleAlarm: Schema.Boolean,
+    refused: Schema.Boolean,
+    reboot: Schema.Boolean,
+  })
+).check(Schema.isMaxLength(5));
+
+it.effect.prop(
+  "each admitted fresh trigger is handled or named in a failure notice across alarm and reboot histories",
+  {
+    history: Arbitrary.schema(RefusalHistory),
+  },
+  ({ history }) =>
+    Effect.gen(function* refusalHistory() {
+      const world = makeWorld();
+      const failed: string[] = [];
+      let reading = true;
+
+      yield* world.wake(trigger("initial"));
+      yield* world.fire;
+
+      for (const [index, { idleAlarm, refused, reboot }] of history.entries()) {
+        const id = `fresh-${index}`;
+        world.refuseLease("Permanent lease refusal");
+        world.setReceipt(
+          refused
+            ? {
+                permanent: true,
+                reason: "Permanent restore refusal",
+                result: "failed",
+              }
+            : { reason: "restored", result: "restored" }
+        );
+
+        if (idleAlarm && world.deadline() !== null) {
+          yield* world.fire;
+        }
+
+        yield* world.wake(trigger(id));
+
+        if (reboot) {
+          world.reboot();
+        }
+
+        yield* world.fire;
+        const rejectedByLease: boolean = reading && !idleAlarm;
+        const rejected: boolean = rejectedByLease || refused;
+        reading = !rejected;
+
+        if (rejected) {
+          failed.push(`failed:${id}`);
+        }
+
+        yield* world.wake(trigger(id, 20));
+        expect((yield* world.inspect).state).toBe(
+          rejected ? "wake-failed" : "reading"
+        );
+        expect(world.notices).toEqual(failed);
+        expect(world.calls.filter((call) => call === id)).toHaveLength(
+          rejectedByLease ? 0 : 1
+        );
+      }
     })
 );
 

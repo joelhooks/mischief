@@ -132,23 +132,87 @@ interface LeaseCheck {
   readonly now: number;
 }
 
+const idleRefusalDelay = (count: number) => backoff[count - 1] ?? backoff[2];
+
+const retryLease = (
+  previous: WakerContext["data"],
+  lease: Extract<typeof DeskLease.Type, { reason: string }>,
+  now: number,
+  alarmAt: number
+) => {
+  const { pending } = previous;
+
+  const consecutiveInvalidLeaseChecks =
+    "invalidReceipt" in lease
+      ? (previous.consecutiveInvalidLeaseChecks ?? 0) + 1
+      : 0;
+
+  const consecutiveRetryableLeaseRefusals =
+    "permanent" in lease
+      ? (previous.consecutiveRetryableLeaseRefusals ?? 0) + 1
+      : 0;
+
+  const diagnostic = {
+    consecutiveInvalidLeaseChecks,
+    consecutiveRetryableLeaseRefusals,
+    reason: lease.reason,
+  };
+
+  if (pending === null) {
+    return {
+      context: {
+        data: {
+          ...previous,
+          ...diagnostic,
+          alarmAt:
+            consecutiveRetryableLeaseRefusals === 0
+              ? alarmAt
+              : now + idleRefusalDelay(consecutiveRetryableLeaseRefusals),
+        },
+      },
+      target: "waiting",
+    } as const;
+  }
+
+  return {
+    context: {
+      data: {
+        ...queued(pending.messageId, now + backoff[0]),
+        ...diagnostic,
+        attempts: 1,
+      },
+    },
+    target: "#desk.backoff",
+  } as const;
+};
+
 const checked = (
   previous: WakerContext["data"],
   { checkAt, lease, now }: LeaseCheck
 ) => {
   const { pending } = previous;
-  const data = { ...previous, consecutiveInvalidLeaseChecks: 0 };
+
+  const data = {
+    ...previous,
+    consecutiveInvalidLeaseChecks: 0,
+    consecutiveRetryableLeaseRefusals: 0,
+  };
 
   const alarmAt =
     data.alarmAt !== null && data.alarmAt > now ? data.alarmAt : checkAt;
 
   if (lease === null) {
+    const priorRefusals = previous.consecutiveRetryableLeaseRefusals ?? 0;
+
+    const probeAt =
+      priorRefusals === 0 ? alarmAt : now + idleRefusalDelay(priorRefusals);
+
     return {
       context: {
         data: {
-          ...data,
-          alarmAt,
-          pending: pending === null ? null : { ...pending, probeAt: alarmAt },
+          ...previous,
+          alarmAt: probeAt,
+          pending: pending === null ? null : { ...pending, probeAt },
         },
       },
       target: "waiting",
@@ -157,36 +221,7 @@ const checked = (
 
   if ("permanent" in lease || "invalidReceipt" in lease) {
     if (!("permanent" in lease && lease.permanent)) {
-      const consecutiveInvalidLeaseChecks =
-        "invalidReceipt" in lease
-          ? (previous.consecutiveInvalidLeaseChecks ?? 0) + 1
-          : 0;
-
-      if (pending === null) {
-        return {
-          context: {
-            data: {
-              ...data,
-              alarmAt,
-              consecutiveInvalidLeaseChecks,
-              reason: lease.reason,
-            },
-          },
-          target: "waiting",
-        } as const;
-      }
-
-      return {
-        context: {
-          data: {
-            ...queued(pending.messageId, now + backoff[0]),
-            attempts: 1,
-            consecutiveInvalidLeaseChecks,
-            reason: lease.reason,
-          },
-        },
-        target: "#desk.backoff",
-      } as const;
+      return retryLease(previous, lease, now, alarmAt);
     }
 
     return {
@@ -207,7 +242,7 @@ const checked = (
 
   if (lease.live) {
     return {
-      context: { data: { ...data, alarmAt, pending: null } },
+      context: { data: { ...data, alarmAt, pending: null, reason: "" } },
       target: "waiting",
     } as const;
   }
@@ -220,7 +255,7 @@ const checked = (
   }
 
   return {
-    context: { data: { ...data, alarmAt: null } },
+    context: { data: { ...data, alarmAt: null, reason: "" } },
     target: "#desk.asleep",
   } as const;
 };
@@ -339,6 +374,14 @@ const machine = setupEffect({
                   data: {
                     alarmAt,
                     attempts: waiting ? attempts : attempts + 1,
+                    consecutiveInvalidLeaseChecks:
+                      result === "failed"
+                        ? (context.data.consecutiveInvalidLeaseChecks ?? 0)
+                        : 0,
+                    consecutiveRetryableLeaseRefusals:
+                      result === "failed"
+                        ? (context.data.consecutiveRetryableLeaseRefusals ?? 0)
+                        : 0,
                     messageId,
                     pending: null,
                     ready: ready ?? null,

@@ -83516,6 +83516,7 @@ var DeskInspection = Schema85.Struct({
   alarmAt: Schema85.NullOr(Schema85.Int),
   attempts: Schema85.Int,
   consecutiveInvalidLeaseChecks: Schema85.optionalKey(Schema85.Int),
+  consecutiveRetryableLeaseRefusals: Schema85.optionalKey(Schema85.Int),
   messageId: Schema85.NullOr(DeskMessageId),
   pending: Schema85.NullOr(Schema85.Struct({ messageId: DeskMessageId, probeAt: Schema85.Int })),
   ready: Schema85.NullOr(Schema85.Boolean),

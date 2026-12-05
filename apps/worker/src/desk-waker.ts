@@ -217,16 +217,19 @@ export const deskWaker = ({ alarms, host, notify, storage }: Ports) => {
         checkChurn(name, next.messageId, now);
       }
 
-      const hadWake = desk.state !== "reading" || desk.pending !== null;
+      const refusedMessage =
+        desk.state === "reading"
+          ? (desk.pending?.messageId ?? null)
+          : desk.messageId;
 
       if (
-        hadWake &&
+        refusedMessage !== null &&
         next.state === "wake-failed" &&
         desk.state !== next.state
       ) {
         notice(
-          `failed:${next.messageId}`,
-          `Desk wake failed: ${name} stopped after ${next.attempts} attempt(s). Last result: ${next.reason}. Check the desk host and inspectDeskWake; a new triggering message can start a fresh wake.`
+          `failed:${refusedMessage}`,
+          `Desk wake failed: ${name} stopped for message ${refusedMessage} after ${next.attempts} attempt(s). Last result: ${next.reason}. Check the desk host and inspectDeskWake; a new triggering message can start a fresh wake.`
         );
       }
     });

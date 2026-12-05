@@ -11,9 +11,16 @@ import {
   Schema,
   Tracer,
 } from "effect";
-import { HttpBody, HttpClient, HttpRouter } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpBody,
+  HttpClient,
+  HttpRouter,
+  HttpServer,
+} from "effect/http";
 import { TestClock } from "effect/testing";
 
+import { deskHostClient } from "../../worker/src/desk-host-client.js";
 import {
   asleep,
   DeskHost as WorkerDeskHost,
@@ -68,6 +75,15 @@ it.effect(
       expect((yield* post("id", "Bearer wrong")).status).toBe(401);
       expect((yield* HttpClient.get(`${base}/lease`)).status).toBe(401);
       expect((yield* post("id;id", auth)).status).toBe(400);
+      expect(
+        (yield* HttpClient.post(`${base}/wake`, {
+          headers: { authorization: auth },
+          body: HttpBody.jsonUnsafe({
+            messageId: "id",
+            retryableRefusals: true,
+          }),
+        })).status
+      ).toBe(400);
       expect(
         (yield* post("id", auth, "/v1/desks/sample%2Fdesk%3Bid/wake")).status
       ).toBe(400);
@@ -227,13 +243,13 @@ it.effect(
       );
 
       const request = (id: string) =>
-        DeskHost.use(({ wake }) => wake(desk, id)).pipe(
+        DeskHost.use(({ wake }) => wake(desk, id, true)).pipe(
           Effect.provide(DeskHost.layer(dir).pipe(Layer.provide(restore)))
         );
 
-      const refusedLease = yield* DeskHost.use(({ lease }) => lease(desk)).pipe(
-        Effect.provide(DeskHost.layer(dir).pipe(Layer.provide(restore)))
-      );
+      const refusedLease = yield* DeskHost.use(({ lease }) =>
+        lease(desk, true)
+      ).pipe(Effect.provide(DeskHost.layer(dir).pipe(Layer.provide(restore))));
 
       expect(refusedLease).toEqual({
         permanent: false,
@@ -386,7 +402,7 @@ for (const site of ["lease", "wake", "wake-probe"] as const) {
 
           if (site === "lease") {
             expect(
-              yield* DeskHost.use(({ lease }) => lease(desk)).pipe(
+              yield* DeskHost.use(({ lease }) => lease(desk, true)).pipe(
                 Effect.provide(host)
               )
             ).toEqual(
@@ -399,7 +415,7 @@ for (const site of ["lease", "wake", "wake-probe"] as const) {
 
             expect(
               yield* DeskHost.use(({ wake }) =>
-                wake(desk, `trigger-${kind}`)
+                wake(desk, `trigger-${kind}`, true)
               ).pipe(Effect.provide(host))
             ).toEqual(permanent ? { ...failure, permanent: true } : failure);
           }
@@ -515,7 +531,20 @@ it.effect(
         expect(failure._tag).toBe("BridgeFailure");
         expect(failure).toMatchObject({ status: 502 });
         expect(failure.message).toContain("timed out");
-        expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u);
+        yield* Effect.try({
+          try: () => process.kill(pid, 0),
+          catch: (cause) => ({ cause }),
+        }).pipe(
+          Effect.matchEffect({
+            onFailure: ({ cause }) =>
+              Schema.is(Schema.Struct({ code: Schema.Literal("ESRCH") }))(cause)
+                ? Effect.void
+                : Effect.die(cause),
+            onSuccess: () => Effect.fail("Child still running"),
+          }),
+          Effect.retry({ schedule: Schedule.spaced("20 millis"), times: 100 }),
+          TestClock.withLive
+        );
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 );
@@ -534,8 +563,9 @@ it.effect(
 
       const prefix = "Bearer [redacted] ";
       const suffix = " (Muster permanent=false)";
-      const leaseReason = `${prefix}${"🪤".repeat(512 - prefix.length - suffix.length)}${suffix}`;
-      const restoreReason = `${prefix}${"🧭".repeat(512 - prefix.length - suffix.length)}${suffix}`;
+      const pairs = Math.floor((512 - prefix.length - suffix.length) / 2);
+      const leaseReason = `${prefix}${"🪤".repeat(pairs)}${suffix}`;
+      const restoreReason = `${prefix}${"🧭".repeat(pairs)}${suffix}`;
 
       const readLease = Effect.gen(function* leaseBeforeRetry() {
         const lease = yield* leaseRequest;
@@ -657,8 +687,13 @@ it.effect(
     )
 );
 
+const LegacyDeskLease = Schema.Union([
+  Schema.Struct({ live: Schema.Boolean }),
+  Schema.Struct({ permanent: Schema.Literal(true), reason: Schema.String }),
+]);
+
 it.effect(
-  "unmarked and garbage protocol clients get terminal refusals while version 3 negotiates retry",
+  "legacy and ambiguous headers stay terminal while version 3 and HTTP whitespace negotiate retry",
   () =>
     Effect.gen(function* legacyClient() {
       const dir = yield* FileSystem.FileSystem.use((fs) =>
@@ -667,15 +702,21 @@ it.effect(
 
       yield* serve("false", "wake-probe", dir);
 
-      for (const version of [undefined, "3", "3garbage"]) {
-        const auth = { authorization: headers.authorization };
+      for (const [versions, permanent] of [
+        [[], true],
+        [["3"], false],
+        [["3garbage"], true],
+        [["2", "2"], true],
+        [["2 "], false],
+      ] as const) {
+        const requestHeaders = new Headers({
+          authorization: headers.authorization,
+        });
 
-        const requestHeaders =
-          version === undefined
-            ? auth
-            : { ...auth, "x-desk-wake-protocol": version };
+        for (const version of versions) {
+          requestHeaders.append("x-desk-wake-protocol", version);
+        }
 
-        const permanent = version !== "3";
         const reason = "Muster refused this desk (Muster permanent=false)";
 
         const lease = yield* HttpClient.get(`${base}/lease`, {
@@ -689,7 +730,13 @@ it.effect(
 
         expect(lease.status).toBe(200);
         expect(wake.status).toBe(200);
-        expect(yield* lease.json).toEqual({ permanent, reason });
+        const schema = permanent ? LegacyDeskLease : DeskLease;
+
+        expect(
+          yield* lease.json.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(schema))
+          )
+        ).toEqual({ permanent, reason });
         const failure = { reason, result: "failed" };
         expect(yield* wake.json).toEqual(
           permanent ? { ...failure, permanent: true } : failure
@@ -778,6 +825,70 @@ it.effect(
       }
     }).pipe(
       Effect.provide(NodeServices.layer),
+      Effect.provideService(Tracer.DisablePropagation, true)
+    )
+);
+
+it.effect(
+  "a direct service call defaults to legacy refusals, without a protocol header",
+  () =>
+    Effect.gen(function* serviceDefaults() {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+
+      yield* DeskHost.use((host) =>
+        Effect.gen(function* checkDefaults() {
+          expect(yield* host.lease(desk)).toMatchObject({ permanent: true });
+          expect(yield* host.wake(desk, "legacy")).toMatchObject({
+            permanent: true,
+            result: "failed",
+          });
+          expect(yield* host.lease(desk, true)).toMatchObject({
+            permanent: false,
+          });
+          expect(
+            (yield* host.wake(desk, "modern", true)).permanent
+          ).toBeUndefined();
+        })
+      ).pipe(Effect.provide(bridge("false", "lease", dir)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+);
+
+it.effect(
+  "the Worker client decodes a bad receipt from the real HTTP lease route",
+  () =>
+    Effect.gen(function* invalidOverHttp() {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+
+      yield* serve("malformed", "lease", dir);
+      // @effect-diagnostics-next-line unstableApiUsage:off -- Read the ephemeral loopback listener address for the production client.
+      const { address } = yield* HttpServer.HttpServer;
+      // @effect-diagnostics-next-line unstableApiUsage:off -- Render the loopback listener origin for Fetch.
+      const origin = HttpServer.formatAddress(address);
+
+      // @effect-diagnostics-next-line asyncFunction:off -- The loopback adapter implements the platform fetch Promise boundary.
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const request = new Request(input, init);
+
+        // @effect-diagnostics-next-line globalFetch:off -- Inject the platform Fetch boundary while preserving the real HTTP client and server.
+        return await globalThis.fetch(
+          new Request(new URL(new URL(request.url).pathname, origin), request)
+        );
+      };
+
+      expect(
+        yield* deskHostClient("desk-secret")
+          .leaseLive(desk)
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
+      ).toEqual({
+        invalidReceipt: true,
+        reason:
+          "Restore exited 2 without a valid Muster receipt: [stderr redacted]. Check MISCHIEF_DESK_RESTORE_CMD before retrying the same message id.",
+      });
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer)),
       Effect.provideService(Tracer.DisablePropagation, true)
     )
 );

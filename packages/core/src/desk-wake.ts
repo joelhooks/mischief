@@ -38,6 +38,7 @@ export const DeskInspection = Schema.Struct({
   alarmAt: Schema.NullOr(Schema.Int),
   attempts: Schema.Int,
   consecutiveInvalidLeaseChecks: Schema.optionalKey(Schema.Int),
+  consecutiveRetryableLeaseRefusals: Schema.optionalKey(Schema.Int),
   messageId: Schema.NullOr(DeskMessageId),
   pending: Schema.NullOr(
     Schema.Struct({ messageId: DeskMessageId, probeAt: Schema.Int })

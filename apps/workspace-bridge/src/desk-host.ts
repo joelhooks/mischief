@@ -27,17 +27,17 @@ const describe = (reason: string, suffix = "") => {
     .replaceAll(/\bBearer\s+\S+/giu, "Bearer [redacted]");
 
   const limit = 512 - suffix.length;
-  const prefix: string[] = [];
+  let prefix = "";
 
   for (const point of safe) {
-    if (prefix.length === limit) {
+    if (prefix.length + point.length > limit) {
       break;
     }
 
-    prefix.push(point);
+    prefix += point;
   }
 
-  return `${prefix.join("")}${suffix}`;
+  return `${prefix}${suffix}`;
 };
 
 const describeReceipt = ({ permanent, reason, result }: RestoreReceipt) => {
@@ -122,7 +122,7 @@ export class DeskHost extends Context.Service<
             if (result === "refused") {
               return {
                 permanent:
-                  retryableRefusals === false || receipt.permanent !== false,
+                  retryableRefusals !== true || receipt.permanent !== false,
                 reason: describeReceipt(receipt),
               };
             }
@@ -141,11 +141,11 @@ export class DeskHost extends Context.Service<
               Effect.catchTag("InvalidRestoreReceipt", ({ message }) => {
                 const reason = describe(message);
 
-                return retryableRefusals === false
-                  ? Effect.fail(refusal(reason, 502))
-                  : Effect.succeed(
+                return retryableRefusals === true
+                  ? Effect.succeed(
                       DeskLease.make({ invalidReceipt: true, reason })
-                    );
+                    )
+                  : Effect.fail(refusal(reason, 502));
               })
             )
         );
@@ -253,7 +253,7 @@ export class DeskHost extends Context.Service<
               messageId,
               file,
               prior !== null,
-              retryableRefusals !== false
+              retryableRefusals === true
             );
 
             if (result.result !== "failed") {

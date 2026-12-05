@@ -257,6 +257,7 @@ it.effect(
       });
       const refused = yield* request("probe-refused");
       expect(refused).toEqual({
+        permanent: false,
         ready: false,
         reason: "Machine not opted in (Muster permanent=false)",
         result: "failed",
@@ -418,7 +419,7 @@ for (const site of ["lease", "wake", "wake-probe"] as const) {
               yield* DeskHost.use(({ wake }) =>
                 wake(desk, `trigger-${kind}`, true)
               ).pipe(Effect.provide(host))
-            ).toEqual(permanent ? { ...failure, permanent: true } : failure);
+            ).toEqual(invalidReceipt ? failure : { ...failure, permanent });
           }
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -622,6 +623,12 @@ it.effect(
         expect(state).toMatchObject({
           attempts: attempt + 1,
           messageId: "trigger",
+          lastRefusal: {
+            messageId: "trigger",
+            name: desk,
+            permanent: false,
+            reason: attempt === 0 ? leaseReason : restoreReason,
+          },
           reason: attempt === 0 ? leaseReason : restoreReason,
           state: attempt === 3 ? "wake-failed" : "backoff",
         });
@@ -738,10 +745,11 @@ it.effect(
             Effect.flatMap(Schema.decodeUnknownEffect(schema))
           )
         ).toEqual({ permanent, reason });
-        const failure = { reason, result: "failed" };
-        expect(yield* wake.json).toEqual(
-          permanent ? { ...failure, permanent: true } : failure
-        );
+        expect(yield* wake.json).toEqual({
+          permanent,
+          reason,
+          result: "failed",
+        });
       }
     }).pipe(
       Effect.scoped,
@@ -847,9 +855,9 @@ it.effect(
           expect(yield* host.lease(desk, true)).toMatchObject({
             permanent: false,
           });
-          expect(
-            (yield* host.wake(desk, "modern", true)).permanent
-          ).toBeUndefined();
+          expect((yield* host.wake(desk, "modern", true)).permanent).toBe(
+            false
+          );
         })
       ).pipe(Effect.provide(bridge("false", "lease", dir)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))

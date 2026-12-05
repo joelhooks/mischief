@@ -1,7 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import type { DeskLease, DeskWakeResult } from "@mischief/core/desk-wake";
 import { nodeSqlStorage } from "@mischief/plan-run/node";
-import { Clock, Deferred, Effect, Fiber, Schema } from "effect";
+import { Clock, Deferred, Effect, Fiber, Logger, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
@@ -266,6 +266,12 @@ it.effect(
       expect(yield* world.fire).toMatchObject({
         alarmAt: null,
         attempts: 1,
+        lastRefusal: {
+          messageId: "refused-probe",
+          name: desk,
+          permanent: true,
+          reason: "Machine not opted in",
+        },
         messageId: "refused-probe",
         pending: null,
         reason: "Machine not opted in",
@@ -454,6 +460,120 @@ it.effect(
         state: "reading",
       });
       expect(world.calls).toEqual(["first", "retry", "retry", "recovery"]);
+    })
+);
+
+it.effect(
+  "an idle permanent refusal persists across reboot and live checks and logs exactly once without a notice",
+  () => {
+    const logs: unknown[] = [];
+
+    return Effect.gen(function* durableRefusal() {
+      const world = makeWorld();
+
+      const receipt = {
+        messageId: null,
+        name: desk,
+        permanent: true,
+        reason: "Row is closed",
+      };
+
+      yield* world.wake(trigger("old"));
+      yield* world.fire;
+      world.refuseLease(receipt.reason);
+      expect(yield* world.fire).toMatchObject({
+        lastRefusal: receipt,
+        state: "wake-failed",
+      });
+      world.reboot();
+      yield* world.alarm;
+      expect(yield* world.inspect).toMatchObject({ lastRefusal: receipt });
+      expect(world.notices).toEqual([]);
+
+      yield* world.wake(trigger("new"));
+      yield* world.fire;
+      world.setLease(true);
+      expect(yield* world.fire).toMatchObject({
+        lastRefusal: receipt,
+        state: "reading",
+      });
+      expect(logs).toEqual([{ event: "desk-wake-refusal", ...receipt }]);
+      expect(world.calls).toEqual(["old", "new"]);
+      expect(world.notices).toEqual([]);
+    }).pipe(
+      Effect.provide(
+        Logger.layer([
+          Logger.formatStructured.pipe(
+            Logger.map(({ message }) => {
+              if (
+                Schema.is(
+                  Schema.Struct({ event: Schema.Literal("desk-wake-refusal") })
+                )(message)
+              ) {
+                logs.push(message);
+              }
+
+              return message;
+            })
+          ),
+        ])
+      )
+    );
+  }
+);
+
+it.effect(
+  "the latest retryable refusal is inspectable for idle, pending lease and restore probes",
+  () =>
+    Effect.gen(function* retryableRefusals() {
+      const world = makeWorld();
+
+      yield* world.wake(trigger("old"));
+      yield* world.fire;
+      world.refuseLease("Idle opt-out", false);
+      expect(yield* world.fire).toMatchObject({
+        lastRefusal: {
+          messageId: null,
+          name: desk,
+          permanent: false,
+          reason: "Idle opt-out",
+        },
+      });
+
+      yield* world.wake(trigger("next"));
+      world.refuseLease("Pending opt-out", false);
+      expect(yield* world.fire).toMatchObject({
+        lastRefusal: {
+          messageId: "next",
+          name: desk,
+          permanent: false,
+          reason: "Pending opt-out",
+        },
+      });
+
+      world.setReceipt({
+        permanent: false,
+        reason: "Restore opt-out",
+        result: "failed",
+      });
+      expect(yield* world.fire).toMatchObject({
+        lastRefusal: {
+          messageId: "next",
+          name: desk,
+          permanent: false,
+          reason: "Restore opt-out",
+        },
+      });
+      world.setResult("failed");
+      expect(yield* world.fire).toMatchObject({
+        lastRefusal: {
+          messageId: "next",
+          name: desk,
+          permanent: false,
+          reason: "Restore opt-out",
+        },
+        reason: "failed",
+      });
     })
 );
 
@@ -777,6 +897,12 @@ it.effect(
       expect(yield* world.fire).toMatchObject({
         alarmAt: null,
         attempts: 1,
+        lastRefusal: {
+          messageId: "refused",
+          name: desk,
+          permanent: true,
+          reason: "Row is closed (Muster permanent=true)",
+        },
         messageId: "refused",
         reason: "Row is closed (Muster permanent=true)",
         state: "wake-failed",

@@ -54,13 +54,12 @@ const resultOf = (receipt: RestoreReceipt, retryableRefusals: boolean) => {
   const { ready, result } = receipt;
 
   if (result === "refused") {
-    const failure = { ready, reason, result: "failed" } satisfies Wake;
-
-    return DeskWakeResult.make(
-      retryableRefusals && receipt.permanent === false
-        ? failure
-        : { ...failure, permanent: true }
-    );
+    return DeskWakeResult.make({
+      permanent: !retryableRefusals || receipt.permanent !== false,
+      ready,
+      reason,
+      result: "failed",
+    });
   }
 
   if (result === "failed" && receipt.reason === "wake in progress") {

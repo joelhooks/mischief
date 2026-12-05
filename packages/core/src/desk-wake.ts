@@ -19,7 +19,7 @@ export const DeskWakeBody = Schema.Struct({ messageId: DeskMessageId });
 
 export const DeskWakeResult = Schema.Struct({
   inProgress: Schema.optionalKey(Schema.Literal(true)),
-  permanent: Schema.optionalKey(Schema.Literal(true)),
+  permanent: Schema.optionalKey(Schema.Boolean),
   ready: Schema.optional(Schema.Boolean),
   reason: Schema.String,
   result: Schema.Literals(["restored", "lost", "failed"]),
@@ -39,6 +39,14 @@ export const DeskInspection = Schema.Struct({
   attempts: Schema.Int,
   consecutiveInvalidLeaseChecks: Schema.optionalKey(Schema.Int),
   consecutiveRetryableLeaseRefusals: Schema.optionalKey(Schema.Int),
+  lastRefusal: Schema.optionalKey(
+    Schema.Struct({
+      messageId: Schema.NullOr(DeskMessageId),
+      name: DeskName,
+      permanent: Schema.Boolean,
+      reason: Schema.String,
+    })
+  ),
   messageId: Schema.NullOr(DeskMessageId),
   pending: Schema.NullOr(
     Schema.Struct({ messageId: DeskMessageId, probeAt: Schema.Int })

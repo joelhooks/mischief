@@ -234,6 +234,15 @@ export const deskWaker = ({ alarms, host, notify, storage }: Ports) => {
       }
     });
 
+    const { lastRefusal } = next;
+
+    const newPermanentRefusal =
+      lastRefusal?.permanent === true && lastRefusal !== desk.lastRefusal;
+
+    if (newPermanentRefusal) {
+      yield* Effect.logInfo({ event: "desk-wake-refusal", ...lastRefusal });
+    }
+
     const pending = yield* Schema.decodeUnknownEffect(Schema.Array(Notice))(
       sql
         .exec("SELECT key, text FROM desk_waker_notices ORDER BY rowid LIMIT 2")
@@ -241,7 +250,10 @@ export const deskWaker = ({ alarms, host, notify, storage }: Ports) => {
     ).pipe(Effect.orDie);
 
     for (const { key, text } of pending) {
-      yield* Effect.logWarning(text);
+      if (!newPermanentRefusal || key !== `failed:${lastRefusal.messageId}`) {
+        yield* Effect.logWarning(text);
+      }
+
       yield* notify(key, name, text);
       sql.exec("DELETE FROM desk_waker_notices WHERE key = ?", key);
     }

@@ -2,6 +2,7 @@ import type { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
 import { Context, Effect, Layer, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { InvalidRestoreReceipt } from "./invalid-restore-receipt.js";
 import { refusal } from "./protocol.js";
 import { collectBytes } from "./runner.js";
 
@@ -22,7 +23,7 @@ export class Restore extends Context.Service<
     readonly run: (
       name: string,
       messageId?: string
-    ) => Effect.Effect<RestoreReceipt, BridgeFailure>;
+    ) => Effect.Effect<RestoreReceipt, BridgeFailure | InvalidRestoreReceipt>;
   }
 >()("@mischief/workspace-bridge/DeskRestore") {}
 
@@ -121,11 +122,11 @@ export const restoreCommand = (
           const receipt = yield* Schema.decodeUnknownEffect(
             Schema.fromJsonString(Receipt)
           )(line).pipe(
-            Effect.mapError(() =>
-              refusal(
-                `Restore exited ${exit} without a valid receipt: ${redactStderr(stderr)}. Check MISCHIEF_DESK_RESTORE_CMD and retry.`,
-                502
-              )
+            Effect.mapError(
+              () =>
+                new InvalidRestoreReceipt({
+                  message: `Restore exited ${exit} without a valid Muster receipt: ${redactStderr(stderr)}. Check MISCHIEF_DESK_RESTORE_CMD before starting a new wake.`,
+                })
             )
           );
 
@@ -135,10 +136,10 @@ export const restoreCommand = (
             receipt.name !== name ||
             (!dryRun && receipt.messageId !== messageId)
           ) {
-            return yield* refusal(
-              "Restore receipt did not match the command exit, desk or message id. Check the Muster version and retry.",
-              502
-            );
+            return yield* new InvalidRestoreReceipt({
+              message:
+                "Restore receipt did not match the command exit, desk or message id. Check the Muster version and journal before starting a new wake.",
+            });
           }
 
           return receipt;

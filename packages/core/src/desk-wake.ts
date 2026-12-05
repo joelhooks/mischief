@@ -23,7 +23,7 @@ export const DeskWakeResult = Schema.Struct({
 
 export const DeskLease = Schema.Union([
   Schema.Struct({ live: Schema.Boolean }),
-  Schema.Struct({ permanent: Schema.Literal(true), reason: Schema.String }),
+  Schema.Struct({ permanent: Schema.Boolean, reason: Schema.String }),
 ]);
 
 export const DeskInspection = Schema.Struct({

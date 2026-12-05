@@ -1,6 +1,7 @@
 import { NodeHttpServer, NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { Effect, FileSystem, Layer, Redacted, Tracer } from "effect";
+import { DeskLease } from "@mischief/core/desk-wake";
+import { Effect, FileSystem, Layer, Redacted, Schema, Tracer } from "effect";
 import { HttpBody, HttpClient, HttpRouter } from "effect/http";
 
 import { deskHostRoutes } from "../src/desk-host-http.js";
@@ -133,7 +134,7 @@ it.effect(
 );
 
 it.effect(
-  "does not cache refused or in-flight restore outcomes and retries the original Muster id",
+  "keeps an opted-out machine refusal retryable and does not cache refused or in-flight outcomes",
   () =>
     Effect.gen(function* musterVerdicts() {
       const dir = yield* FileSystem.FileSystem.use((fs) =>
@@ -220,12 +221,11 @@ it.effect(
       );
 
       expect(refusedLease).toEqual({
-        permanent: true,
+        permanent: false,
         reason: "Machine not opted in (Muster permanent=false)",
       });
       const refused = yield* request("probe-refused");
       expect(refused).toEqual({
-        permanent: true,
         ready: false,
         reason: "Machine not opted in (Muster permanent=false)",
         result: "failed",
@@ -264,6 +264,100 @@ it.effect(
       ]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 );
+
+const refusalCommand = `
+const [kind, site, ...args] = process.argv.slice(1);
+const name = args[args.indexOf('--name') + 1];
+const probe = args[0] === '--dry-run';
+const messageId = probe ? null : args[args.indexOf('--message-id') + 1];
+if (site === 'wake' && probe) {
+  console.log(JSON.stringify({name, messageId, reason: null, result: 'restored'}));
+} else {
+  const receipt = {name, messageId, reason: 'Muster refused this desk', result: 'refused'};
+  if (kind === 'garbage') receipt.permanent = 'false';
+  else if (kind === 'unknown') receipt.result = 'maybe';
+  else if (kind !== 'missing' && kind !== 'malformed') receipt.permanent = JSON.parse(kind);
+  console.log(kind === 'malformed' ? '{' : JSON.stringify(receipt));
+  process.exitCode = 2;
+}`;
+
+for (const site of ["lease", "wake"] as const) {
+  it.live(
+    `${site}: retries only explicit false and stops on missing, null, or invalid Muster receipts`,
+    () =>
+      Effect.gen(function* refusalBoundary() {
+        const dir = yield* FileSystem.FileSystem.use((fs) =>
+          fs.makeTempDirectoryScoped()
+        );
+
+        for (const kind of [
+          "true",
+          "false",
+          "missing",
+          "null",
+          "garbage",
+          "unknown",
+          "malformed",
+        ]) {
+          const host = DeskHost.layer(dir).pipe(
+            Layer.provide(
+              restoreCommand(
+                [process.execPath, "-e", refusalCommand, "--", kind, site],
+                12
+              )
+            )
+          );
+
+          const reason = ["garbage", "unknown", "malformed"].includes(kind)
+            ? "Restore exited 2 without a valid Muster receipt: [stderr redacted]. Check MISCHIEF_DESK_RESTORE_CMD before starting a new wake."
+            : `Muster refused this desk (Muster permanent=${kind})`;
+
+          if (site === "lease") {
+            expect(
+              yield* DeskHost.use(({ lease }) => lease(desk)).pipe(
+                Effect.provide(host)
+              )
+            ).toEqual({
+              permanent: kind !== "false",
+              reason,
+            });
+          } else {
+            const failure = { reason, result: "failed" };
+
+            expect(
+              yield* DeskHost.use(({ wake }) =>
+                wake(desk, `trigger-${kind}`)
+              ).pipe(Effect.provide(host))
+            ).toEqual(
+              kind === "false" ? failure : { ...failure, permanent: true }
+            );
+          }
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  );
+}
+
+it("reads old lease refusals but an old decoder rejects a retryable refusal", () => {
+  const oldLease = Schema.Union([
+    Schema.Struct({ live: Schema.Boolean }),
+    Schema.Struct({ permanent: Schema.Literal(true), reason: Schema.String }),
+  ]);
+
+  const oldRefusal = { permanent: true, reason: "Row is closed" };
+  const newRefusal = { permanent: false, reason: "Machine not opted in" };
+
+  expect(Schema.decodeSync(DeskLease)(oldRefusal)).toEqual(oldRefusal);
+  expect(Schema.decodeSync(DeskLease)(newRefusal)).toEqual(newRefusal);
+  expect(() => Schema.decodeUnknownSync(oldLease)(newRefusal)).toThrow();
+
+  for (const invalid of [
+    { reason: "missing" },
+    { permanent: null, reason: "null" },
+    { permanent: "false", reason: "garbage" },
+  ]) {
+    expect(() => Schema.decodeUnknownSync(DeskLease)(invalid)).toThrow();
+  }
+});
 
 const command = `
 const args = process.argv.slice(1);

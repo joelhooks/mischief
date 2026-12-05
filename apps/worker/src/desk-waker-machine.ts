@@ -52,7 +52,7 @@ const MINUTE = 60_000;
 
 export const LEASE_INTERVAL = 5 * MINUTE;
 
-const backoff = [5 * MINUTE, 20 * MINUTE, 60 * MINUTE];
+const backoff = [5 * MINUTE, 20 * MINUTE, 60 * MINUTE] as const;
 
 export const asleep: DeskState = {
   alarmAt: null,
@@ -155,6 +155,26 @@ const checked = (
   }
 
   if ("permanent" in lease) {
+    if (!lease.permanent) {
+      if (pending === null) {
+        return {
+          context: { data: { ...data, alarmAt, reason: lease.reason } },
+          target: "waiting",
+        } as const;
+      }
+
+      return {
+        context: {
+          data: {
+            ...queued(pending.messageId, now + backoff[0]),
+            attempts: 1,
+            reason: lease.reason,
+          },
+        },
+        target: "#desk.backoff",
+      } as const;
+    }
+
     return {
       context: {
         data: {

@@ -117,7 +117,15 @@ export const restoreCommand = (
             );
           }
 
-          const line = new TextDecoder().decode(stdout).trim();
+          const output = new TextDecoder().decode(stdout);
+          const line = output.trim();
+
+          if (line === "" || !output.endsWith("\n")) {
+            return yield* refusal(
+              `Restore transport exited ${exit} without a complete receipt line: ${redactStderr(stderr)}. Check the remote Muster journal and retry the same message id.`,
+              502
+            );
+          }
 
           const receipt = yield* Schema.decodeUnknownEffect(
             Schema.fromJsonString(Receipt)
@@ -161,7 +169,7 @@ export const restoreCommand = (
         Effect.catchTag("PlatformError", () =>
           Effect.fail(
             refusal(
-              "Desk restore command could not start. Check MISCHIEF_DESK_RESTORE_CMD and retry.",
+              "Desk restore command could not run to completion. Check MISCHIEF_DESK_RESTORE_CMD and retry the same message id.",
               502
             )
           )

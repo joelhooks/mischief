@@ -22,18 +22,21 @@ const Receipt = Schema.Struct({
 
 type Wake = typeof DeskWakeResult.Type;
 
-const describe = (reason: string) =>
-  reason
+const describe = (reason: string, suffix = "") => {
+  const safe = reason
     .replaceAll(/[\r\n\t]+/gu, " ")
-    .replaceAll(/\bBearer\s+\S+/giu, "Bearer [redacted]")
-    .slice(0, 512);
+    .replaceAll(/\bBearer\s+\S+/giu, "Bearer [redacted]");
+
+  return `${safe.slice(0, 512 - suffix.length)}${suffix}`;
+};
 
 const describeReceipt = ({ permanent, reason, result }: RestoreReceipt) => {
-  const message = describe(reason ?? `Muster reported ${result}`);
+  const suffix =
+    result === "refused" || (permanent !== undefined && permanent !== null)
+      ? ` (Muster permanent=${permanent === undefined ? "missing" : permanent})`
+      : "";
 
-  return result === "refused" || (permanent !== undefined && permanent !== null)
-    ? `${message} (Muster permanent=${permanent === undefined ? "missing" : permanent})`
-    : message;
+  return describe(reason ?? `Muster reported ${result}`, suffix);
 };
 
 const resultOf = (receipt: RestoreReceipt) => {
@@ -119,7 +122,7 @@ export class DeskHost extends Context.Service<
             return { live: result === "alreadyLive" };
           },
           Effect.catchTag("InvalidRestoreReceipt", ({ message }) =>
-            Effect.succeed({ permanent: true, reason: message })
+            Effect.succeed({ permanent: true, reason: describe(message) })
           )
         );
 
@@ -187,7 +190,7 @@ export class DeskHost extends Context.Service<
               Effect.succeed(
                 DeskWakeResult.make({
                   permanent: true,
-                  reason: message,
+                  reason: describe(message),
                   result: "failed",
                 })
               ),

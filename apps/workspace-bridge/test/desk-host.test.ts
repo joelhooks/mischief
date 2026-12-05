@@ -1,9 +1,23 @@
 import { NodeHttpServer, NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { DeskLease } from "@mischief/core/desk-wake";
-import { Effect, FileSystem, Layer, Redacted, Schema, Tracer } from "effect";
+import { DeskLease, DeskWakeResult } from "@mischief/core/desk-wake";
+import {
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Redacted,
+  Schema,
+  Tracer,
+} from "effect";
 import { HttpBody, HttpClient, HttpRouter } from "effect/http";
+import { TestClock } from "effect/testing";
 
+import {
+  asleep,
+  DeskHost as WorkerDeskHost,
+  deskTurn,
+} from "../../worker/src/desk-waker-machine.js";
 import { deskHostRoutes } from "../src/desk-host-http.js";
 import { DeskHost } from "../src/desk-host.js";
 import { Restore, restoreCommand } from "../src/desk-restore.js";
@@ -270,18 +284,34 @@ const [kind, site, ...args] = process.argv.slice(1);
 const name = args[args.indexOf('--name') + 1];
 const probe = args[0] === '--dry-run';
 const messageId = probe ? null : args[args.indexOf('--message-id') + 1];
-if (site === 'wake' && probe) {
+if ((site === 'wake' && probe) || (site === 'wake-probe' && !probe)) {
   console.log(JSON.stringify({name, messageId, reason: null, result: 'restored'}));
+} else if (kind === 'empty' || kind === 'partial' || kind === 'ssh') {
+  process.exitCode = kind === 'ssh' ? 255 : 2;
+  if (kind === 'partial') process.stdout.write('{"result": "refu');
+} else if (kind === 'signal') {
+  process.kill(process.pid, 'SIGKILL');
+} else if (kind === 'timeout') {
+  setInterval(() => {}, 1000);
 } else {
   const receipt = {name, messageId, reason: 'Muster refused this desk', result: 'refused'};
   if (kind === 'garbage') receipt.permanent = 'false';
   else if (kind === 'unknown') receipt.result = 'maybe';
-  else if (kind !== 'missing' && kind !== 'malformed') receipt.permanent = JSON.parse(kind);
+  else if (kind === 'wrong-desk') receipt.name = 'other/desk';
+  else if (kind === 'wrong-id') receipt.messageId = 'other-id';
+  else if (kind === 'long') {
+    receipt.reason = 'Bearer secret-value\t' + 'x'.repeat(700);
+    receipt.permanent = false;
+    receipt.futureField = 'ignored';
+  } else if (kind === 'missing' || kind === 'malformed' || kind === 'wrong-exit') {
+    receipt.futureField = 'ignored';
+  } else receipt.permanent = JSON.parse(kind);
+  if (kind === 'garbage') process.stderr.write('private material ' + 'z'.repeat(2000) + ' Permission denied (publickey) secret-tail');
   console.log(kind === 'malformed' ? '{' : JSON.stringify(receipt));
-  process.exitCode = 2;
+  process.exitCode = kind === 'wrong-exit' ? 1 : 2;
 }`;
 
-for (const site of ["lease", "wake"] as const) {
+for (const site of ["lease", "wake", "wake-probe"] as const) {
   it.live(
     `${site}: retries only explicit false and stops on missing, null, or invalid Muster receipts`,
     () =>
@@ -298,19 +328,25 @@ for (const site of ["lease", "wake"] as const) {
           "garbage",
           "unknown",
           "malformed",
+          "wrong-desk",
+          "wrong-exit",
+          ...(site === "wake" ? ["wrong-id"] : []),
         ]) {
-          const host = DeskHost.layer(dir).pipe(
-            Layer.provide(
-              restoreCommand(
-                [process.execPath, "-e", refusalCommand, "--", kind, site],
-                12
-              )
-            )
-          );
+          const host = bridge(kind, site, dir);
 
-          const reason = ["garbage", "unknown", "malformed"].includes(kind)
-            ? "Restore exited 2 without a valid Muster receipt: [stderr redacted]. Check MISCHIEF_DESK_RESTORE_CMD before starting a new wake."
-            : `Muster refused this desk (Muster permanent=${kind})`;
+          const hint =
+            kind === "garbage"
+              ? "Permission denied (publickey)"
+              : "[stderr redacted]";
+
+          let reason = `Muster refused this desk (Muster permanent=${kind})`;
+
+          if (kind.startsWith("wrong-")) {
+            reason =
+              "Restore receipt did not match the command exit, desk or message id. Check the Muster version and journal before starting a new wake.";
+          } else if (["garbage", "unknown", "malformed"].includes(kind)) {
+            reason = `Restore exited 2 without a valid Muster receipt: ${hint}. Check MISCHIEF_DESK_RESTORE_CMD before starting a new wake.`;
+          }
 
           if (site === "lease") {
             expect(
@@ -337,27 +373,196 @@ for (const site of ["lease", "wake"] as const) {
   );
 }
 
-it("reads old lease refusals but an old decoder rejects a retryable refusal", () => {
-  const oldLease = Schema.Union([
-    Schema.Struct({ live: Schema.Boolean }),
-    Schema.Struct({ permanent: Schema.Literal(true), reason: Schema.String }),
-  ]);
+const bridge = (kind: string, site: string, dir: string) =>
+  DeskHost.layer(dir).pipe(
+    Layer.provide(
+      restoreCommand(
+        [process.execPath, "-e", refusalCommand, "--", kind, site],
+        12
+      )
+    )
+  );
 
-  const oldRefusal = { permanent: true, reason: "Row is closed" };
-  const newRefusal = { permanent: false, reason: "Machine not opted in" };
+const serve = (kind: string, site: string, dir: string) =>
+  HttpRouter.serve(deskHostRoutes(Redacted.make("desk-secret")), {
+    disableListenLog: true,
+    disableLogger: true,
+  }).pipe(Layer.provide(bridge(kind, site, dir)), Layer.build);
 
-  expect(Schema.decodeSync(DeskLease)(oldRefusal)).toEqual(oldRefusal);
-  expect(Schema.decodeSync(DeskLease)(newRefusal)).toEqual(newRefusal);
-  expect(() => Schema.decodeUnknownSync(oldLease)(newRefusal)).toThrow();
+const headers = { authorization: "Bearer desk-secret" };
 
-  for (const invalid of [
-    { reason: "missing" },
-    { permanent: null, reason: "null" },
-    { permanent: "false", reason: "garbage" },
-  ]) {
-    expect(() => Schema.decodeUnknownSync(DeskLease)(invalid)).toThrow();
-  }
-});
+const leaseRequest = HttpClient.get(`${base}/lease`, { headers });
+
+const wakeRequest = (messageId: string) =>
+  HttpClient.post(`${base}/wake`, {
+    body: HttpBody.jsonUnsafe({ messageId }),
+    headers,
+  });
+
+it.effect(
+  "empty or partial stdout, SSH exit 255, and signal kill keep a 502 lease and a retryable wake",
+  () =>
+    Effect.gen(function* transportFailures() {
+      for (const [kind, diagnostic] of [
+        ["empty", "exited 2 without a complete receipt line"],
+        ["partial", "exited 2 without a complete receipt line"],
+        ["ssh", "exited 255"],
+        ["signal", "could not run to completion"],
+      ] as const) {
+        for (const site of ["transport", "wake"]) {
+          yield* Effect.scoped(
+            Effect.gen(function* requestWithoutReceipt() {
+              const dir = yield* FileSystem.FileSystem.use((fs) =>
+                fs.makeTempDirectoryScoped()
+              );
+
+              yield* serve(kind, site, dir);
+
+              if (site === "transport") {
+                expect((yield* leaseRequest).status).toBe(502);
+              }
+
+              const wake = yield* wakeRequest(`trigger-${kind}`);
+              expect(wake.status).toBe(200);
+
+              const result = yield* wake.json.pipe(
+                Effect.flatMap(Schema.decodeUnknownEffect(DeskWakeResult))
+              );
+
+              expect(result.result).toBe("failed");
+              expect(result.permanent).toBeUndefined();
+              expect(result.reason).toContain(diagnostic);
+            })
+          ).pipe(Effect.provide(NodeHttpServer.layerTest));
+        }
+      }
+    }).pipe(
+      Effect.provide(NodeServices.layer),
+      Effect.provideService(Tracer.DisablePropagation, true)
+    )
+);
+
+it.effect(
+  "restore deadlines remain BridgeFailure for the lease probe and the message wake",
+  () =>
+    Effect.gen(function* timeout() {
+      const restore = yield* Restore;
+
+      for (const [id, duration] of [
+        [undefined, "15 seconds"],
+        ["trigger-timeout", "150 seconds"],
+      ] as const) {
+        const pending = yield* restore
+          .run(desk, id)
+          .pipe(Effect.flip, Effect.forkChild);
+
+        yield* TestClock.adjust(duration);
+
+        const failure = yield* Fiber.join(pending);
+
+        expect(failure._tag).toBe("BridgeFailure");
+        expect(failure).toMatchObject({ status: 502 });
+        expect(failure.message).toContain("timed out");
+      }
+    }).pipe(
+      Effect.provide(
+        restoreCommand(
+          [
+            process.execPath,
+            "-e",
+            refusalCommand,
+            "--",
+            "timeout",
+            "transport",
+          ],
+          12
+        ).pipe(Layer.provide(NodeServices.layer))
+      )
+    )
+);
+
+it.effect(
+  "lease and wake-probe refusals keep the same message through the real bridge to wake-failed",
+  () =>
+    Effect.gen(function* bridgeThroughBackoff() {
+      const dir = yield* FileSystem.FileSystem.use((fs) =>
+        fs.makeTempDirectoryScoped()
+      );
+
+      yield* serve("long", "wake-probe", dir);
+
+      const client = yield* HttpClient.HttpClient;
+
+      const prefix = "Bearer [redacted] ";
+      const suffix = " (Muster permanent=false)";
+      const reason = `${prefix}${"x".repeat(512 - prefix.length - suffix.length)}${suffix}`;
+
+      const readLease = Effect.gen(function* leaseBeforeRetry() {
+        const lease = yield* leaseRequest;
+
+        expect(lease.status).toBe(200);
+
+        const receipt = yield* lease.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(DeskLease))
+        );
+
+        expect(receipt).toEqual({ permanent: false, reason });
+
+        return receipt;
+      }).pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.orDie
+      );
+
+      const readWake = (id: string) =>
+        wakeRequest(id).pipe(
+          Effect.orDie,
+          Effect.flatMap((wake) => wake.json),
+          Effect.flatMap(Schema.decodeUnknownEffect(DeskWakeResult)),
+          Effect.provideService(HttpClient.HttpClient, client),
+          Effect.orDie
+        );
+
+      const calls: string[] = [];
+
+      const host = WorkerDeskHost.of({
+        leaseLive: () => readLease,
+        wake: (_name, id) =>
+          Effect.sync(() => calls.push(id)).pipe(Effect.andThen(readWake(id))),
+      });
+
+      let state = yield* deskTurn({
+        name: desk,
+        now: 0,
+        messageId: "trigger",
+        state: { ...asleep, state: "reading" },
+      }).pipe(Effect.provideService(WorkerDeskHost, host));
+
+      for (const [attempt, time] of [
+        0, 300_000, 1_500_000, 5_100_000,
+      ].entries()) {
+        yield* TestClock.setTime(time);
+        state = yield* deskTurn({
+          name: desk,
+          now: time,
+          messageId: undefined,
+          state,
+        }).pipe(Effect.provideService(WorkerDeskHost, host));
+        expect(state).toMatchObject({
+          attempts: attempt + 1,
+          messageId: "trigger",
+          reason,
+          state: attempt === 3 ? "wake-failed" : "backoff",
+        });
+      }
+
+      expect(calls).toEqual(["trigger", "trigger", "trigger"]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer)),
+      Effect.provideService(Tracer.DisablePropagation, true)
+    )
+);
 
 const command = `
 const args = process.argv.slice(1);

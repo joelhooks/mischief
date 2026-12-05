@@ -19,7 +19,7 @@ const trigger = (messageId: string, seq = 9): DeskWake => ({
   wake: true,
 });
 
-const makeWorld = (duringRestore = Effect.void) => {
+const makeWorld = (duringRestore = Effect.void, duringProbe = Effect.void) => {
   const storage = nodeSqlStorage(":memory:");
   const notices: string[] = [];
   const calls: string[] = [];
@@ -51,7 +51,7 @@ const makeWorld = (duringRestore = Effect.void) => {
             checks += 1;
 
             return lease;
-          }),
+          }).pipe(Effect.tap(() => duringProbe)),
         wake: (_name, id) =>
           Effect.sync(() => {
             calls.push(id);
@@ -220,6 +220,91 @@ it.effect(
     })
 );
 
+for (const permanent of [false, true]) {
+  it.effect(
+    `a lease refusal with permanent=${permanent} and no pending mail keeps the reading check armed`,
+    () =>
+      Effect.gen(function* refusalWithoutTrigger() {
+        const world = makeWorld();
+
+        const reason = permanent
+          ? "Invalid Muster receipt"
+          : "Not opted in (Muster permanent=false)";
+
+        yield* world.wake(trigger("previous"));
+        expect((yield* world.fire).state).toBe("reading");
+        world.refuseLease(reason, permanent);
+
+        expect(yield* world.fire).toMatchObject({
+          state: "reading",
+          messageId: "previous",
+          pending: null,
+          reason,
+        });
+        expect(world.deadline()).toBeGreaterThan(
+          yield* Clock.currentTimeMillis
+        );
+        expect(world.notices).toEqual([]);
+        expect(world.calls).toEqual(["previous"]);
+        world.setLease(false);
+        expect((yield* world.fire).state).toBe("asleep");
+      })
+  );
+}
+
+it.effect(
+  "mail arriving mid-probe joins the original lease refusal without substituting or replaying its id",
+  () =>
+    Effect.gen(function* joinWhileProbing() {
+      const entered = yield* Deferred.make<true>();
+      const release = yield* Deferred.make<true>();
+
+      const world = makeWorld(
+        Effect.void,
+        Deferred.succeed(entered, true).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.asVoid
+        )
+      );
+
+      yield* world.wake(trigger("previous"));
+      yield* world.fire;
+      world.refuseLease("Not opted in (Muster permanent=false)", false);
+      yield* world.wake(trigger("first"));
+
+      const probing = yield* world.fire.pipe(Effect.forkChild);
+
+      yield* Deferred.await(entered);
+
+      const joined = yield* world
+        .wake(trigger("joined"))
+        .pipe(Effect.forkChild);
+
+      yield* TestClock.adjust(0);
+      yield* Deferred.succeed(release, true);
+
+      expect(yield* Fiber.join(probing)).toMatchObject({
+        state: "backoff",
+        messageId: "first",
+      });
+      yield* Fiber.join(joined);
+      world.setReceipt({
+        permanent: true,
+        reason: "Row is closed (Muster permanent=true)",
+        result: "failed",
+      });
+      expect(yield* world.fire).toMatchObject({
+        state: "wake-failed",
+        messageId: "first",
+      });
+      yield* world.wake(trigger("first", 21));
+      yield* world.wake(trigger("joined", 22));
+      yield* world.alarm;
+      expect(world.calls).toEqual(["previous", "first"]);
+      expect(world.deadline()).toBeNull();
+    })
+);
+
 it.effect(
   "an incoming trigger joins a wake without waiting for the slow host",
   () =>
@@ -254,7 +339,7 @@ for (const first of ["lease", "restore"] as const) {
     {
       earlyOffsets: Arbitrary.schema(
         Schema.Array(
-          Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 299_999 }))
+          Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3_599_999 }))
         ).pipe(Schema.check(Schema.isMaxLength(5)))
       ),
     },
@@ -297,7 +382,12 @@ for (const first of ["lease", "restore"] as const) {
           });
           expect(world.deadline()).toBe(now + delay);
 
-          for (const offset of earlyOffsets.toSorted(
+          const offsets = [
+            ...earlyOffsets.map((offset) => 1 + ((offset - 1) % (delay - 1))),
+            delay - 1,
+          ];
+
+          for (const offset of offsets.toSorted(
             (left, right) => left - right
           )) {
             yield* TestClock.setTime(now + offset);

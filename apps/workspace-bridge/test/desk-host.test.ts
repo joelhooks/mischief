@@ -280,12 +280,26 @@ it.effect(
 );
 
 const refusalCommand = `
-const [kind, site, ...args] = process.argv.slice(1);
+const [kind, site, dir, ...args] = process.argv.slice(1);
+const fs = require('node:fs');
+const receiptLine = receipt => JSON.stringify(receipt) + '\\n';
 const name = args[args.indexOf('--name') + 1];
 const probe = args[0] === '--dry-run';
 const messageId = probe ? null : args[args.indexOf('--message-id') + 1];
 if ((site === 'wake' && probe) || (site === 'wake-probe' && !probe)) {
-  console.log(JSON.stringify({name, messageId, reason: null, result: 'restored'}));
+  process.stdout.write(receiptLine({name, messageId, reason: null, result: 'restored'}));
+} else if (kind === 'banner-once') {
+  const record = dir + '/fake-muster-started';
+  if (!fs.existsSync(record)) {
+    fs.writeFileSync(record, messageId);
+    process.stdout.write('Welcome to the host\\n');
+  } else if (fs.readFileSync(record, 'utf8') !== messageId) {
+    process.exit(77);
+  }
+  process.stdout.write(receiptLine({name, messageId, reason: 'original restore result', ready: true, result: 'restored'}));
+} else if (kind.startsWith('failed-')) {
+  process.stdout.write(receiptLine({name, messageId, reason: 'run failed', permanent: kind === 'failed-true', result: 'failed'}));
+  process.exitCode = 1;
 } else if (kind === 'empty' || kind === 'partial' || kind === 'ssh') {
   process.exitCode = kind === 'ssh' ? 255 : 2;
   if (kind === 'partial') process.stdout.write('{"result": "refu');
@@ -300,20 +314,20 @@ if ((site === 'wake' && probe) || (site === 'wake-probe' && !probe)) {
   else if (kind === 'wrong-desk') receipt.name = 'other/desk';
   else if (kind === 'wrong-id') receipt.messageId = 'other-id';
   else if (kind === 'long') {
-    receipt.reason = 'Bearer secret-value\t' + 'x'.repeat(700);
+    receipt.reason = 'Bearer secret-value\t' + '🪤'.repeat(700);
     receipt.permanent = false;
     receipt.futureField = 'ignored';
   } else if (kind === 'missing' || kind === 'malformed' || kind === 'wrong-exit') {
     receipt.futureField = 'ignored';
   } else receipt.permanent = JSON.parse(kind);
   if (kind === 'garbage') process.stderr.write('private material ' + 'z'.repeat(2000) + ' Permission denied (publickey) secret-tail');
-  console.log(kind === 'malformed' ? '{' : JSON.stringify(receipt));
+  process.stdout.write(kind === 'malformed' ? '{\\n' : receiptLine(receipt));
   process.exitCode = kind === 'wrong-exit' ? 1 : 2;
 }`;
 
 for (const site of ["lease", "wake", "wake-probe"] as const) {
   it.live(
-    `${site}: retries only explicit false and stops on missing, null, or invalid Muster receipts`,
+    `${site}: explicit false and invalid receipts are retryable, while true, missing and null refusals stop`,
     () =>
       Effect.gen(function* refusalBoundary() {
         const dir = yield* FileSystem.FileSystem.use((fs) =>
@@ -333,6 +347,7 @@ for (const site of ["lease", "wake", "wake-probe"] as const) {
           ...(site === "wake" ? ["wrong-id"] : []),
         ]) {
           const host = bridge(kind, site, dir);
+          const permanent = ["true", "missing", "null"].includes(kind);
 
           const hint =
             kind === "garbage"
@@ -343,9 +358,9 @@ for (const site of ["lease", "wake", "wake-probe"] as const) {
 
           if (kind.startsWith("wrong-")) {
             reason =
-              "Restore receipt did not match the command exit, desk or message id. Check the Muster version and journal before starting a new wake.";
+              "Restore receipt did not match the command exit, desk or message id. Check the Muster version and journal before retrying the same message id.";
           } else if (["garbage", "unknown", "malformed"].includes(kind)) {
-            reason = `Restore exited 2 without a valid Muster receipt: ${hint}. Check MISCHIEF_DESK_RESTORE_CMD before starting a new wake.`;
+            reason = `Restore exited 2 without a valid Muster receipt: ${hint}. Check MISCHIEF_DESK_RESTORE_CMD before retrying the same message id.`;
           }
 
           if (site === "lease") {
@@ -354,7 +369,7 @@ for (const site of ["lease", "wake", "wake-probe"] as const) {
                 Effect.provide(host)
               )
             ).toEqual({
-              permanent: kind !== "false",
+              permanent,
               reason,
             });
           } else {
@@ -364,9 +379,7 @@ for (const site of ["lease", "wake", "wake-probe"] as const) {
               yield* DeskHost.use(({ wake }) =>
                 wake(desk, `trigger-${kind}`)
               ).pipe(Effect.provide(host))
-            ).toEqual(
-              kind === "false" ? failure : { ...failure, permanent: true }
-            );
+            ).toEqual(permanent ? { ...failure, permanent: true } : failure);
           }
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -377,7 +390,7 @@ const bridge = (kind: string, site: string, dir: string) =>
   DeskHost.layer(dir).pipe(
     Layer.provide(
       restoreCommand(
-        [process.execPath, "-e", refusalCommand, "--", kind, site],
+        [process.execPath, "-e", refusalCommand, "--", kind, site, dir],
         12
       )
     )
@@ -389,7 +402,10 @@ const serve = (kind: string, site: string, dir: string) =>
     disableLogger: true,
   }).pipe(Layer.provide(bridge(kind, site, dir)), Layer.build);
 
-const headers = { authorization: "Bearer desk-secret" };
+const headers = {
+  authorization: "Bearer desk-secret",
+  "x-desk-wake-protocol": "2",
+};
 
 const leaseRequest = HttpClient.get(`${base}/lease`, { headers });
 
@@ -474,6 +490,7 @@ it.effect(
             "--",
             "timeout",
             "transport",
+            ".",
           ],
           12
         ).pipe(Layer.provide(NodeServices.layer))
@@ -495,7 +512,7 @@ it.effect(
 
       const prefix = "Bearer [redacted] ";
       const suffix = " (Muster permanent=false)";
-      const reason = `${prefix}${"x".repeat(512 - prefix.length - suffix.length)}${suffix}`;
+      const reason = `${prefix}${"🪤".repeat(512 - prefix.length - suffix.length)}${suffix}`;
 
       const readLease = Effect.gen(function* leaseBeforeRetry() {
         const lease = yield* leaseRequest;
@@ -560,6 +577,123 @@ it.effect(
     }).pipe(
       Effect.scoped,
       Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer)),
+      Effect.provideService(Tracer.DisablePropagation, true)
+    )
+);
+
+it.effect(
+  "a contaminated message receipt backs off and recovers the original Muster result using the same id",
+  () =>
+    Effect.gen(function* retryCorruptReceipt() {
+      const dir = yield* FileSystem.FileSystem.use((fs) =>
+        fs.makeTempDirectoryScoped()
+      );
+
+      yield* serve("banner-once", "wake", dir);
+
+      const client = yield* HttpClient.HttpClient;
+
+      const host = WorkerDeskHost.of({
+        leaseLive: () => Effect.succeed(null),
+        wake: (_name, id) =>
+          wakeRequest(id).pipe(
+            Effect.flatMap((response) => response.json),
+            Effect.flatMap(Schema.decodeUnknownEffect(DeskWakeResult)),
+            Effect.provideService(HttpClient.HttpClient, client),
+            Effect.orDie
+          ),
+      });
+
+      const turn = (now: number, state: typeof asleep, messageId?: string) =>
+        deskTurn({ messageId, name: desk, now, state }).pipe(
+          Effect.provideService(WorkerDeskHost, host)
+        );
+
+      const queued = yield* turn(0, asleep, "trigger-banner");
+      const backoff = yield* turn(0, queued);
+      expect(backoff).toMatchObject({
+        alarmAt: 300_000,
+        attempts: 1,
+        messageId: "trigger-banner",
+        state: "backoff",
+      });
+      expect(backoff.reason).toContain("without a valid Muster receipt");
+      expect(backoff.reason).not.toContain("Welcome to the host");
+      yield* TestClock.setTime(300_000);
+      expect(yield* turn(300_000, backoff)).toMatchObject({
+        attempts: 2,
+        messageId: "trigger-banner",
+        ready: true,
+        reason: "original restore result",
+        state: "reading",
+      });
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer)),
+      Effect.provideService(Tracer.DisablePropagation, true)
+    )
+);
+
+it.effect(
+  "unmarked clients receive the old terminal refusal on both routes",
+  () =>
+    Effect.gen(function* legacyClient() {
+      const dir = yield* FileSystem.FileSystem.use((fs) =>
+        fs.makeTempDirectoryScoped()
+      );
+
+      yield* serve("false", "wake-probe", dir);
+
+      const legacy = { authorization: headers.authorization };
+      const lease = yield* HttpClient.get(`${base}/lease`, { headers: legacy });
+
+      const wake = yield* HttpClient.post(`${base}/wake`, {
+        headers: legacy,
+        body: HttpBody.jsonUnsafe({ messageId: "legacy" }),
+      });
+
+      expect(lease.status).toBe(200);
+      expect(wake.status).toBe(200);
+      expect(yield* lease.json).toEqual({
+        permanent: true,
+        reason: "Muster refused this desk (Muster permanent=false)",
+      });
+      expect(yield* wake.json).toEqual({
+        permanent: true,
+        reason: "Muster refused this desk (Muster permanent=false)",
+        result: "failed",
+      });
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer)),
+      Effect.provideService(Tracer.DisablePropagation, true)
+    )
+);
+
+it.effect(
+  "Muster failed results remain ordinary failures regardless of the permanence field",
+  () =>
+    Effect.gen(function* failedNotRefused() {
+      for (const permanent of [false, true]) {
+        yield* Effect.scoped(
+          Effect.gen(function* failedRun() {
+            const dir = yield* FileSystem.FileSystem.use((fs) =>
+              fs.makeTempDirectoryScoped()
+            );
+
+            yield* serve(`failed-${permanent}`, "wake-probe", dir);
+            expect((yield* leaseRequest).status).toBe(502);
+            const wake = yield* wakeRequest("failed-trigger");
+            expect(wake.status).toBe(200);
+            expect(yield* wake.json).toEqual({
+              reason: `run failed (Muster permanent=${permanent})`,
+              result: "failed",
+            });
+          })
+        ).pipe(Effect.provide(NodeHttpServer.layerTest));
+      }
+    }).pipe(
+      Effect.provide(NodeServices.layer),
       Effect.provideService(Tracer.DisablePropagation, true)
     )
 );

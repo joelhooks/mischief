@@ -3,8 +3,10 @@ import type { DeskLease, DeskWakeResult } from "@mischief/core/desk-wake";
 import { nodeSqlStorage } from "@mischief/plan-run/node";
 import { Clock, Deferred, Effect, Fiber, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
+import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 
+import { deskHostClient } from "../src/desk-host-client.js";
 import type { DeskWake } from "../src/desk-wake-mail.js";
 import { deskWaker } from "../src/desk-waker.js";
 
@@ -18,6 +20,57 @@ const trigger = (messageId: string, seq = 9): DeskWake => ({
   seq,
   wake: true,
 });
+
+it.effect(
+  "the Worker requests v2 on lease and wake and accepts both legacy and retryable lease receipts",
+  () =>
+    Effect.gen(function* negotiate() {
+      const calls: { method: string; version: string | null }[] = [];
+
+      // @effect-diagnostics-next-line asyncFunction:off -- The fake implements the platform fetch Promise boundary.
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const request = new Request(input, init);
+        calls.push({
+          method: request.method,
+          version: request.headers.get("x-desk-wake-protocol"),
+        });
+
+        if (request.method === "GET") {
+          return Response.json({
+            permanent: calls.length === 1,
+            reason: "refused",
+          });
+        }
+
+        expect(await request.json()).toEqual({ messageId: "trigger" });
+
+        return Response.json({ reason: "refused", result: "failed" });
+      };
+
+      const host = deskHostClient("test-key");
+
+      expect(
+        yield* host
+          .leaseLive(desk)
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
+      ).toEqual({ permanent: true, reason: "refused" });
+      expect(
+        yield* host
+          .leaseLive(desk)
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
+      ).toEqual({ permanent: false, reason: "refused" });
+      expect(
+        yield* host
+          .wake(desk, "trigger")
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
+      ).toEqual({ reason: "refused", result: "failed" });
+      expect(calls).toEqual([
+        { method: "GET", version: "2" },
+        { method: "GET", version: "2" },
+        { method: "POST", version: "2" },
+      ]);
+    })
+);
 
 const makeWorld = (duringRestore = Effect.void, duringProbe = Effect.void) => {
   const storage = nodeSqlStorage(":memory:");
@@ -220,20 +273,19 @@ it.effect(
     })
 );
 
-for (const permanent of [false, true]) {
+for (const reason of [
+  "Invalid Muster receipt",
+  "Not opted in (Muster permanent=false)",
+]) {
   it.effect(
-    `a lease refusal with permanent=${permanent} and no pending mail keeps the reading check armed`,
+    `${reason} with no pending mail keeps the reading check armed`,
     () =>
       Effect.gen(function* refusalWithoutTrigger() {
         const world = makeWorld();
 
-        const reason = permanent
-          ? "Invalid Muster receipt"
-          : "Not opted in (Muster permanent=false)";
-
         yield* world.wake(trigger("previous"));
         expect((yield* world.fire).state).toBe("reading");
-        world.refuseLease(reason, permanent);
+        world.refuseLease(reason, false);
 
         expect(yield* world.fire).toMatchObject({
           state: "reading",
@@ -251,6 +303,33 @@ for (const permanent of [false, true]) {
       })
   );
 }
+
+it.effect(
+  "an explicitly permanent lease refusal stops probing even without pending mail, and fresh mail can wake again",
+  () =>
+    Effect.gen(function* permanentWithoutTrigger() {
+      const world = makeWorld();
+      const reason = "Row is closed (Muster permanent=true)";
+
+      yield* world.wake(trigger("previous"));
+      yield* world.fire;
+      world.refuseLease(reason);
+      expect(yield* world.fire).toMatchObject({
+        alarmAt: null,
+        messageId: "previous",
+        pending: null,
+        reason,
+        state: "wake-failed",
+      });
+      yield* TestClock.adjust("1 hour");
+      yield* world.alarm;
+      expect(world.deadline()).toBeNull();
+      expect(world.checks()).toBe(1);
+      yield* world.wake(trigger("fresh"));
+      expect((yield* world.fire).state).toBe("reading");
+      expect(world.calls).toEqual(["previous", "fresh"]);
+    })
+);
 
 it.effect(
   "mail arriving mid-probe joins the original lease refusal without substituting or replaying its id",
@@ -351,8 +430,13 @@ for (const first of ["lease", "restore"] as const) {
         const expected = fromLease ? ["previous"] : [];
 
         if (fromLease) {
+          world.setReceipt({
+            ready: true,
+            reason: "Previous reader ready",
+            result: "restored",
+          });
           yield* world.wake(trigger("previous"));
-          yield* world.fire;
+          expect((yield* world.fire).ready).toBe(true);
           world.refuseLease(reason, false);
         }
 
@@ -377,6 +461,7 @@ for (const first of ["lease", "restore"] as const) {
             attempts: index + 1,
             messageId: "initial",
             pending: null,
+            ready: null,
             reason,
             state: "backoff",
           });

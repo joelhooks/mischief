@@ -2,6 +2,10 @@ import { Schema } from "effect";
 
 export const DESK_HOST_PORT = 28_015;
 
+export const DESK_WAKE_PROTOCOL_HEADER = "x-desk-wake-protocol";
+
+export const DESK_WAKE_PROTOCOL_VERSION = "2";
+
 export const DeskName = Schema.String.check(
   Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*\/[a-z][a-z0-9_-]{0,31}$/u),
   Schema.isMaxLength(128)

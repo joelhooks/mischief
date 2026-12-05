@@ -155,14 +155,14 @@ const checked = (
   }
 
   if ("permanent" in lease) {
-    if (pending === null) {
-      return {
-        context: { data: { ...data, alarmAt, reason: lease.reason } },
-        target: "waiting",
-      } as const;
-    }
-
     if (!lease.permanent) {
+      if (pending === null) {
+        return {
+          context: { data: { ...data, alarmAt, reason: lease.reason } },
+          target: "waiting",
+        } as const;
+      }
+
       return {
         context: {
           data: {
@@ -180,10 +180,10 @@ const checked = (
         data: {
           ...data,
           alarmAt: null,
-          attempts: 1,
-          messageId: pending.messageId,
+          attempts: pending === null ? data.attempts : 1,
+          messageId: pending?.messageId ?? data.messageId,
           pending: null,
-          ready: null,
+          ready: pending === null ? data.ready : null,
           reason: lease.reason,
         },
       },

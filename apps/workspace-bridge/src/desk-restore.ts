@@ -133,7 +133,7 @@ export const restoreCommand = (
             Effect.mapError(
               () =>
                 new InvalidRestoreReceipt({
-                  message: `Restore exited ${exit} without a valid Muster receipt: ${redactStderr(stderr)}. Check MISCHIEF_DESK_RESTORE_CMD before starting a new wake.`,
+                  message: `Restore exited ${exit} without a valid Muster receipt: ${redactStderr(stderr)}. Check MISCHIEF_DESK_RESTORE_CMD before retrying the same message id.`,
                 })
             )
           );
@@ -146,7 +146,7 @@ export const restoreCommand = (
           ) {
             return yield* new InvalidRestoreReceipt({
               message:
-                "Restore receipt did not match the command exit, desk or message id. Check the Muster version and journal before starting a new wake.",
+                "Restore receipt did not match the command exit, desk or message id. Check the Muster version and journal before retrying the same message id.",
             });
           }
 

@@ -83506,11 +83506,16 @@ var DeskWakeResult = Schema85.Struct({
 });
 var DeskLease = Schema85.Union([
   Schema85.Struct({ live: Schema85.Boolean }),
+  Schema85.Struct({
+    invalidReceipt: Schema85.Literal(true),
+    reason: Schema85.String
+  }),
   Schema85.Struct({ permanent: Schema85.Boolean, reason: Schema85.String })
 ]);
 var DeskInspection = Schema85.Struct({
   alarmAt: Schema85.NullOr(Schema85.Int),
   attempts: Schema85.Int,
+  consecutiveInvalidLeaseChecks: Schema85.optionalKey(Schema85.Int),
   messageId: Schema85.NullOr(DeskMessageId),
   pending: Schema85.NullOr(Schema85.Struct({ messageId: DeskMessageId, probeAt: Schema85.Int })),
   ready: Schema85.NullOr(Schema85.Boolean),

@@ -120,7 +120,7 @@ export const restoreCommand = (
           const output = new TextDecoder().decode(stdout);
           const line = output.trim();
 
-          if (line === "" || !output.endsWith("\n")) {
+          if (line === "" || !/\n[\t\r\n ]*$/u.test(output)) {
             return yield* refusal(
               `Restore transport exited ${exit} without a complete receipt line: ${redactStderr(stderr)}. Check the remote Muster journal and retry the same message id.`,
               502

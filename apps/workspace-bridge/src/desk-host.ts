@@ -1,5 +1,4 @@
-import { DeskName, DeskWakeResult } from "@mischief/core/desk-wake";
-import type { DeskLease } from "@mischief/core/desk-wake";
+import { DeskLease, DeskName, DeskWakeResult } from "@mischief/core/desk-wake";
 import type { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
 import {
   Context,
@@ -139,12 +138,15 @@ export class DeskHost extends Context.Service<
           },
           (effect, _name, retryableRefusals) =>
             effect.pipe(
-              Effect.catchTag("InvalidRestoreReceipt", ({ message }) =>
-                Effect.succeed({
-                  permanent: retryableRefusals === false,
-                  reason: describe(message),
-                })
-              )
+              Effect.catchTag("InvalidRestoreReceipt", ({ message }) => {
+                const reason = describe(message);
+
+                return retryableRefusals === false
+                  ? Effect.fail(refusal(reason, 502))
+                  : Effect.succeed(
+                      DeskLease.make({ invalidReceipt: true, reason })
+                    );
+              })
             )
         );
 

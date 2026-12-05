@@ -133,10 +133,11 @@ interface LeaseCheck {
 }
 
 const checked = (
-  data: WakerContext["data"],
+  previous: WakerContext["data"],
   { checkAt, lease, now }: LeaseCheck
 ) => {
-  const { pending } = data;
+  const { pending } = previous;
+  const data = { ...previous, consecutiveInvalidLeaseChecks: 0 };
 
   const alarmAt =
     data.alarmAt !== null && data.alarmAt > now ? data.alarmAt : checkAt;
@@ -154,11 +155,23 @@ const checked = (
     } as const;
   }
 
-  if ("permanent" in lease) {
-    if (!lease.permanent) {
+  if ("permanent" in lease || "invalidReceipt" in lease) {
+    if (!("permanent" in lease && lease.permanent)) {
+      const consecutiveInvalidLeaseChecks =
+        "invalidReceipt" in lease
+          ? (previous.consecutiveInvalidLeaseChecks ?? 0) + 1
+          : 0;
+
       if (pending === null) {
         return {
-          context: { data: { ...data, alarmAt, reason: lease.reason } },
+          context: {
+            data: {
+              ...data,
+              alarmAt,
+              consecutiveInvalidLeaseChecks,
+              reason: lease.reason,
+            },
+          },
           target: "waiting",
         } as const;
       }
@@ -168,6 +181,7 @@ const checked = (
           data: {
             ...queued(pending.messageId, now + backoff[0]),
             attempts: 1,
+            consecutiveInvalidLeaseChecks,
             reason: lease.reason,
           },
         },

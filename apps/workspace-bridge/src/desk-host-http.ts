@@ -69,8 +69,13 @@ const route = (key: Redacted.Redacted, method: "GET" | "POST") =>
       )
     );
 
+    const protocol = request.headers[DESK_WAKE_PROTOCOL_HEADER] ?? "";
+    const version = Number(protocol);
+
     const retryableRefusals =
-      request.headers[DESK_WAKE_PROTOCOL_HEADER] === DESK_WAKE_PROTOCOL_VERSION;
+      /^\d+$/u.test(protocol) &&
+      Number.isSafeInteger(version) &&
+      version >= Number(DESK_WAKE_PROTOCOL_VERSION);
 
     if (method === "GET") {
       return HttpServerResponse.jsonUnsafe(

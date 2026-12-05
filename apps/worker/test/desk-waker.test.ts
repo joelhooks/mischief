@@ -152,6 +152,9 @@ const makeWorld = (duringRestore = Effect.void, duringProbe = Effect.void) => {
     refuseLease: (reason: string, permanent = true) => {
       lease = { permanent, reason };
     },
+    invalidateLease: (reason: string) => {
+      lease = { invalidReceipt: true, reason };
+    },
     setReceipt: (next: typeof receipt) => {
       receipt = next;
     },
@@ -273,33 +276,44 @@ it.effect(
     })
 );
 
-for (const reason of [
-  "Invalid Muster receipt",
-  "Not opted in (Muster permanent=false)",
-]) {
+for (const invalid of [true, false]) {
   it.effect(
-    `${reason} with no pending mail keeps the reading check armed`,
+    `${invalid ? "invalid" : "retryable refusal"} lease probe with no pending mail keeps the reading check armed`,
     () =>
       Effect.gen(function* refusalWithoutTrigger() {
         const world = makeWorld();
 
         yield* world.wake(trigger("previous"));
         expect((yield* world.fire).state).toBe("reading");
-        world.refuseLease(reason, false);
 
-        expect(yield* world.fire).toMatchObject({
-          state: "reading",
-          messageId: "previous",
-          pending: null,
-          reason,
-        });
+        for (const count of [1, 2]) {
+          const reason = `Lease probe ${count}`;
+
+          if (invalid) {
+            world.invalidateLease(reason);
+          } else {
+            world.refuseLease(reason, false);
+          }
+
+          expect(yield* world.fire).toMatchObject({
+            consecutiveInvalidLeaseChecks: invalid ? count : 0,
+            state: "reading",
+            messageId: "previous",
+            pending: null,
+            reason,
+          });
+        }
+
         expect(world.deadline()).toBeGreaterThan(
           yield* Clock.currentTimeMillis
         );
         expect(world.notices).toEqual([]);
         expect(world.calls).toEqual(["previous"]);
         world.setLease(false);
-        expect((yield* world.fire).state).toBe("asleep");
+        expect(yield* world.fire).toMatchObject({
+          consecutiveInvalidLeaseChecks: 0,
+          state: "asleep",
+        });
       })
   );
 }
@@ -325,6 +339,7 @@ it.effect(
       yield* world.alarm;
       expect(world.deadline()).toBeNull();
       expect(world.checks()).toBe(1);
+      expect(world.notices).toEqual([]);
       yield* world.wake(trigger("fresh"));
       expect((yield* world.fire).state).toBe("reading");
       expect(world.calls).toEqual(["previous", "fresh"]);
@@ -381,8 +396,54 @@ it.effect(
       yield* world.alarm;
       expect(world.calls).toEqual(["previous", "first"]);
       expect(world.deadline()).toBeNull();
+      expect(world.notices).toEqual(["failed:first"]);
     })
 );
+
+for (const oldState of ["reading", "wake-failed"] as const) {
+  it.effect(
+    `a 695a200 ${oldState} row loads without replaying the old trigger`,
+    () =>
+      Effect.gen(function* readOldRow() {
+        const world = makeWorld();
+        const alarmAt = oldState === "reading" ? 300_000 : null;
+
+        const oldDesk = {
+          alarmAt,
+          attempts: 1,
+          messageId: "legacy",
+          pending: null,
+          ready: false,
+          reason: "Muster permanent=false treated as terminal",
+          state: oldState,
+        };
+
+        world.storage.sql.exec(
+          "INSERT INTO desk_waker_state VALUES (1, ?)",
+          JSON.stringify({ desk: oldDesk, name: desk })
+        );
+        world.storage.sql.exec(
+          "INSERT INTO desk_waker_messages VALUES ('legacy', 1, ?, 0)",
+          trigger("legacy").recordedAt
+        );
+        world.reboot();
+        expect(yield* world.inspect).toEqual(oldDesk);
+        yield* world.wake(trigger("legacy", 4));
+        yield* TestClock.setTime(300_000);
+        world.setLease(false);
+        yield* world.alarm;
+        expect((yield* world.inspect).state).toBe(
+          oldState === "reading" ? "asleep" : "wake-failed"
+        );
+        expect(world.deadline()).toBeNull();
+        expect(world.calls).toEqual([]);
+        expect(world.notices).toEqual([]);
+        yield* world.wake(trigger("fresh"));
+        expect((yield* world.fire).state).toBe("reading");
+        expect(world.calls).toEqual(["fresh"]);
+      })
+  );
+}
 
 it.effect(
   "an incoming trigger joins a wake without waiting for the slow host",
@@ -425,7 +486,8 @@ for (const first of ["lease", "restore"] as const) {
     ({ earlyOffsets }) =>
       Effect.gen(function* refusalBackoff() {
         const world = makeWorld();
-        const reason = "Machine not opted in (Muster permanent=false)";
+        const leaseReason = "Machine not opted in (Muster permanent=false)";
+        const reason = "Latest restore refusal (Muster permanent=false)";
         const fromLease = first === "lease";
         const expected = fromLease ? ["previous"] : [];
 
@@ -437,7 +499,7 @@ for (const first of ["lease", "restore"] as const) {
           });
           yield* world.wake(trigger("previous"));
           expect((yield* world.fire).ready).toBe(true);
-          world.refuseLease(reason, false);
+          world.refuseLease(leaseReason, false);
         }
 
         world.setReceipt({ reason, result: "failed" });
@@ -462,7 +524,7 @@ for (const first of ["lease", "restore"] as const) {
             messageId: "initial",
             pending: null,
             ready: null,
-            reason,
+            reason: fromLease && index === 0 ? leaseReason : reason,
             state: "backoff",
           });
           expect(world.deadline()).toBe(now + delay);

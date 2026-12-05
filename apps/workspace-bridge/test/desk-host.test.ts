@@ -7,6 +7,7 @@ import {
   FileSystem,
   Layer,
   Redacted,
+  Schedule,
   Schema,
   Tracer,
 } from "effect";
@@ -287,14 +288,22 @@ const name = args[args.indexOf('--name') + 1];
 const probe = args[0] === '--dry-run';
 const messageId = probe ? null : args[args.indexOf('--message-id') + 1];
 if ((site === 'wake' && probe) || (site === 'wake-probe' && !probe)) {
-  process.stdout.write(receiptLine({name, messageId, reason: null, result: 'restored'}));
-} else if (kind === 'banner-once') {
+  const started = kind === 'wrong-desk-once' && fs.existsSync(dir + '/fake-muster-started');
+  process.stdout.write(receiptLine({name, messageId, reason: null, result: started ? 'alreadyLive' : 'restored'}));
+} else if (kind === 'banner-once' || kind === 'wrong-desk-once') {
   const record = dir + '/fake-muster-started';
   if (!fs.existsSync(record)) {
     fs.writeFileSync(record, messageId);
-    process.stdout.write('Welcome to the host\\n');
+    if (kind === 'banner-once') process.stdout.write('Welcome to the host\\n');
+    else {
+      process.stdout.write(receiptLine({name: 'other/desk', messageId, reason: null, result: 'restored'}));
+      process.exit(0);
+    }
   } else if (fs.readFileSync(record, 'utf8') !== messageId) {
     process.exit(77);
+  } else if (kind === 'wrong-desk-once') {
+    process.stdout.write(receiptLine({name, messageId, reason: 'Muster final lease check refused', permanent: true, result: 'refused'}));
+    process.exit(2);
   }
   process.stdout.write(receiptLine({name, messageId, reason: 'original restore result', ready: true, result: 'restored'}));
 } else if (kind.startsWith('failed-')) {
@@ -306,7 +315,14 @@ if ((site === 'wake' && probe) || (site === 'wake-probe' && !probe)) {
 } else if (kind === 'signal') {
   process.kill(process.pid, 'SIGKILL');
 } else if (kind === 'timeout') {
+  fs.writeFileSync(dir + '/pid-' + (messageId ?? 'probe'), String(process.pid));
   setInterval(() => {}, 1000);
+} else if (kind === 'in-progress') {
+  process.stdout.write(receiptLine({name, messageId, reason: 'wake in progress', result: 'failed'}));
+  process.exitCode = 1;
+} else if (kind === 'crlf' || kind === 'trailing') {
+  const receipt = {name, messageId, reason: null, result: 'restored'};
+  process.stdout.write(kind === 'crlf' ? JSON.stringify(receipt) + '\\r\\n' : receiptLine(receipt) + ' \\t');
 } else {
   const receipt = {name, messageId, reason: 'Muster refused this desk', result: 'refused'};
   if (kind === 'garbage') receipt.permanent = 'false';
@@ -314,7 +330,8 @@ if ((site === 'wake' && probe) || (site === 'wake-probe' && !probe)) {
   else if (kind === 'wrong-desk') receipt.name = 'other/desk';
   else if (kind === 'wrong-id') receipt.messageId = 'other-id';
   else if (kind === 'long') {
-    receipt.reason = 'Bearer secret-value\t' + '🪤'.repeat(700);
+    receipt.reason = 'Bearer secret-value\t' + (fs.existsSync(dir + '/lease-seen') ? '🧭' : '🪤').repeat(700);
+    fs.writeFileSync(dir + '/lease-seen', '1');
     receipt.permanent = false;
     receipt.futureField = 'ignored';
   } else if (kind === 'missing' || kind === 'malformed' || kind === 'wrong-exit') {
@@ -349,6 +366,10 @@ for (const site of ["lease", "wake", "wake-probe"] as const) {
           const host = bridge(kind, site, dir);
           const permanent = ["true", "missing", "null"].includes(kind);
 
+          const invalidReceipt =
+            kind.startsWith("wrong-") ||
+            ["garbage", "unknown", "malformed"].includes(kind);
+
           const hint =
             kind === "garbage"
               ? "Permission denied (publickey)"
@@ -368,10 +389,11 @@ for (const site of ["lease", "wake", "wake-probe"] as const) {
               yield* DeskHost.use(({ lease }) => lease(desk)).pipe(
                 Effect.provide(host)
               )
-            ).toEqual({
-              permanent,
-              reason,
-            });
+            ).toEqual(
+              invalidReceipt
+                ? { invalidReceipt: true, reason }
+                : { permanent, reason }
+            );
           } else {
             const failure = { reason, result: "failed" };
 
@@ -386,15 +408,14 @@ for (const site of ["lease", "wake", "wake-probe"] as const) {
   );
 }
 
-const bridge = (kind: string, site: string, dir: string) =>
-  DeskHost.layer(dir).pipe(
-    Layer.provide(
-      restoreCommand(
-        [process.execPath, "-e", refusalCommand, "--", kind, site, dir],
-        12
-      )
-    )
+const commandLayer = (kind: string, site: string, dir: string) =>
+  restoreCommand(
+    [process.execPath, "-e", refusalCommand, "--", kind, site, dir],
+    12
   );
+
+const bridge = (kind: string, site: string, dir: string) =>
+  DeskHost.layer(dir).pipe(Layer.provide(commandLayer(kind, site, dir)));
 
 const serve = (kind: string, site: string, dir: string) =>
   HttpRouter.serve(deskHostRoutes(Redacted.make("desk-secret")), {
@@ -459,19 +480,34 @@ it.effect(
 );
 
 it.effect(
-  "restore deadlines remain BridgeFailure for the lease probe and the message wake",
+  "restore deadlines remain BridgeFailure and reap both probe and wake children",
   () =>
     Effect.gen(function* timeout() {
-      const restore = yield* Restore;
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const layer = commandLayer("timeout", "transport", dir);
 
       for (const [id, duration] of [
         [undefined, "15 seconds"],
         ["trigger-timeout", "150 seconds"],
       ] as const) {
-        const pending = yield* restore
-          .run(desk, id)
-          .pipe(Effect.flip, Effect.forkChild);
+        const pending = yield* Restore.use((restore) =>
+          restore.run(desk, id)
+        ).pipe(Effect.provide(layer), Effect.flip, Effect.forkChild);
 
+        const pid = yield* fs
+          .readFileString(`${dir}/pid-${id ?? "probe"}`)
+          .pipe(
+            Effect.retry({
+              schedule: Schedule.spaced("20 millis"),
+              times: 100,
+            }),
+            Effect.map(Number),
+            TestClock.withLive
+          );
+
+        expect(pid).toBeGreaterThan(1);
+        expect(process.kill(pid, 0)).toBe(true);
         yield* TestClock.adjust(duration);
 
         const failure = yield* Fiber.join(pending);
@@ -479,23 +515,9 @@ it.effect(
         expect(failure._tag).toBe("BridgeFailure");
         expect(failure).toMatchObject({ status: 502 });
         expect(failure.message).toContain("timed out");
+        expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u);
       }
-    }).pipe(
-      Effect.provide(
-        restoreCommand(
-          [
-            process.execPath,
-            "-e",
-            refusalCommand,
-            "--",
-            "timeout",
-            "transport",
-            ".",
-          ],
-          12
-        ).pipe(Layer.provide(NodeServices.layer))
-      )
-    )
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 );
 
 it.effect(
@@ -512,7 +534,8 @@ it.effect(
 
       const prefix = "Bearer [redacted] ";
       const suffix = " (Muster permanent=false)";
-      const reason = `${prefix}${"🪤".repeat(512 - prefix.length - suffix.length)}${suffix}`;
+      const leaseReason = `${prefix}${"🪤".repeat(512 - prefix.length - suffix.length)}${suffix}`;
+      const restoreReason = `${prefix}${"🧭".repeat(512 - prefix.length - suffix.length)}${suffix}`;
 
       const readLease = Effect.gen(function* leaseBeforeRetry() {
         const lease = yield* leaseRequest;
@@ -523,7 +546,7 @@ it.effect(
           Effect.flatMap(Schema.decodeUnknownEffect(DeskLease))
         );
 
-        expect(receipt).toEqual({ permanent: false, reason });
+        expect(receipt).toEqual({ permanent: false, reason: leaseReason });
 
         return receipt;
       }).pipe(
@@ -568,7 +591,7 @@ it.effect(
         expect(state).toMatchObject({
           attempts: attempt + 1,
           messageId: "trigger",
-          reason,
+          reason: attempt === 0 ? leaseReason : restoreReason,
           state: attempt === 3 ? "wake-failed" : "backoff",
         });
       }
@@ -635,7 +658,7 @@ it.effect(
 );
 
 it.effect(
-  "unmarked clients receive the old terminal refusal on both routes",
+  "unmarked and garbage protocol clients get terminal refusals while version 3 negotiates retry",
   () =>
     Effect.gen(function* legacyClient() {
       const dir = yield* FileSystem.FileSystem.use((fs) =>
@@ -644,25 +667,34 @@ it.effect(
 
       yield* serve("false", "wake-probe", dir);
 
-      const legacy = { authorization: headers.authorization };
-      const lease = yield* HttpClient.get(`${base}/lease`, { headers: legacy });
+      for (const version of [undefined, "3", "3garbage"]) {
+        const auth = { authorization: headers.authorization };
 
-      const wake = yield* HttpClient.post(`${base}/wake`, {
-        headers: legacy,
-        body: HttpBody.jsonUnsafe({ messageId: "legacy" }),
-      });
+        const requestHeaders =
+          version === undefined
+            ? auth
+            : { ...auth, "x-desk-wake-protocol": version };
 
-      expect(lease.status).toBe(200);
-      expect(wake.status).toBe(200);
-      expect(yield* lease.json).toEqual({
-        permanent: true,
-        reason: "Muster refused this desk (Muster permanent=false)",
-      });
-      expect(yield* wake.json).toEqual({
-        permanent: true,
-        reason: "Muster refused this desk (Muster permanent=false)",
-        result: "failed",
-      });
+        const permanent = version !== "3";
+        const reason = "Muster refused this desk (Muster permanent=false)";
+
+        const lease = yield* HttpClient.get(`${base}/lease`, {
+          headers: requestHeaders,
+        });
+
+        const wake = yield* HttpClient.post(`${base}/wake`, {
+          headers: requestHeaders,
+          body: HttpBody.jsonUnsafe({ messageId: "legacy" }),
+        });
+
+        expect(lease.status).toBe(200);
+        expect(wake.status).toBe(200);
+        expect(yield* lease.json).toEqual({ permanent, reason });
+        const failure = { reason, result: "failed" };
+        expect(yield* wake.json).toEqual(
+          permanent ? { ...failure, permanent: true } : failure
+        );
+      }
     }).pipe(
       Effect.scoped,
       Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer)),
@@ -694,6 +726,108 @@ it.effect(
       }
     }).pipe(
       Effect.provide(NodeServices.layer),
+      Effect.provideService(Tracer.DisablePropagation, true)
+    )
+);
+
+it.effect(
+  "legacy clients retain their 502 lease and retryable or in-progress wake outcomes",
+  () =>
+    Effect.gen(function* legacyFailures() {
+      for (const kind of [
+        "malformed",
+        "unknown",
+        "wrong-desk",
+        "wrong-exit",
+        "empty",
+        "ssh",
+        "in-progress",
+      ]) {
+        yield* Effect.scoped(
+          Effect.gen(function* legacyRequest() {
+            const dir = yield* FileSystem.FileSystem.use((fs) =>
+              fs.makeTempDirectoryScoped()
+            );
+
+            yield* serve(kind, "legacy", dir);
+            const legacy = { authorization: headers.authorization };
+
+            const lease = yield* HttpClient.get(`${base}/lease`, {
+              headers: legacy,
+            });
+
+            const wake = yield* HttpClient.post(`${base}/wake`, {
+              headers: legacy,
+              body: HttpBody.jsonUnsafe({ messageId: "legacy" }),
+            });
+
+            expect(lease.status).toBe(502);
+            expect(wake.status).toBe(200);
+
+            const result = yield* wake.json.pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(DeskWakeResult))
+            );
+
+            expect(result.result).toBe("failed");
+            expect(result.permanent).toBeUndefined();
+            expect(result.inProgress).toBe(
+              kind === "in-progress" ? true : undefined
+            );
+          })
+        ).pipe(Effect.provide(NodeHttpServer.layerTest));
+      }
+    }).pipe(
+      Effect.provide(NodeServices.layer),
+      Effect.provideService(Tracer.DisablePropagation, true)
+    )
+);
+
+it.effect(
+  "restore accepts both CRLF and whitespace following the terminating LF",
+  () =>
+    Effect.gen(function* alternateFraming() {
+      for (const kind of ["crlf", "trailing"]) {
+        const receipt = yield* Restore.use((restore) =>
+          restore.run(desk, "framed-id")
+        ).pipe(Effect.provide(commandLayer(kind, "framing", ".")));
+
+        expect(receipt).toMatchObject({
+          name: desk,
+          messageId: "framed-id",
+          result: "restored",
+        });
+      }
+    }).pipe(Effect.provide(NodeServices.layer))
+);
+
+it.effect(
+  "a wrong-desk receipt retries the original id and honors Muster’s final eligibility refusal",
+  () =>
+    Effect.gen(function* retryWrongDesk() {
+      const dir = yield* FileSystem.FileSystem.use((fs) =>
+        fs.makeTempDirectoryScoped()
+      );
+
+      yield* serve("wrong-desk-once", "wake", dir);
+      const invalid = yield* wakeRequest("original-id");
+
+      const rejected = yield* invalid.json.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(DeskWakeResult))
+      );
+
+      expect(rejected.result).toBe("failed");
+      expect(rejected.permanent).toBeUndefined();
+      expect(rejected.reason).toContain("did not match");
+
+      const retry = yield* wakeRequest("original-id");
+      expect(yield* retry.json).toEqual({
+        permanent: true,
+        reason: "Muster final lease check refused (Muster permanent=true)",
+        result: "failed",
+      });
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer)),
       Effect.provideService(Tracer.DisablePropagation, true)
     )
 );

@@ -83518,6 +83518,7 @@ var DeskInspection = Schema85.Struct({
   consecutiveInvalidLeaseChecks: Schema85.optionalKey(Schema85.Int),
   consecutiveRetryableLeaseRefusals: Schema85.optionalKey(Schema85.Int),
   lastRefusal: Schema85.optionalKey(Schema85.Struct({
+    at: Schema85.optionalKey(Schema85.Int),
     messageId: Schema85.NullOr(DeskMessageId),
     name: DeskName,
     permanent: Schema85.Boolean,

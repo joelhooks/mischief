@@ -8,7 +8,7 @@ import { TestClock } from "effect/testing";
 
 import { deskHostClient } from "../src/desk-host-client.js";
 import type { DeskWake } from "../src/desk-wake-mail.js";
-import { deskWaker } from "../src/desk-waker.js";
+import { deskWaker, newPermanentRefusal } from "../src/desk-waker.js";
 
 const desk = "sample/desk";
 
@@ -254,6 +254,42 @@ it.effect(
     })
 );
 
+const captureLogs = (logs: { level: string; message: unknown }[]) =>
+  Logger.layer([
+    Logger.formatStructured.pipe(
+      Logger.map(({ level, message }) => logs.push({ level, message }))
+    ),
+  ]);
+
+it("does not log a structurally equal refusal twice, but recognizes a later observation", () => {
+  const previous = {
+    at: 7,
+    messageId: "trigger",
+    name: desk,
+    permanent: true,
+    reason: "Closed",
+  };
+
+  const copy = { ...previous };
+
+  expect(newPermanentRefusal(previous, copy)).toBeNull();
+
+  for (const changed of [
+    { at: 8 },
+    { messageId: null },
+    { name: "other/desk" },
+    { reason: "Retired" },
+    { permanent: true },
+  ]) {
+    const current = { ...previous, ...changed };
+
+    const baseline =
+      "permanent" in changed ? { ...previous, permanent: false } : previous;
+
+    expect(newPermanentRefusal(baseline, current)).toEqual(current);
+  }
+});
+
 it.effect(
   "a permanent lease refusal stops the pending wake without trying a restore",
   () =>
@@ -263,10 +299,31 @@ it.effect(
       yield* world.fire;
       world.refuseLease("Machine not opted in");
       yield* world.wake(trigger("refused-probe"));
-      expect(yield* world.fire).toMatchObject({
+      const at = yield* Clock.currentTimeMillis;
+      const logs: { level: string; message: unknown }[] = [];
+      const stopped = yield* world.fire.pipe(Effect.provide(captureLogs(logs)));
+
+      expect(logs.filter(({ level }) => level === "WARN")).toEqual([
+        { level: "WARN", message: world.noticeText[0] },
+      ]);
+      expect(logs.filter(({ level }) => level === "INFO")).toEqual([
+        {
+          level: "INFO",
+          message: {
+            at,
+            event: "desk-wake-refusal",
+            messageId: "refused-probe",
+            name: desk,
+            permanent: true,
+            reason: "Machine not opted in",
+          },
+        },
+      ]);
+      expect(stopped).toMatchObject({
         alarmAt: null,
         attempts: 1,
         lastRefusal: {
+          at,
           messageId: "refused-probe",
           name: desk,
           permanent: true,
@@ -481,23 +538,24 @@ it.effect(
       yield* world.wake(trigger("old"));
       yield* world.fire;
       world.refuseLease(receipt.reason);
-      expect(yield* world.fire).toMatchObject({
-        lastRefusal: receipt,
-        state: "wake-failed",
-      });
+      const stopped = yield* world.fire;
+      const at = yield* Clock.currentTimeMillis;
+      const lastRefusal = { ...receipt, at };
+
+      expect(stopped).toMatchObject({ lastRefusal, state: "wake-failed" });
       world.reboot();
       yield* world.alarm;
-      expect(yield* world.inspect).toMatchObject({ lastRefusal: receipt });
+      expect(yield* world.inspect).toMatchObject({ lastRefusal });
       expect(world.notices).toEqual([]);
 
       yield* world.wake(trigger("new"));
       yield* world.fire;
       world.setLease(true);
       expect(yield* world.fire).toMatchObject({
-        lastRefusal: receipt,
+        lastRefusal,
         state: "reading",
       });
-      expect(logs).toEqual([{ event: "desk-wake-refusal", ...receipt }]);
+      expect(logs).toEqual([{ event: "desk-wake-refusal", ...lastRefusal }]);
       expect(world.calls).toEqual(["old", "new"]);
       expect(world.notices).toEqual([]);
     }).pipe(
@@ -520,6 +578,38 @@ it.effect(
       )
     );
   }
+);
+
+it.effect(
+  "a stored refusal from before observation times still decodes and does not log again",
+  () =>
+    Effect.gen(function* previousReceipt() {
+      const world = makeWorld();
+
+      const lastRefusal = {
+        messageId: null,
+        name: desk,
+        permanent: true,
+        reason: "Row was closed",
+      };
+
+      const logs: { level: string; message: unknown }[] = [];
+
+      yield* world.wake(trigger("old"));
+
+      const reading = yield* world.fire;
+
+      world.storage.sql.exec(
+        "UPDATE desk_waker_state SET value = ? WHERE id = 1",
+        JSON.stringify({ desk: { ...reading, lastRefusal }, name: desk })
+      );
+      world.reboot();
+      expect((yield* world.inspect).lastRefusal).toEqual(lastRefusal);
+      expect(
+        (yield* world.fire.pipe(Effect.provide(captureLogs(logs)))).lastRefusal
+      ).toEqual(lastRefusal);
+      expect(logs.filter(({ level }) => level === "INFO")).toEqual([]);
+    })
 );
 
 it.effect(
@@ -894,10 +984,31 @@ it.effect(
         result: "failed",
       });
       yield* world.wake(trigger("refused"));
-      expect(yield* world.fire).toMatchObject({
+      const at = yield* Clock.currentTimeMillis;
+      const logs: { level: string; message: unknown }[] = [];
+      const stopped = yield* world.fire.pipe(Effect.provide(captureLogs(logs)));
+
+      expect(logs.filter(({ level }) => level === "WARN")).toEqual([
+        { level: "WARN", message: world.noticeText[0] },
+      ]);
+      expect(logs.filter(({ level }) => level === "INFO")).toEqual([
+        {
+          level: "INFO",
+          message: {
+            at,
+            event: "desk-wake-refusal",
+            messageId: "refused",
+            name: desk,
+            permanent: true,
+            reason: "Row is closed (Muster permanent=true)",
+          },
+        },
+      ]);
+      expect(stopped).toMatchObject({
         alarmAt: null,
         attempts: 1,
         lastRefusal: {
+          at,
           messageId: "refused",
           name: desk,
           permanent: true,

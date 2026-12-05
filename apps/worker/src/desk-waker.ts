@@ -18,6 +18,27 @@ const Row = Schema.Struct({ value: Schema.fromJsonString(Stored) });
 
 const Notice = Schema.Struct({ key: Schema.String, text: Schema.String });
 
+export const newPermanentRefusal = (
+  previous: DeskState["lastRefusal"],
+  current: DeskState["lastRefusal"]
+) => {
+  if (current?.permanent !== true) {
+    return null;
+  }
+
+  if (
+    previous?.permanent === current.permanent &&
+    previous.messageId === current.messageId &&
+    previous.name === current.name &&
+    previous.reason === current.reason &&
+    previous.at === current.at
+  ) {
+    return null;
+  }
+
+  return current;
+};
+
 interface Alarms {
   readonly set: (at: number) => Effect.Effect<void>;
   readonly clear: Effect.Effect<void>;
@@ -234,13 +255,10 @@ export const deskWaker = ({ alarms, host, notify, storage }: Ports) => {
       }
     });
 
-    const { lastRefusal } = next;
+    const refusal = newPermanentRefusal(desk.lastRefusal, next.lastRefusal);
 
-    const newPermanentRefusal =
-      lastRefusal?.permanent === true && lastRefusal !== desk.lastRefusal;
-
-    if (newPermanentRefusal) {
-      yield* Effect.logInfo({ event: "desk-wake-refusal", ...lastRefusal });
+    if (refusal !== null) {
+      yield* Effect.logInfo({ event: "desk-wake-refusal", ...refusal });
     }
 
     const pending = yield* Schema.decodeUnknownEffect(Schema.Array(Notice))(
@@ -250,10 +268,7 @@ export const deskWaker = ({ alarms, host, notify, storage }: Ports) => {
     ).pipe(Effect.orDie);
 
     for (const { key, text } of pending) {
-      if (!newPermanentRefusal || key !== `failed:${lastRefusal.messageId}`) {
-        yield* Effect.logWarning(text);
-      }
-
+      yield* Effect.logWarning(text);
       yield* notify(key, name, text);
       sql.exec("DELETE FROM desk_waker_notices WHERE key = ?", key);
     }

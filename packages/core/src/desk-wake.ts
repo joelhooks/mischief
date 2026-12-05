@@ -41,6 +41,7 @@ export const DeskInspection = Schema.Struct({
   consecutiveRetryableLeaseRefusals: Schema.optionalKey(Schema.Int),
   lastRefusal: Schema.optionalKey(
     Schema.Struct({
+      at: Schema.optionalKey(Schema.Int),
       messageId: Schema.NullOr(DeskMessageId),
       name: DeskName,
       permanent: Schema.Boolean,

@@ -91,6 +91,7 @@ const restore = createEffectLogic({
           result.result === "failed" && result.permanent !== undefined
             ? {
                 lastRefusal: {
+                  at: now,
                   messageId: input.messageId,
                   name: input.name,
                   permanent: result.permanent,
@@ -178,6 +179,7 @@ const retryLease = (
     "permanent" in lease
       ? {
           lastRefusal: {
+            at: now,
             messageId: pending?.messageId ?? null,
             name,
             permanent: lease.permanent,
@@ -271,6 +273,7 @@ const checked = (
           alarmAt: null,
           attempts: pending === null ? data.attempts : 1,
           lastRefusal: {
+            at: now,
             messageId: pending?.messageId ?? null,
             name,
             permanent: true,

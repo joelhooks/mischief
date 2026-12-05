@@ -120,21 +120,18 @@ export const restoreCommand = (
           const output = new TextDecoder().decode(stdout);
           const line = output.trim();
 
-          if (line === "" || !/\n[\t\r\n ]*$/u.test(output)) {
-            return yield* refusal(
-              `Restore transport exited ${exit} without a complete receipt line: ${redactStderr(stderr)}. Check the remote Muster journal and retry the same message id.`,
-              502
-            );
-          }
-
           const receipt = yield* Schema.decodeUnknownEffect(
             Schema.fromJsonString(Receipt)
           )(line).pipe(
-            Effect.mapError(
-              () =>
-                new InvalidRestoreReceipt({
-                  message: `Restore exited ${exit} without a valid Muster receipt: ${redactStderr(stderr)}. Check MISCHIEF_DESK_RESTORE_CMD before retrying the same message id.`,
-                })
+            Effect.mapError(() =>
+              line !== "" && /\n[\t\r\n ]*$/u.test(output)
+                ? new InvalidRestoreReceipt({
+                    message: `Restore exited ${exit} without a valid Muster receipt: ${redactStderr(stderr)}. Check MISCHIEF_DESK_RESTORE_CMD before retrying the same message id.`,
+                  })
+                : refusal(
+                    `Restore transport exited ${exit} without a complete receipt line: ${redactStderr(stderr)}. Check the remote Muster journal and retry the same message id.`,
+                    502
+                  )
             )
           );
 

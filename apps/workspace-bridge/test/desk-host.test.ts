@@ -336,9 +336,10 @@ if ((site === 'wake' && probe) || (site === 'wake-probe' && !probe)) {
 } else if (kind === 'in-progress') {
   process.stdout.write(receiptLine({name, messageId, reason: 'wake in progress', result: 'failed'}));
   process.exitCode = 1;
-} else if (kind === 'crlf' || kind === 'trailing') {
+} else if (['lf', 'crlf', 'trailing', 'no-lf', 'no-lf-trailing'].includes(kind)) {
   const receipt = {name, messageId, reason: null, result: 'restored'};
-  process.stdout.write(kind === 'crlf' ? JSON.stringify(receipt) + '\\r\\n' : receiptLine(receipt) + ' \\t');
+  const ending = {lf: '\\n', crlf: '\\r\\n', trailing: '\\n \\t', 'no-lf': '', 'no-lf-trailing': ' \\t'}[kind];
+  process.stdout.write(JSON.stringify(receipt) + ending);
 } else {
   const receipt = {name, messageId, reason: 'Muster refused this desk', result: 'refused'};
   if (kind === 'garbage') receipt.permanent = 'false';
@@ -894,10 +895,16 @@ it.effect(
 );
 
 it.effect(
-  "restore accepts both CRLF and whitespace following the terminating LF",
+  "restore accepts a complete receipt with LF, CRLF, trailing whitespace or no newline",
   () =>
     Effect.gen(function* alternateFraming() {
-      for (const kind of ["crlf", "trailing"]) {
+      for (const kind of [
+        "lf",
+        "crlf",
+        "trailing",
+        "no-lf",
+        "no-lf-trailing",
+      ]) {
         const receipt = yield* Restore.use((restore) =>
           restore.run(desk, "framed-id")
         ).pipe(Effect.provide(commandLayer(kind, "framing", ".")));

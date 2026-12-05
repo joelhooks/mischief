@@ -367,6 +367,51 @@ it.effect(
 );
 
 it.effect(
+  "mail pulls a backed-off idle probe forward and retries a transport blip at the routine cadence",
+  () =>
+    Effect.gen(function* pendingDuringIdleBackoff() {
+      const world = makeWorld();
+
+      yield* world.wake(trigger("first"));
+      yield* world.fire;
+      world.refuseLease("Opt-in required", false);
+      yield* world.fire;
+      yield* world.fire;
+      yield* world.fire;
+      const now = yield* Clock.currentTimeMillis;
+
+      expect(world.deadline()).toBe(now + 3_600_000);
+      world.setLease(null);
+      yield* world.wake(trigger("pending"));
+      expect(world.deadline()).toBe(now);
+      expect(world.checks()).toBe(3);
+
+      const waiting = yield* world.fire;
+
+      expect(world.checks()).toBe(4);
+      expect(yield* Clock.currentTimeMillis).toBe(now);
+      expect(waiting.alarmAt).toBeGreaterThanOrEqual(now + 300_000);
+      expect(waiting.alarmAt).toBeLessThanOrEqual(now + 330_000);
+      expect(waiting).toMatchObject({
+        consecutiveRetryableLeaseRefusals: 3,
+        pending: { messageId: "pending", probeAt: waiting.alarmAt },
+        state: "reading",
+      });
+      expect(world.deadline()).toBe(waiting.alarmAt);
+
+      world.reboot();
+      world.setLease(false);
+      expect(yield* world.fire).toMatchObject({
+        messageId: "pending",
+        state: "waking",
+      });
+      expect((yield* world.fire).state).toBe("reading");
+      expect(world.calls).toEqual(["first", "pending"]);
+      expect(world.notices).toEqual([]);
+    })
+);
+
+it.effect(
   "invalid lease counts survive backoff and terminal failure and clear on a new successful wake",
   () =>
     Effect.gen(function* invalidRecovery() {

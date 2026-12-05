@@ -204,8 +204,13 @@ const checked = (
   if (lease === null) {
     const priorRefusals = previous.consecutiveRetryableLeaseRefusals ?? 0;
 
-    const probeAt =
-      priorRefusals === 0 ? alarmAt : now + idleRefusalDelay(priorRefusals);
+    const idleProbe = pending === null && priorRefusals > 0;
+
+    const routineProbeAt = priorRefusals === 0 ? alarmAt : checkAt;
+
+    const probeAt = idleProbe
+      ? now + idleRefusalDelay(priorRefusals)
+      : routineProbeAt;
 
     return {
       context: {

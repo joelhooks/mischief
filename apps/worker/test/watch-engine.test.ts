@@ -11,6 +11,7 @@ import { checkHttp } from "../src/watch-check.js";
 import type { CheckResult } from "../src/watch-check.js";
 import { watchEngine } from "../src/watch-engine.js";
 import type { Checkpoint, Delivery } from "../src/watch-machine.js";
+import { WatchCheckpoint } from "../src/watch-machine.js";
 
 const owner = "did:web:watch-test.pi.ratking-fleet.invalid";
 
@@ -172,6 +173,12 @@ const makeWorld = (
     persisted,
     inspect: Effect.suspend(() => engine.inspect(owner)),
     reboot: () => {
+      if (record !== undefined) {
+        record = Schema.decodeUnknownSync(
+          Schema.fromJsonString(WatchCheckpoint)
+        )(JSON.stringify(record));
+      }
+
       engine = boot();
     },
     sealed,
@@ -179,6 +186,14 @@ const makeWorld = (
     sent,
     stop: (caller: string, state: "done" | "cancelled") =>
       Effect.suspend(() => engine.stop(caller, state)),
+    alarmAt: (at: number, next: CheckResult) =>
+      Effect.gen(function* alarmAt() {
+        result = next;
+        yield* TestClock.setTime(at);
+        yield* engine.alarm;
+
+        return yield* engine.inspect(owner);
+      }),
     tick: (next: CheckResult, missed = 0) =>
       Effect.gen(function* tick() {
         if (record?.nextAt === null || record === undefined) {
@@ -193,6 +208,118 @@ const makeWorld = (
       }),
   };
 };
+
+it.effect(
+  "a restored three-hour repeat checks once when its last due alarm arrives late",
+  () =>
+    Effect.gen(function* coldLateRepeat() {
+      const world = makeWorld();
+      const start = yield* Clock.currentTimeMillis;
+      yield* world.arm("repeat", {
+        intervalSeconds: 10_800,
+        timeoutSeconds: 10_830,
+      });
+      world.reboot();
+      const deliveredAt = start + 10_920_000;
+      const first = yield* world.alarmAt(deliveredAt, observed("last check"));
+      expect(first.watch.state).toBe("expired");
+      expect(first.lastCheck).toMatchObject({
+        at: deliveredAt,
+        dueAt: start + 10_800_000,
+      });
+      expect(first.firings).toHaveLength(1);
+
+      world.reboot();
+
+      const duplicate = yield* world.alarmAt(
+        deliveredAt,
+        observed("last check")
+      );
+
+      expect(duplicate.firings).toEqual(first.firings);
+      expect(world.checks()).toBe(1);
+      expect(world.sent).toHaveLength(1);
+      expect(world.nextAt()).toBeNull();
+    })
+);
+
+it.effect.prop(
+  "an expiry alarm never checks when the first interval reaches or exceeds expiry",
+  {
+    timeout: Arbitrary.schema(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 60 }))
+    ),
+  },
+  ({ timeout }) =>
+    Effect.gen(function* expiryOnly() {
+      const world = makeWorld();
+      const start = yield* Clock.currentTimeMillis;
+      yield* world.arm("repeat", { timeoutSeconds: timeout });
+
+      const receipt = yield* world.alarmAt(
+        start + timeout * 1000,
+        observed("not due")
+      );
+
+      expect(receipt.watch.state).toBe("expired");
+      expect(receipt.lastCheck).toBeNull();
+      expect(world.checks()).toBe(0);
+      expect(world.sent).toHaveLength(0);
+    })
+);
+
+it.effect.prop(
+  "the last check and its notification are allowed only inside the expiry grace",
+  {
+    lateness: Arbitrary.schema(
+      Schema.Int.check(Schema.isBetween({ minimum: 298, maximum: 302 }))
+    ),
+  },
+  ({ lateness }) =>
+    Effect.gen(function* boundedGrace() {
+      const world = makeWorld();
+      const start = yield* Clock.currentTimeMillis;
+      yield* world.arm("repeat", { timeoutSeconds: 61 });
+
+      const receipt = yield* world.alarmAt(
+        start + (61 + lateness) * 1000,
+        observed("due")
+      );
+
+      expect(receipt.watch.state).toBe("expired");
+
+      if (lateness < 300) {
+        expect(world.checks()).toBe(1);
+        expect(world.sent).toHaveLength(1);
+      } else {
+        expect(world.checks()).toBe(0);
+        expect(world.sent).toHaveLength(0);
+        expect(receipt.expiryReason).toContain("expiry grace deadline");
+      }
+    })
+);
+
+it.effect(
+  "a cancelled watch ignores a late alarm for a previously due check",
+  () =>
+    Effect.gen(function* cancelledLateAlarm() {
+      const world = makeWorld();
+      const start = yield* Clock.currentTimeMillis;
+      yield* world.arm("repeat", { timeoutSeconds: 61 });
+      yield* TestClock.setTime(start + 60_500);
+      yield* world.stop(owner, "cancelled");
+      world.reboot();
+
+      const receipt = yield* world.alarmAt(
+        start + 62_000,
+        observed("cancelled")
+      );
+
+      expect(receipt.watch.state).toBe("cancelled");
+      expect(world.checks()).toBe(0);
+      expect(world.sent).toHaveLength(0);
+    })
+);
 
 it.effect(
   "a once watch waits through false and checkError, then fires exactly once on true",

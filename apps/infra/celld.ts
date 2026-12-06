@@ -197,6 +197,7 @@ export const celldStack = (hostServices: Layer.Layer<HostShell>) =>
         tuning: {
           CELLD_FETCH_TIMEOUT_S: "1500",
           CELLD_HANDLER_BUDGET_S: "1800",
+          CELLD_IDLE_EVICT_S: "900",
           CELLD_V8_HEAP_LIMIT_MB: "512",
         },
         workerIPv4: host.tailnetIPv4,

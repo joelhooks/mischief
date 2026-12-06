@@ -49,6 +49,10 @@ const CrashPointSchema = Schema.Literals([
 
 type CrashPoint = typeof CrashPointSchema.Type;
 
+const decodeCheckpointJson = Schema.decodeUnknownSync(
+  Schema.fromJsonString(WatchCheckpoint)
+);
+
 const makeWorld = (
   usedInitially: readonly string[] = [],
   usedTomorrow: readonly string[] = []
@@ -69,6 +73,7 @@ const makeWorld = (
   let sendOutcome = alwaysAccept;
 
   let checks = 0;
+  let crashAfterClaim = false;
   let result: CheckResult = { detail: "not ready", outcome: "false" };
   const cuts = new Map<string, CrashPoint>();
   const persisted = new Map<string, string>();
@@ -96,6 +101,12 @@ const makeWorld = (
           }
 
           record = checkpoint;
+
+          if (crashAfterClaim && checkpoint.watch.state === "checking") {
+            crashAfterClaim = false;
+
+            return yield* crash;
+          }
 
           if (checkpoint.pending !== null) {
             cursors.add(checkpoint.pending.firing.cursor);
@@ -172,11 +183,14 @@ const makeWorld = (
     },
     persisted,
     inspect: Effect.suspend(() => engine.inspect(owner)),
-    reboot: () => {
-      if (record !== undefined) {
-        record = Schema.decodeUnknownSync(
-          Schema.fromJsonString(WatchCheckpoint)
-        )(JSON.stringify(record));
+    crashAfterClaim: () => {
+      crashAfterClaim = true;
+    },
+    reboot: (savedJson?: string) => {
+      if (savedJson !== undefined) {
+        record = decodeCheckpointJson(savedJson);
+      } else if (record !== undefined) {
+        record = decodeCheckpointJson(JSON.stringify(record));
       }
 
       engine = boot();
@@ -318,6 +332,142 @@ it.effect(
       expect(receipt.watch.state).toBe("cancelled");
       expect(world.checks()).toBe(0);
       expect(world.sent).toHaveLength(0);
+    })
+);
+
+it.effect.prop(
+  "legacy checkpoint JSON keeps its armed, checking, and pending delivery behavior",
+  { state: Arbitrary.schema(Schema.Literals(["armed", "checking", "fired"])) },
+  ({ state }) =>
+    Effect.gen(function* legacyCheckpoint() {
+      const world = makeWorld();
+      const start = yield* Clock.currentTimeMillis;
+
+      const firing = {
+        at: start,
+        cursor: "old firing",
+        messageId: "old message",
+        downgraded: [],
+      };
+
+      world.reboot(
+        JSON.stringify({
+          watch: {
+            ...definition,
+            watchId,
+            owner,
+            state,
+            armedAt: start,
+            expiresAt: start + dayMs,
+          },
+          requestHash: "legacy request",
+          nextAt: start + 60_000,
+          cursor: state === "fired" ? firing.cursor : null,
+          evidence: [],
+          lastCheck:
+            state === "fired"
+              ? { at: start, outcome: "true", detail: "matched" }
+              : null,
+          firings: [],
+          pending: state === "fired" ? { firing, deliveries: null } : null,
+        })
+      );
+
+      const receipt = yield* world.alarmAt(
+        start + 60_000,
+        observed("new check")
+      );
+
+      expect(receipt.watch.state).toBe("armed");
+      expect(receipt.firings.map(({ cursor }) => cursor)).toEqual([
+        state === "fired" ? "old firing" : "new check",
+      ]);
+      expect(world.checks()).toBe(state === "fired" ? 0 : 1);
+      expect(world.sent).toHaveLength(1);
+    })
+);
+
+it.effect.prop(
+  "false or failed final checks inside grace are recorded without firing",
+  { outcome: Arbitrary.schema(Schema.Literals(["false", "checkError"])) },
+  ({ outcome }) =>
+    Effect.gen(function* lateNonMatch() {
+      const world = makeWorld();
+      const start = yield* Clock.currentTimeMillis;
+      yield* world.arm("repeat", { timeoutSeconds: 61 });
+
+      const receipt = yield* world.alarmAt(start + 62_000, {
+        detail: "no match",
+        outcome,
+      });
+
+      expect(receipt.watch.state).toBe("expired");
+      expect(receipt.lastCheck).toMatchObject({
+        at: start + 62_000,
+        dueAt: start + 60_000,
+        outcome,
+      });
+      expect(receipt.firings).toEqual([]);
+      expect(world.checks()).toBe(1);
+      expect(world.sent).toHaveLength(0);
+      expect(world.nextAt()).toBeNull();
+    })
+);
+
+it.effect("a clean late once delivery ends done", () =>
+  Effect.gen(function* lateOnce() {
+    const world = makeWorld();
+    const start = yield* Clock.currentTimeMillis;
+    yield* world.arm("once", { timeoutSeconds: 61 });
+
+    const receipt = yield* world.alarmAt(
+      start + 62_000,
+      observed("final match")
+    );
+
+    expect(receipt.watch.state).toBe("done");
+    expect(receipt.firings).toHaveLength(1);
+    expect(world.sent).toHaveLength(1);
+    expect(world.nextAt()).toBeNull();
+  })
+);
+
+it.effect.prop(
+  "a crash after claiming a check retains its due time, but cannot extend grace",
+  { inGrace: Arbitrary.schema(Schema.Boolean) },
+  ({ inGrace }) =>
+    Effect.gen(function* recoverClaim() {
+      const world = makeWorld();
+      const start = yield* Clock.currentTimeMillis;
+      yield* world.arm("repeat", { timeoutSeconds: 61 });
+      world.crashAfterClaim();
+
+      const interrupted = yield* Effect.exit(
+        world.alarmAt(start + 62_000, observed("missed check"))
+      );
+
+      expect(Exit.isFailure(interrupted)).toBe(true);
+      expect(world.checks()).toBe(0);
+      world.reboot();
+
+      const receipt = yield* world.alarmAt(
+        start + (inGrace ? 67_000 : 361_000),
+        observed("retried check")
+      );
+
+      expect(receipt.watch.state).toBe("expired");
+      expect(world.nextAt()).toBeNull();
+
+      if (inGrace) {
+        expect(receipt.lastCheck?.dueAt).toBe(start + 60_000);
+        expect(world.sent).toHaveLength(1);
+        expect(world.checks()).toBe(1);
+      } else {
+        expect(receipt.lastCheck).toBeNull();
+        expect(receipt.expiryReason).toContain("expiry grace deadline");
+        expect(world.sent).toHaveLength(0);
+        expect(world.checks()).toBe(0);
+      }
     })
 );
 

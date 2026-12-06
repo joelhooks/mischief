@@ -83,6 +83,10 @@ const setState = (
   watch: { ...record.watch, state },
 });
 
+const onceDelivered = (watch: typeof Watch.Type, firing: Firing, at: number) =>
+  watch.kind === "once" &&
+  (at < watch.expiresAt || firing.undelivered === undefined);
+
 export const transitionWatch = (
   record: Checkpoint,
   event: Transition
@@ -173,12 +177,12 @@ export const transitionWatch = (
         pending: null,
       };
 
-      if (event.at >= watch.expiresAt) {
-        return setState(delivered, "expired", null);
+      if (onceDelivered(watch, record.pending.firing, event.at)) {
+        return setState(delivered, "done", null);
       }
 
-      if (watch.kind === "once") {
-        return setState(delivered, "done", null);
+      if (event.at >= watch.expiresAt) {
+        return setState(delivered, "expired", null);
       }
 
       return setState(delivered, "armed", following(watch, event.at));

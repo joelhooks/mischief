@@ -89771,6 +89771,7 @@ var setState = (record, state3, nextAt) => ({
   nextAt,
   watch: { ...record.watch, state: state3 }
 });
+var onceDelivered = (watch2, firing, at) => watch2.kind === "once" && (at < watch2.expiresAt || firing.undelivered === void 0);
 var transitionWatch = (record, event) => {
   const { watch: watch2 } = record;
   switch (event.type) {
@@ -89832,11 +89833,11 @@ var transitionWatch = (record, event) => {
         firings: [...record.firings, record.pending.firing].slice(-20),
         pending: null
       };
+      if (onceDelivered(watch2, record.pending.firing, event.at)) {
+        return setState(delivered, "done", null);
+      }
       if (event.at >= watch2.expiresAt) {
         return setState(delivered, "expired", null);
-      }
-      if (watch2.kind === "once") {
-        return setState(delivered, "done", null);
       }
       return setState(delivered, "armed", following(watch2, event.at));
     }

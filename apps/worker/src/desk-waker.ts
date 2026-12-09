@@ -18,6 +18,27 @@ const Row = Schema.Struct({ value: Schema.fromJsonString(Stored) });
 
 const Notice = Schema.Struct({ key: Schema.String, text: Schema.String });
 
+export const newPermanentRefusal = (
+  previous: DeskState["lastRefusal"],
+  current: DeskState["lastRefusal"]
+) => {
+  if (current?.permanent !== true) {
+    return null;
+  }
+
+  if (
+    previous?.permanent === current.permanent &&
+    previous.messageId === current.messageId &&
+    previous.name === current.name &&
+    previous.reason === current.reason &&
+    previous.at === current.at
+  ) {
+    return null;
+  }
+
+  return current;
+};
+
 interface Alarms {
   readonly set: (at: number) => Effect.Effect<void>;
   readonly clear: Effect.Effect<void>;
@@ -217,13 +238,28 @@ export const deskWaker = ({ alarms, host, notify, storage }: Ports) => {
         checkChurn(name, next.messageId, now);
       }
 
-      if (next.state === "wake-failed" && desk.state !== next.state) {
+      const refusedMessage =
+        desk.state === "reading"
+          ? (desk.pending?.messageId ?? null)
+          : desk.messageId;
+
+      if (
+        refusedMessage !== null &&
+        next.state === "wake-failed" &&
+        desk.state !== next.state
+      ) {
         notice(
-          `failed:${next.messageId}`,
-          `Desk wake failed: ${name} stopped after ${next.attempts} attempt(s). Last result: ${next.reason}. Check the desk host and inspectDeskWake; a new triggering message can start a fresh wake.`
+          `failed:${refusedMessage}`,
+          `Desk wake failed: ${name} stopped for message ${refusedMessage} after ${next.attempts} attempt(s). Last result: ${next.reason}. Check the desk host and inspectDeskWake; a new triggering message can start a fresh wake.`
         );
       }
     });
+
+    const refusal = newPermanentRefusal(desk.lastRefusal, next.lastRefusal);
+
+    if (refusal !== null) {
+      yield* Effect.logInfo({ event: "desk-wake-refusal", ...refusal });
+    }
 
     const pending = yield* Schema.decodeUnknownEffect(Schema.Array(Notice))(
       sql

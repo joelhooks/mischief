@@ -1,5 +1,7 @@
 import {
   DESK_HOST_PORT,
+  DESK_WAKE_PROTOCOL_HEADER,
+  DESK_WAKE_PROTOCOL_VERSION,
   DeskLease,
   DeskWakeResult,
 } from "@mischief/core/desk-wake";
@@ -31,7 +33,13 @@ const request = Effect.fn("deskHostRequest")(function* deskHostRequest<A>(
         );
 
   return yield* HttpClient.execute(
-    outgoing.pipe(HttpClientRequest.bearerToken(key))
+    outgoing.pipe(
+      HttpClientRequest.bearerToken(key),
+      HttpClientRequest.setHeader(
+        DESK_WAKE_PROTOCOL_HEADER,
+        DESK_WAKE_PROTOCOL_VERSION
+      )
+    )
   ).pipe(
     Effect.flatMap((response) =>
       response.text.pipe(

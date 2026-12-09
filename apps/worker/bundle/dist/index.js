@@ -83499,18 +83499,31 @@ var DeskMessageId = Schema85.String.check(Schema85.isPattern(/^[a-zA-Z0-9][a-zA-
 var DeskWakeBody = Schema85.Struct({ messageId: DeskMessageId });
 var DeskWakeResult = Schema85.Struct({
   inProgress: Schema85.optionalKey(Schema85.Literal(true)),
-  permanent: Schema85.optionalKey(Schema85.Literal(true)),
+  permanent: Schema85.optionalKey(Schema85.Boolean),
   ready: Schema85.optional(Schema85.Boolean),
   reason: Schema85.String,
   result: Schema85.Literals(["restored", "lost", "failed"])
 });
 var DeskLease = Schema85.Union([
   Schema85.Struct({ live: Schema85.Boolean }),
-  Schema85.Struct({ permanent: Schema85.Literal(true), reason: Schema85.String })
+  Schema85.Struct({
+    invalidReceipt: Schema85.Literal(true),
+    reason: Schema85.String
+  }),
+  Schema85.Struct({ permanent: Schema85.Boolean, reason: Schema85.String })
 ]);
 var DeskInspection = Schema85.Struct({
   alarmAt: Schema85.NullOr(Schema85.Int),
   attempts: Schema85.Int,
+  consecutiveInvalidLeaseChecks: Schema85.optionalKey(Schema85.Int),
+  consecutiveRetryableLeaseRefusals: Schema85.optionalKey(Schema85.Int),
+  lastRefusal: Schema85.optionalKey(Schema85.Struct({
+    at: Schema85.optionalKey(Schema85.Int),
+    messageId: Schema85.NullOr(DeskMessageId),
+    name: DeskName,
+    permanent: Schema85.Boolean,
+    reason: Schema85.String
+  })),
   messageId: Schema85.NullOr(DeskMessageId),
   pending: Schema85.NullOr(Schema85.Struct({ messageId: DeskMessageId, probeAt: Schema85.Int })),
   ready: Schema85.NullOr(Schema85.Boolean),

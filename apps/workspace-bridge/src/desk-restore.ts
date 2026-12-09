@@ -2,6 +2,7 @@ import type { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
 import { Context, Effect, Layer, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { InvalidRestoreReceipt } from "./invalid-restore-receipt.js";
 import { refusal } from "./protocol.js";
 import { collectBytes } from "./runner.js";
 
@@ -22,7 +23,7 @@ export class Restore extends Context.Service<
     readonly run: (
       name: string,
       messageId?: string
-    ) => Effect.Effect<RestoreReceipt, BridgeFailure>;
+    ) => Effect.Effect<RestoreReceipt, BridgeFailure | InvalidRestoreReceipt>;
   }
 >()("@mischief/workspace-bridge/DeskRestore") {}
 
@@ -116,16 +117,21 @@ export const restoreCommand = (
             );
           }
 
-          const line = new TextDecoder().decode(stdout).trim();
+          const output = new TextDecoder().decode(stdout);
+          const line = output.trim();
 
           const receipt = yield* Schema.decodeUnknownEffect(
             Schema.fromJsonString(Receipt)
           )(line).pipe(
             Effect.mapError(() =>
-              refusal(
-                `Restore exited ${exit} without a valid receipt: ${redactStderr(stderr)}. Check MISCHIEF_DESK_RESTORE_CMD and retry.`,
-                502
-              )
+              line !== "" && /\n[\t\r\n ]*$/u.test(output)
+                ? new InvalidRestoreReceipt({
+                    message: `Restore exited ${exit} without a valid Muster receipt: ${redactStderr(stderr)}. Check MISCHIEF_DESK_RESTORE_CMD before retrying the same message id.`,
+                  })
+                : refusal(
+                    `Restore transport exited ${exit} without a complete receipt line: ${redactStderr(stderr)}. Check the remote Muster journal and retry the same message id.`,
+                    502
+                  )
             )
           );
 
@@ -135,10 +141,10 @@ export const restoreCommand = (
             receipt.name !== name ||
             (!dryRun && receipt.messageId !== messageId)
           ) {
-            return yield* refusal(
-              "Restore receipt did not match the command exit, desk or message id. Check the Muster version and retry.",
-              502
-            );
+            return yield* new InvalidRestoreReceipt({
+              message:
+                "Restore receipt did not match the command exit, desk or message id. Check the Muster version and journal before retrying the same message id.",
+            });
           }
 
           return receipt;
@@ -160,7 +166,7 @@ export const restoreCommand = (
         Effect.catchTag("PlatformError", () =>
           Effect.fail(
             refusal(
-              "Desk restore command could not start. Check MISCHIEF_DESK_RESTORE_CMD and retry.",
+              "Desk restore command could not run to completion. Check MISCHIEF_DESK_RESTORE_CMD and retry the same message id.",
               502
             )
           )

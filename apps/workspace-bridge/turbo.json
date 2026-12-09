@@ -1,0 +1,13 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "test": {
+      "dependsOn": ["$TURBO_EXTENDS$", "@mischief/worker#build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/worker/src/**"]
+    },
+    "typecheck": {
+      "dependsOn": ["$TURBO_EXTENDS$", "@mischief/worker#typecheck"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/worker/src/**"]
+    }
+  }
+}

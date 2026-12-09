@@ -1,6 +1,8 @@
 import { defineContract } from "@mischief/capability/contract";
 import { implement } from "@mischief/capability/implement";
 import {
+  DESK_WAKE_PROTOCOL_HEADER,
+  DESK_WAKE_PROTOCOL_VERSION,
   DeskLease,
   DeskMessageId,
   DeskName,
@@ -19,15 +21,21 @@ import { refusal } from "./protocol.js";
 
 const Name = Schema.Struct({ name: DeskName });
 
+const LeaseInput = Schema.Struct({
+  ...Name.fields,
+  retryableRefusals: Schema.Boolean,
+});
+
 const wake = implement(
   defineContract("wakeDesk", {
     annotations: { idempotent: true, readOnly: false },
     description: "Restore an eligible desk for a triggering message id",
     failure: BridgeFailure,
-    input: Schema.Struct({ messageId: DeskMessageId, name: DeskName }),
+    input: Schema.Struct({ ...LeaseInput.fields, messageId: DeskMessageId }),
     output: DeskWakeResult,
   }),
-  ({ messageId, name }) => DeskHost.use((host) => host.wake(name, messageId))
+  ({ messageId, name, retryableRefusals }) =>
+    DeskHost.use((host) => host.wake(name, messageId, retryableRefusals))
 );
 
 const lease = implement(
@@ -35,10 +43,11 @@ const lease = implement(
     annotations: { idempotent: true, readOnly: true },
     description: "Check the desk's reader lease through Muster",
     failure: BridgeFailure,
-    input: Name,
+    input: LeaseInput,
     output: DeskLease,
   }),
-  ({ name }) => DeskHost.use((host) => host.lease(name))
+  ({ name, retryableRefusals }) =>
+    DeskHost.use((host) => host.lease(name, retryableRefusals))
 );
 
 const route = (key: Redacted.Redacted, method: "GET" | "POST") =>
@@ -60,8 +69,18 @@ const route = (key: Redacted.Redacted, method: "GET" | "POST") =>
       )
     );
 
+    const protocol = request.headers[DESK_WAKE_PROTOCOL_HEADER] ?? "";
+    const version = Number(protocol);
+
+    const retryableRefusals =
+      /^\d+$/u.test(protocol) &&
+      Number.isSafeInteger(version) &&
+      version >= Number(DESK_WAKE_PROTOCOL_VERSION);
+
     if (method === "GET") {
-      return HttpServerResponse.jsonUnsafe(yield* lease.handler(input));
+      return HttpServerResponse.jsonUnsafe(
+        yield* lease.handler({ ...input, retryableRefusals })
+      );
     }
 
     const body = yield* Schema.decodeUnknownEffect(
@@ -83,7 +102,7 @@ const route = (key: Redacted.Redacted, method: "GET" | "POST") =>
     );
 
     return HttpServerResponse.jsonUnsafe(
-      yield* wake.handler({ ...input, ...body })
+      yield* wake.handler({ ...input, ...body, retryableRefusals })
     );
   }).pipe(
     Effect.catchTag("BridgeFailure", (failure) =>

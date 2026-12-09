@@ -1,5 +1,4 @@
-import { DeskName, DeskWakeResult } from "@mischief/core/desk-wake";
-import type { DeskLease } from "@mischief/core/desk-wake";
+import { DeskLease, DeskName, DeskWakeResult } from "@mischief/core/desk-wake";
 import type { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
 import {
   Context,
@@ -22,27 +21,41 @@ const Receipt = Schema.Struct({
 
 type Wake = typeof DeskWakeResult.Type;
 
-const describe = (reason: string) =>
-  reason
+const describe = (reason: string, suffix = "") => {
+  const safe = reason
     .replaceAll(/[\r\n\t]+/gu, " ")
-    .replaceAll(/\bBearer\s+\S+/giu, "Bearer [redacted]")
-    .slice(0, 512);
+    .replaceAll(/\bBearer\s+\S+/giu, "Bearer [redacted]");
 
-const describeReceipt = ({ permanent, reason, result }: RestoreReceipt) => {
-  const message = describe(reason ?? `Muster reported ${result}`);
+  const limit = 512 - suffix.length;
+  let prefix = "";
 
-  return permanent === undefined || permanent === null
-    ? message
-    : `${message} (Muster permanent=${permanent})`;
+  for (const point of safe) {
+    if (prefix.length + point.length > limit) {
+      break;
+    }
+
+    prefix += point;
+  }
+
+  return `${prefix}${suffix}`;
 };
 
-const resultOf = (receipt: RestoreReceipt) => {
+const describeReceipt = ({ permanent, reason, result }: RestoreReceipt) => {
+  const suffix =
+    result === "refused" || (permanent !== undefined && permanent !== null)
+      ? ` (Muster permanent=${permanent === undefined ? "missing" : permanent})`
+      : "";
+
+  return describe(reason ?? `Muster reported ${result}`, suffix);
+};
+
+const resultOf = (receipt: RestoreReceipt, retryableRefusals: boolean) => {
   const reason = describeReceipt(receipt);
   const { ready, result } = receipt;
 
   if (result === "refused") {
     return DeskWakeResult.make({
-      permanent: true,
+      permanent: !retryableRefusals || receipt.permanent !== false,
       ready,
       reason,
       result: "failed",
@@ -69,11 +82,13 @@ export class DeskHost extends Context.Service<
   DeskHost,
   {
     readonly lease: (
-      name: string
+      name: string,
+      retryableRefusals?: boolean
     ) => Effect.Effect<typeof DeskLease.Type, BridgeFailure>;
     readonly wake: (
       name: string,
-      messageId: string
+      messageId: string,
+      retryableRefusals?: boolean
     ) => Effect.Effect<Wake, BridgeFailure>;
   }
 >()("@mischief/workspace-bridge/DeskHost") {
@@ -98,28 +113,41 @@ export class DeskHost extends Context.Service<
 
         yield* fs.makeDirectory(receiptDir, { mode: 0o700, recursive: true });
 
-        const lease = Effect.fn("DeskHost.lease")(function* leaseFor(
-          name: string
-        ) {
-          const receipt = yield* restore.run(name);
-          const { result } = receipt;
+        const lease = Effect.fn("DeskHost.lease")(
+          function* leaseFor(name: string, retryableRefusals?: boolean) {
+            const receipt = yield* restore.run(name);
+            const { result } = receipt;
 
-          if (result === "refused") {
-            return {
-              permanent: true as const,
-              reason: describeReceipt(receipt),
-            };
-          }
+            if (result === "refused") {
+              return {
+                permanent:
+                  retryableRefusals !== true || receipt.permanent !== false,
+                reason: describeReceipt(receipt),
+              };
+            }
 
-          if (result === "failed") {
-            return yield* refusal(
-              `Muster could not check the desk lease: ${describeReceipt(receipt)}. Inspect the remote catalog and retry.`,
-              502
-            );
-          }
+            if (result === "failed") {
+              return yield* refusal(
+                `Muster could not check the desk lease: ${describeReceipt(receipt)}. Inspect the remote catalog and retry.`,
+                502
+              );
+            }
 
-          return { live: result === "alreadyLive" };
-        });
+            return { live: result === "alreadyLive" };
+          },
+          (effect, _name, retryableRefusals) =>
+            effect.pipe(
+              Effect.catchTag("InvalidRestoreReceipt", ({ message }) => {
+                const reason = describe(message);
+
+                return retryableRefusals === true
+                  ? Effect.succeed(
+                      DeskLease.make({ invalidReceipt: true, reason })
+                    )
+                  : Effect.fail(refusal(reason, 502));
+              })
+            )
+        );
 
         const writeReceipt = Effect.fn("DeskHost.writeReceipt")(
           function* writeReceipt(file: string, receipt: typeof Receipt.Type) {
@@ -149,10 +177,14 @@ export class DeskHost extends Context.Service<
             name: string,
             messageId: string,
             file: string,
-            started: boolean
+            started: boolean,
+            retryableRefusals: boolean
           ) {
             if (started) {
-              return resultOf(yield* restore.run(name, messageId));
+              return resultOf(
+                yield* restore.run(name, messageId),
+                retryableRefusals
+              );
             }
 
             const probe = yield* restore.run(name);
@@ -166,25 +198,34 @@ export class DeskHost extends Context.Service<
             }
 
             if (probe.result !== "restored") {
-              return resultOf(probe);
+              return resultOf(probe, retryableRefusals);
             }
 
             yield* writeReceipt(file, { name, wake: null });
 
-            return resultOf(yield* restore.run(name, messageId));
+            return resultOf(
+              yield* restore.run(name, messageId),
+              retryableRefusals
+            );
           },
-          Effect.catchTag("BridgeFailure", ({ message }) =>
-            Effect.succeed(
-              DeskWakeResult.make({
-                reason: describe(message),
-                result: "failed",
-              })
-            )
+          Effect.catchTag(
+            ["BridgeFailure", "InvalidRestoreReceipt"],
+            ({ message }) =>
+              Effect.succeed(
+                DeskWakeResult.make({
+                  reason: describe(message),
+                  result: "failed",
+                })
+              )
           )
         );
 
         const wake = Effect.fn("DeskHost.wake")(
-          function* wakeFor(name: string, messageId: string) {
+          function* wakeFor(
+            name: string,
+            messageId: string,
+            retryableRefusals?: boolean
+          ) {
             const file = path.join(receiptDir, `${messageId}.json`);
 
             const prior = (yield* fs.exists(file))
@@ -210,7 +251,8 @@ export class DeskHost extends Context.Service<
               name,
               messageId,
               file,
-              prior !== null
+              prior !== null,
+              retryableRefusals === true
             );
 
             if (result.result !== "failed") {

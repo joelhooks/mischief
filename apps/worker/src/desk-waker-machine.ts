@@ -52,7 +52,7 @@ const MINUTE = 60_000;
 
 export const LEASE_INTERVAL = 5 * MINUTE;
 
-const backoff = [5 * MINUTE, 20 * MINUTE, 60 * MINUTE];
+const backoff = [5 * MINUTE, 20 * MINUTE, 60 * MINUTE] as const;
 
 export const asleep: DeskState = {
   alarmAt: null,
@@ -87,7 +87,20 @@ const restore = createEffectLogic({
         const checkAt =
           result.result === "restored" ? yield* nextLeaseCheck : null;
 
-        return { ...result, checkAt, now };
+        const refusal =
+          result.result === "failed" && result.permanent !== undefined
+            ? {
+                lastRefusal: {
+                  at: now,
+                  messageId: input.messageId,
+                  name: input.name,
+                  permanent: result.permanent,
+                  reason: result.reason,
+                },
+              }
+            : {};
+
+        return { ...result, ...refusal, checkAt, now };
       })
     ),
   schemas: { input: types<Input>() },
@@ -101,7 +114,7 @@ const checkLease = createEffectLogic({
         const now = yield* Clock.currentTimeMillis;
         const checkAt = yield* nextLeaseCheck;
 
-        return { checkAt, lease, now };
+        return { checkAt, lease, name: input, now };
       })
     ),
   schemas: { input: types<string>() },
@@ -117,50 +130,155 @@ export const deskAlarmAt = ({ alarmAt, pending }: DeskState) => {
     : Math.min(alarmAt, pending.probeAt);
 };
 
-const queued = (messageId: string, now: number) => ({
-  alarmAt: now,
-  attempts: 0,
-  messageId,
-  pending: null,
-  ready: null,
-  reason: "",
-});
+const queued = (
+  messageId: string,
+  now: number,
+  lastRefusal: DeskState["lastRefusal"]
+) => {
+  const data = {
+    alarmAt: now,
+    attempts: 0,
+    messageId,
+    pending: null,
+    ready: null,
+    reason: "",
+  };
+
+  return lastRefusal === undefined ? data : { ...data, lastRefusal };
+};
 
 interface LeaseCheck {
   readonly checkAt: number;
   readonly lease: typeof DeskLease.Type | null;
+  readonly name: string;
   readonly now: number;
 }
 
-const checked = (
-  data: WakerContext["data"],
-  { checkAt, lease, now }: LeaseCheck
+const idleRefusalDelay = (count: number) => backoff[count - 1] ?? backoff[2];
+
+const retryLease = (
+  previous: WakerContext["data"],
+  lease: Extract<typeof DeskLease.Type, { reason: string }>,
+  now: number,
+  alarmAt: number,
+  name: string
 ) => {
-  const { pending } = data;
+  const { pending } = previous;
 
-  const alarmAt =
-    data.alarmAt !== null && data.alarmAt > now ? data.alarmAt : checkAt;
+  const consecutiveInvalidLeaseChecks =
+    "invalidReceipt" in lease
+      ? (previous.consecutiveInvalidLeaseChecks ?? 0) + 1
+      : 0;
 
-  if (lease === null) {
+  const consecutiveRetryableLeaseRefusals =
+    "permanent" in lease
+      ? (previous.consecutiveRetryableLeaseRefusals ?? 0) + 1
+      : 0;
+
+  const refusal =
+    "permanent" in lease
+      ? {
+          lastRefusal: {
+            at: now,
+            messageId: pending?.messageId ?? null,
+            name,
+            permanent: lease.permanent,
+            reason: lease.reason,
+          },
+        }
+      : {};
+
+  const diagnostic = {
+    ...refusal,
+    consecutiveInvalidLeaseChecks,
+    consecutiveRetryableLeaseRefusals,
+    reason: lease.reason,
+  };
+
+  if (pending === null) {
     return {
       context: {
         data: {
-          ...data,
-          alarmAt,
-          pending: pending === null ? null : { ...pending, probeAt: alarmAt },
+          ...previous,
+          ...diagnostic,
+          alarmAt:
+            consecutiveRetryableLeaseRefusals === 0
+              ? alarmAt
+              : now + idleRefusalDelay(consecutiveRetryableLeaseRefusals),
         },
       },
       target: "waiting",
     } as const;
   }
 
-  if ("permanent" in lease) {
+  return {
+    context: {
+      data: {
+        ...queued(pending.messageId, now + backoff[0], previous.lastRefusal),
+        ...diagnostic,
+        attempts: 1,
+      },
+    },
+    target: "#desk.backoff",
+  } as const;
+};
+
+const checked = (
+  previous: WakerContext["data"],
+  { checkAt, lease, name, now }: LeaseCheck
+) => {
+  const { pending } = previous;
+
+  const data = {
+    ...previous,
+    consecutiveInvalidLeaseChecks: 0,
+    consecutiveRetryableLeaseRefusals: 0,
+  };
+
+  const alarmAt =
+    data.alarmAt !== null && data.alarmAt > now ? data.alarmAt : checkAt;
+
+  if (lease === null) {
+    const priorRefusals = previous.consecutiveRetryableLeaseRefusals ?? 0;
+
+    const idleProbe = pending === null && priorRefusals > 0;
+
+    const routineProbeAt = priorRefusals === 0 ? alarmAt : checkAt;
+
+    const probeAt = idleProbe
+      ? now + idleRefusalDelay(priorRefusals)
+      : routineProbeAt;
+
+    return {
+      context: {
+        data: {
+          ...previous,
+          alarmAt: probeAt,
+          pending: pending === null ? null : { ...pending, probeAt },
+        },
+      },
+      target: "waiting",
+    } as const;
+  }
+
+  if (!("live" in lease)) {
+    if (!("permanent" in lease && lease.permanent)) {
+      return retryLease(previous, lease, now, alarmAt, name);
+    }
+
     return {
       context: {
         data: {
           ...data,
           alarmAt: null,
           attempts: pending === null ? data.attempts : 1,
+          lastRefusal: {
+            at: now,
+            messageId: pending?.messageId ?? null,
+            name,
+            permanent: true,
+            reason: lease.reason,
+          },
           messageId: pending?.messageId ?? data.messageId,
           pending: null,
           ready: pending === null ? data.ready : null,
@@ -173,20 +291,20 @@ const checked = (
 
   if (lease.live) {
     return {
-      context: { data: { ...data, alarmAt, pending: null } },
+      context: { data: { ...data, alarmAt, pending: null, reason: "" } },
       target: "waiting",
     } as const;
   }
 
   if (pending !== null) {
     return {
-      context: { data: queued(pending.messageId, now) },
+      context: { data: queued(pending.messageId, now, data.lastRefusal) },
       target: "#desk.waking.queued",
     } as const;
   }
 
   return {
-    context: { data: { ...data, alarmAt: null } },
+    context: { data: { ...data, alarmAt: null, reason: "" } },
     target: "#desk.asleep",
   } as const;
 };
@@ -220,7 +338,7 @@ const machine = setupEffect({
         if (messageId !== undefined) {
           if (state.state === "asleep" || state.state === "wake-failed") {
             return {
-              context: { data: queued(messageId, now) },
+              context: { data: queued(messageId, now, state.lastRefusal) },
               target: "waking.queued",
             };
           }
@@ -265,6 +383,7 @@ const machine = setupEffect({
               const {
                 checkAt,
                 inProgress,
+                lastRefusal,
                 now,
                 permanent,
                 ready,
@@ -300,11 +419,25 @@ const machine = setupEffect({
                 Match.exhaustive
               );
 
+              const data =
+                lastRefusal === undefined
+                  ? context.data
+                  : { ...context.data, lastRefusal };
+
               return {
                 context: {
                   data: {
+                    ...data,
                     alarmAt,
                     attempts: waiting ? attempts : attempts + 1,
+                    consecutiveInvalidLeaseChecks:
+                      result === "failed"
+                        ? (context.data.consecutiveInvalidLeaseChecks ?? 0)
+                        : 0,
+                    consecutiveRetryableLeaseRefusals:
+                      result === "failed"
+                        ? (context.data.consecutiveRetryableLeaseRefusals ?? 0)
+                        : 0,
                     messageId,
                     pending: null,
                     ready: ready ?? null,

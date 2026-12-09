@@ -89,6 +89,7 @@ export const Watch = Schema.Struct({
 });
 
 export const WatchCheck = Schema.Struct({
+  dueAt: Schema.optionalKey(Schema.Finite),
   at: Schema.Finite,
   outcome: Schema.Literals(["true", "false", "checkError"]),
   detail: Schema.String,
@@ -104,6 +105,7 @@ export const WatchFiring = Schema.Struct({
 
 export const WatchInspection = Schema.Struct({
   watch: Watch,
+  expiryReason: Schema.optionalKey(Schema.String),
   lastCheck: Schema.NullOr(WatchCheck),
   cursor: Schema.NullOr(Cursor),
   evidence: Schema.Array(Evidence),

@@ -35,6 +35,8 @@ interface WatchPorts {
 
 const MAX_ATTEMPTS = 6;
 
+const LATE_CHECK_GRACE_MS = 5 * 60_000;
+
 const retryDelay = (attempts: number) => 5000 * 2 ** (attempts - 1);
 
 const undelivered = (
@@ -229,7 +231,7 @@ export const watchEngine = (ports: WatchPorts) => {
       )
     );
 
-  const expire = (checkpoint: Checkpoint, at: number) =>
+  const expire = (checkpoint: Checkpoint, at: number, reason?: string) =>
     Effect.gen(function* expireWatch() {
       const { pending, watch } = checkpoint;
 
@@ -243,8 +245,13 @@ export const watchEngine = (ports: WatchPorts) => {
               )
             );
 
+      const expiration = { type: "expire", firing } as const;
+
       yield* ports.save(
-        transitionWatch(checkpoint, { type: "expire", firing })
+        transitionWatch(
+          checkpoint,
+          reason === undefined ? expiration : { ...expiration, reason }
+        )
       );
       const owner = nameFor(watch.owner);
       const remaining = firing?.undelivered ?? [];
@@ -284,9 +291,9 @@ export const watchEngine = (ports: WatchPorts) => {
 
       const at = yield* Clock.currentTimeMillis;
 
-      const { expiresAt } = checkpoint.watch;
+      const deadline = pending.deadline ?? checkpoint.watch.expiresAt;
 
-      if (at >= expiresAt) {
+      if (at >= deadline) {
         yield* expire(checkpoint, at);
 
         return;
@@ -294,7 +301,7 @@ export const watchEngine = (ports: WatchPorts) => {
 
       const guarded = {
         ...checkpoint,
-        nextAt: Math.min(expiresAt, at + 5000),
+        nextAt: Math.min(deadline, at + 5000),
       };
 
       yield* ports.save(guarded);
@@ -306,7 +313,7 @@ export const watchEngine = (ports: WatchPorts) => {
         at
       );
 
-      const armed = { ...guarded, pending: dispatch };
+      const armed = { ...guarded, pending: { ...pending, ...dispatch } };
       yield* ports.save(armed);
       const delayed: Delivery[] = [];
 
@@ -322,7 +329,11 @@ export const watchEngine = (ports: WatchPorts) => {
       let latest: Checkpoint = armed;
 
       const savePending = (deliveries: readonly Delivery[], nextAt: number) => {
-        latest = { ...armed, nextAt, pending: { firing, deliveries } };
+        latest = {
+          ...armed,
+          nextAt,
+          pending: { ...pending, firing, deliveries },
+        };
 
         return ports.save(latest);
       };
@@ -330,7 +341,7 @@ export const watchEngine = (ports: WatchPorts) => {
       for (const [index, delivery] of dispatch.deliveries.entries()) {
         const now = yield* Clock.currentTimeMillis;
 
-        if (now >= expiresAt) {
+        if (now >= deadline) {
           yield* expire(latest, now);
 
           return;
@@ -362,7 +373,7 @@ export const watchEngine = (ports: WatchPorts) => {
                 })
                 .pipe(
                   Effect.timeoutOrElse({
-                    duration: expiresAt - now,
+                    duration: deadline - now,
                     orElse: () =>
                       Effect.fail(
                         new PostboxFailed({
@@ -376,7 +387,7 @@ export const watchEngine = (ports: WatchPorts) => {
 
         const beforeSend = yield* Clock.currentTimeMillis;
 
-        if (beforeSend >= expiresAt) {
+        if (beforeSend >= deadline) {
           yield* expire(latest, beforeSend);
 
           return;
@@ -393,16 +404,16 @@ export const watchEngine = (ports: WatchPorts) => {
             [...delayed, sealedDelivery, ...rest],
             guarded.nextAt
           );
-          const remaining = expiresAt - (yield* Clock.currentTimeMillis);
+          const remaining = deadline - (yield* Clock.currentTimeMillis);
 
           if (remaining <= 0) {
-            yield* expire(latest, expiresAt);
+            yield* expire(latest, deadline);
 
             return;
           }
 
           outcome = yield* ports
-            .send(sealedDelivery, sealed.success, expiresAt)
+            .send(sealedDelivery, sealed.success, deadline)
             .pipe(
               Effect.orElseSucceed(() => "uncertain" as const),
               Effect.timeoutOrElse({
@@ -423,7 +434,7 @@ export const watchEngine = (ports: WatchPorts) => {
 
       const finished = yield* Clock.currentTimeMillis;
 
-      if (finished >= expiresAt) {
+      if (finished >= deadline) {
         yield* expire(latest, finished);
       } else if (delayed.length === 0) {
         yield* ports.save(
@@ -434,7 +445,7 @@ export const watchEngine = (ports: WatchPorts) => {
           ...delayed.map(({ attempts }) => retryDelay(attempts ?? 1))
         );
 
-        yield* savePending(delayed, Math.min(expiresAt, finished + backoff));
+        yield* savePending(delayed, Math.min(deadline, finished + backoff));
       }
     });
 
@@ -446,22 +457,56 @@ export const watchEngine = (ports: WatchPorts) => {
       return;
     }
 
-    if (at >= record.watch.expiresAt) {
-      yield* expire(record, at);
-
-      return;
-    }
-
     if (record.pending !== null) {
       yield* deliver(record);
 
       return;
     }
 
-    const checking = transitionWatch(record, { at, type: "tick" });
+    const { expiresAt, intervalSeconds, state } = record.watch;
+
+    if (state !== "armed" && state !== "checking") {
+      return;
+    }
+
+    const dueAt = record.checkingDueAt ?? record.nextAt;
+    const deadline = expiresAt + LATE_CHECK_GRACE_MS;
+
+    if (dueAt >= expiresAt) {
+      yield* expire(record, at);
+
+      return;
+    }
+
+    const skipLateCheck = (now: number) =>
+      expire(
+        record,
+        now,
+        `Check due at ${dueAt} was skipped because the expiry grace deadline ${deadline} was reached before the check could start at ${now}. Arm a new watch to check again.`
+      );
+
+    if (at >= deadline) {
+      yield* skipLateCheck(at);
+
+      return;
+    }
+
+    const checking = transitionWatch(record, {
+      dueAt,
+      retryAt:
+        at < expiresAt
+          ? Math.min(expiresAt, at + intervalSeconds * 1000)
+          : Math.min(deadline, at + 5000),
+      type: "tick",
+    });
+
     yield* ports.save(checking);
 
-    if (checking.watch.state !== "checking") {
+    const started = yield* Clock.currentTimeMillis;
+
+    if (started >= deadline) {
+      yield* skipLateCheck(started);
+
       return;
     }
 
@@ -470,7 +515,7 @@ export const watchEngine = (ports: WatchPorts) => {
 
     const firing =
       result.outcome === "true" &&
-      finished < checking.watch.expiresAt &&
+      finished < deadline &&
       !(yield* ports.seen(result.cursor))
         ? {
             at: finished,
@@ -484,6 +529,8 @@ export const watchEngine = (ports: WatchPorts) => {
 
     const checked = transitionWatch(checking, {
       at: finished,
+      deadline,
+      dueAt,
       result,
       firing,
       type: "check",
@@ -554,18 +601,25 @@ export const watchEngine = (ports: WatchPorts) => {
             lastCheck,
             cursor,
             evidence,
+            expiryReason,
             firings,
             pending,
-          }): typeof WatchInspection.Type => ({
-            watch,
-            lastCheck,
-            cursor,
-            evidence,
-            firings:
-              pending === null
-                ? firings
-                : [...firings, pending.firing].slice(-20),
-          })
+          }): typeof WatchInspection.Type => {
+            const receipt = {
+              watch,
+              lastCheck,
+              cursor,
+              evidence,
+              firings:
+                pending === null
+                  ? firings
+                  : [...firings, pending.firing].slice(-20),
+            };
+
+            return expiryReason === undefined
+              ? receipt
+              : { ...receipt, expiryReason };
+          }
         )
       ),
     stop,

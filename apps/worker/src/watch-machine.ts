@@ -14,12 +14,14 @@ export const WatchDelivery = Schema.Struct({
 
 const WatchPending = Schema.Struct({
   firing: WatchInspection.fields.firings.value,
+  deadline: Schema.optionalKey(Schema.Finite),
   deliveries: Schema.NullOr(Schema.Array(WatchDelivery)),
 });
 
 export const WatchCheckpoint = Schema.Struct({
   ...WatchInspection.fields,
   requestHash: Schema.String,
+  checkingDueAt: Schema.optionalKey(Schema.Finite),
   nextAt: Schema.NullOr(Schema.Finite),
   pending: Schema.NullOr(WatchPending),
 });
@@ -31,15 +33,25 @@ export type Delivery = typeof WatchDelivery.Type;
 type Firing = typeof WatchFiring.Type;
 
 type Transition =
-  | { readonly type: "tick"; readonly at: number }
+  | {
+      readonly type: "tick";
+      readonly dueAt: number;
+      readonly retryAt: number;
+    }
   | {
       readonly type: "check";
       readonly at: number;
+      readonly dueAt: number;
+      readonly deadline: number;
       readonly result: CheckResult;
       readonly firing: Firing | null;
     }
   | { readonly type: "sent"; readonly at: number }
-  | { readonly type: "expire"; readonly firing: Firing | null }
+  | {
+      readonly type: "expire";
+      readonly firing: Firing | null;
+      readonly reason?: string;
+    }
   | { readonly type: "stop"; readonly state: "done" | "cancelled" };
 
 const intervalMs = (watch: typeof Watch.Type) => watch.intervalSeconds * 1000;
@@ -71,6 +83,10 @@ const setState = (
   watch: { ...record.watch, state },
 });
 
+const onceDelivered = (watch: typeof Watch.Type, firing: Firing, at: number) =>
+  watch.kind === "once" &&
+  (at < watch.expiresAt || firing.undelivered === undefined);
+
 export const transitionWatch = (
   record: Checkpoint,
   event: Transition
@@ -90,7 +106,15 @@ export const transitionWatch = (
           ? record.firings
           : [...record.firings, event.firing].slice(-20);
 
-      return setState({ ...record, pending: null, firings }, "expired", null);
+      const expired = setState(
+        { ...record, pending: null, firings },
+        "expired",
+        null
+      );
+
+      return event.reason === undefined
+        ? expired
+        : { ...expired, expiryReason: event.reason };
     }
 
     case "tick": {
@@ -98,17 +122,24 @@ export const transitionWatch = (
         return record;
       }
 
-      return event.at >= watch.expiresAt
-        ? setState(record, "expired", null)
-        : setState(record, "checking", following(watch, event.at));
+      return {
+        ...setState(record, "checking", event.retryAt),
+        checkingDueAt: event.dueAt,
+      };
     }
 
     case "check": {
-      const { at, result, firing } = event;
+      const { at, dueAt, deadline, result, firing } = event;
+      const { checkingDueAt: _checkingDueAt, ...settled } = record;
 
       const checked = {
-        ...record,
-        lastCheck: { at, detail: result.detail, outcome: result.outcome },
+        ...settled,
+        lastCheck: {
+          at,
+          dueAt,
+          detail: result.detail,
+          outcome: result.outcome,
+        },
         evidence:
           result.outcome === "true"
             ? [...record.evidence, { at, text: result.evidence }].slice(-20)
@@ -116,14 +147,17 @@ export const transitionWatch = (
       };
 
       if (firing !== null) {
+        const pending = { firing, deliveries: null };
+        const late = at >= watch.expiresAt;
+
         return setState(
           {
             ...checked,
             cursor: firing.cursor,
-            pending: { firing, deliveries: null },
+            pending: late ? { ...pending, deadline } : pending,
           },
           "fired",
-          Math.min(watch.expiresAt, at + 60_000)
+          Math.min(late ? deadline : watch.expiresAt, at + 60_000)
         );
       }
 
@@ -143,12 +177,12 @@ export const transitionWatch = (
         pending: null,
       };
 
-      if (event.at >= watch.expiresAt) {
-        return setState(delivered, "expired", null);
+      if (onceDelivered(watch, record.pending.firing, event.at)) {
+        return setState(delivered, "done", null);
       }
 
-      if (watch.kind === "once") {
-        return setState(delivered, "done", null);
+      if (event.at >= watch.expiresAt) {
+        return setState(delivered, "expired", null);
       }
 
       return setState(delivered, "armed", following(watch, event.at));

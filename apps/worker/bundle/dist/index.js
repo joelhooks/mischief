@@ -57666,6 +57666,7 @@ var Watch = Schema10.Struct({
   ...WatchDefinition.fields
 });
 var WatchCheck = Schema10.Struct({
+  dueAt: Schema10.optionalKey(Schema10.Finite),
   at: Schema10.Finite,
   outcome: Schema10.Literals(["true", "false", "checkError"]),
   detail: Schema10.String
@@ -57679,6 +57680,7 @@ var WatchFiring = Schema10.Struct({
 });
 var WatchInspection = Schema10.Struct({
   watch: Watch,
+  expiryReason: Schema10.optionalKey(Schema10.String),
   lastCheck: Schema10.NullOr(WatchCheck),
   cursor: Schema10.NullOr(Cursor),
   evidence: Schema10.Array(Evidence),
@@ -90290,11 +90292,13 @@ var WatchDelivery = Schema125.Struct({
 });
 var WatchPending = Schema125.Struct({
   firing: WatchInspection.fields.firings.value,
+  deadline: Schema125.optionalKey(Schema125.Finite),
   deliveries: Schema125.NullOr(Schema125.Array(WatchDelivery))
 });
 var WatchCheckpoint = Schema125.Struct({
   ...WatchInspection.fields,
   requestHash: Schema125.String,
+  checkingDueAt: Schema125.optionalKey(Schema125.Finite),
   nextAt: Schema125.NullOr(Schema125.Finite),
   pending: Schema125.NullOr(WatchPending)
 });
@@ -90315,6 +90319,7 @@ var setState = (record, state3, nextAt) => ({
   nextAt,
   watch: { ...record.watch, state: state3 }
 });
+var onceDelivered = (watch2, firing, at) => watch2.kind === "once" && (at < watch2.expiresAt || firing.undelivered === void 0);
 var transitionWatch = (record, event) => {
   const { watch: watch2 } = record;
   switch (event.type) {
@@ -90323,30 +90328,46 @@ var transitionWatch = (record, event) => {
     }
     case "expire": {
       const firings = event.firing === null ? record.firings : [...record.firings, event.firing].slice(-20);
-      return setState({ ...record, pending: null, firings }, "expired", null);
+      const expired = setState(
+        { ...record, pending: null, firings },
+        "expired",
+        null
+      );
+      return event.reason === void 0 ? expired : { ...expired, expiryReason: event.reason };
     }
     case "tick": {
       if (watch2.state !== "armed" && watch2.state !== "checking") {
         return record;
       }
-      return event.at >= watch2.expiresAt ? setState(record, "expired", null) : setState(record, "checking", following(watch2, event.at));
+      return {
+        ...setState(record, "checking", event.retryAt),
+        checkingDueAt: event.dueAt
+      };
     }
     case "check": {
-      const { at, result, firing } = event;
+      const { at, dueAt, deadline, result, firing } = event;
+      const { checkingDueAt: _checkingDueAt, ...settled2 } = record;
       const checked = {
-        ...record,
-        lastCheck: { at, detail: result.detail, outcome: result.outcome },
+        ...settled2,
+        lastCheck: {
+          at,
+          dueAt,
+          detail: result.detail,
+          outcome: result.outcome
+        },
         evidence: result.outcome === "true" ? [...record.evidence, { at, text: result.evidence }].slice(-20) : record.evidence
       };
       if (firing !== null) {
+        const pending = { firing, deliveries: null };
+        const late2 = at >= watch2.expiresAt;
         return setState(
           {
             ...checked,
             cursor: firing.cursor,
-            pending: { firing, deliveries: null }
+            pending: late2 ? { ...pending, deadline } : pending
           },
           "fired",
-          Math.min(watch2.expiresAt, at + 6e4)
+          Math.min(late2 ? deadline : watch2.expiresAt, at + 6e4)
         );
       }
       return at >= watch2.expiresAt ? setState(checked, "expired", null) : setState(checked, "armed", following(watch2, at));
@@ -90360,11 +90381,11 @@ var transitionWatch = (record, event) => {
         firings: [...record.firings, record.pending.firing].slice(-20),
         pending: null
       };
+      if (onceDelivered(watch2, record.pending.firing, event.at)) {
+        return setState(delivered, "done", null);
+      }
       if (event.at >= watch2.expiresAt) {
         return setState(delivered, "expired", null);
-      }
-      if (watch2.kind === "once") {
-        return setState(delivered, "done", null);
       }
       return setState(delivered, "armed", following(watch2, event.at));
     }
@@ -90376,6 +90397,7 @@ var transitionWatch = (record, event) => {
 
 // src/watch-engine.ts
 var MAX_ATTEMPTS = 6;
+var LATE_CHECK_GRACE_MS = 5 * 6e4;
 var retryDelay = (attempts) => 5e3 * 2 ** (attempts - 1);
 var undelivered = (firing, names3) => ({
   ...firing,
@@ -90495,7 +90517,7 @@ var watchEngine = (ports) => {
       )
     )
   );
-  const expire = (checkpoint, at) => Effect90.gen(function* expireWatch() {
+  const expire = (checkpoint, at, reason) => Effect90.gen(function* expireWatch() {
     const { pending, watch: watch2 } = checkpoint;
     const firing = pending === null ? null : undelivered(
       pending.firing,
@@ -90503,8 +90525,12 @@ var watchEngine = (ports) => {
         pending.deliveries ?? initialDeliveries(watch2.notify)
       )
     );
+    const expiration = { type: "expire", firing };
     yield* ports.save(
-      transitionWatch(checkpoint, { type: "expire", firing })
+      transitionWatch(
+        checkpoint,
+        reason === void 0 ? expiration : { ...expiration, reason }
+      )
     );
     const owner = nameFor(watch2.owner);
     const remaining3 = firing?.undelivered ?? [];
@@ -90531,14 +90557,14 @@ var watchEngine = (ports) => {
       return;
     }
     const at = yield* Clock19.currentTimeMillis;
-    const { expiresAt } = checkpoint.watch;
-    if (at >= expiresAt) {
+    const deadline = pending.deadline ?? checkpoint.watch.expiresAt;
+    if (at >= deadline) {
       yield* expire(checkpoint, at);
       return;
     }
     const guarded = {
       ...checkpoint,
-      nextAt: Math.min(expiresAt, at + 5e3)
+      nextAt: Math.min(deadline, at + 5e3)
     };
     yield* ports.save(guarded);
     const dispatch = yield* deliveriesFor(
@@ -90547,7 +90573,7 @@ var watchEngine = (ports) => {
       pending,
       at
     );
-    const armed = { ...guarded, pending: dispatch };
+    const armed = { ...guarded, pending: { ...pending, ...dispatch } };
     yield* ports.save(armed);
     const delayed = [];
     const { cc, primary } = firingAddresses(
@@ -90559,12 +90585,16 @@ var watchEngine = (ports) => {
     } = dispatch;
     let latest = armed;
     const savePending = (deliveries, nextAt) => {
-      latest = { ...armed, nextAt, pending: { firing, deliveries } };
+      latest = {
+        ...armed,
+        nextAt,
+        pending: { ...pending, firing, deliveries }
+      };
       return ports.save(latest);
     };
     for (const [index3, delivery] of dispatch.deliveries.entries()) {
       const now = yield* Clock19.currentTimeMillis;
-      if (now >= expiresAt) {
+      if (now >= deadline) {
         yield* expire(latest, now);
         return;
       }
@@ -90585,7 +90615,7 @@ var watchEngine = (ports) => {
         thread: dispatch.firing.messageId
       }).pipe(
         Effect90.timeoutOrElse({
-          duration: expiresAt - now,
+          duration: deadline - now,
           orElse: () => Effect90.fail(
             new PostboxFailed({
               reason: "Watch expired while sealing mail"
@@ -90595,7 +90625,7 @@ var watchEngine = (ports) => {
         Effect90.result
       ) : Result13.succeed(delivery.envelope);
       const beforeSend = yield* Clock19.currentTimeMillis;
-      if (beforeSend >= expiresAt) {
+      if (beforeSend >= deadline) {
         yield* expire(latest, beforeSend);
         return;
       }
@@ -90606,12 +90636,12 @@ var watchEngine = (ports) => {
           [...delayed, sealedDelivery, ...rest],
           guarded.nextAt
         );
-        const remaining3 = expiresAt - (yield* Clock19.currentTimeMillis);
+        const remaining3 = deadline - (yield* Clock19.currentTimeMillis);
         if (remaining3 <= 0) {
-          yield* expire(latest, expiresAt);
+          yield* expire(latest, deadline);
           return;
         }
-        outcome = yield* ports.send(sealedDelivery, sealed.success, expiresAt).pipe(
+        outcome = yield* ports.send(sealedDelivery, sealed.success, deadline).pipe(
           Effect90.orElseSucceed(() => "uncertain"),
           Effect90.timeoutOrElse({
             duration: remaining3,
@@ -90627,7 +90657,7 @@ var watchEngine = (ports) => {
       yield* savePending([...delayed, ...rest], guarded.nextAt);
     }
     const finished = yield* Clock19.currentTimeMillis;
-    if (finished >= expiresAt) {
+    if (finished >= deadline) {
       yield* expire(latest, finished);
     } else if (delayed.length === 0) {
       yield* ports.save(
@@ -90637,7 +90667,7 @@ var watchEngine = (ports) => {
       const backoff = Math.max(
         ...delayed.map(({ attempts }) => retryDelay(attempts ?? 1))
       );
-      yield* savePending(delayed, Math.min(expiresAt, finished + backoff));
+      yield* savePending(delayed, Math.min(deadline, finished + backoff));
     }
   });
   const alarm = Effect90.gen(function* runAlarm() {
@@ -90646,22 +90676,43 @@ var watchEngine = (ports) => {
     if (record?.nextAt === null || record === void 0 || record.nextAt > at) {
       return;
     }
-    if (at >= record.watch.expiresAt) {
-      yield* expire(record, at);
-      return;
-    }
     if (record.pending !== null) {
       yield* deliver(record);
       return;
     }
-    const checking = transitionWatch(record, { at, type: "tick" });
+    const { expiresAt, intervalSeconds, state: state3 } = record.watch;
+    if (state3 !== "armed" && state3 !== "checking") {
+      return;
+    }
+    const dueAt = record.checkingDueAt ?? record.nextAt;
+    const deadline = expiresAt + LATE_CHECK_GRACE_MS;
+    if (dueAt >= expiresAt) {
+      yield* expire(record, at);
+      return;
+    }
+    const skipLateCheck = (now) => expire(
+      record,
+      now,
+      `Check due at ${dueAt} was skipped because the expiry grace deadline ${deadline} was reached before the check could start at ${now}. Arm a new watch to check again.`
+    );
+    if (at >= deadline) {
+      yield* skipLateCheck(at);
+      return;
+    }
+    const checking = transitionWatch(record, {
+      dueAt,
+      retryAt: at < expiresAt ? Math.min(expiresAt, at + intervalSeconds * 1e3) : Math.min(deadline, at + 5e3),
+      type: "tick"
+    });
     yield* ports.save(checking);
-    if (checking.watch.state !== "checking") {
+    const started = yield* Clock19.currentTimeMillis;
+    if (started >= deadline) {
+      yield* skipLateCheck(started);
       return;
     }
     const result = yield* ports.check(checking.watch);
     const finished = yield* Clock19.currentTimeMillis;
-    const firing = result.outcome === "true" && finished < checking.watch.expiresAt && !(yield* ports.seen(result.cursor)) ? {
+    const firing = result.outcome === "true" && finished < deadline && !(yield* ports.seen(result.cursor)) ? {
       at: finished,
       cursor: result.cursor,
       messageId: yield* hashPeonText(
@@ -90671,6 +90722,8 @@ var watchEngine = (ports) => {
     } : null;
     const checked = transitionWatch(checking, {
       at: finished,
+      deadline,
+      dueAt,
       result,
       firing,
       type: "check"
@@ -90722,15 +90775,19 @@ var watchEngine = (ports) => {
           lastCheck,
           cursor,
           evidence,
+          expiryReason,
           firings,
           pending
-        }) => ({
-          watch: watch2,
-          lastCheck,
-          cursor,
-          evidence,
-          firings: pending === null ? firings : [...firings, pending.firing].slice(-20)
-        })
+        }) => {
+          const receipt = {
+            watch: watch2,
+            lastCheck,
+            cursor,
+            evidence,
+            firings: pending === null ? firings : [...firings, pending.firing].slice(-20)
+          };
+          return expiryReason === void 0 ? receipt : { ...receipt, expiryReason };
+        }
       )
     ),
     stop: stop2,

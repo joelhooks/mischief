@@ -11,6 +11,7 @@ import { checkHttp } from "../src/watch-check.js";
 import type { CheckResult } from "../src/watch-check.js";
 import { watchEngine } from "../src/watch-engine.js";
 import type { Checkpoint, Delivery } from "../src/watch-machine.js";
+import { WatchCheckpoint } from "../src/watch-machine.js";
 
 const owner = "did:web:watch-test.pi.ratking-fleet.invalid";
 
@@ -48,6 +49,10 @@ const CrashPointSchema = Schema.Literals([
 
 type CrashPoint = typeof CrashPointSchema.Type;
 
+const decodeCheckpointJson = Schema.decodeUnknownSync(
+  Schema.fromJsonString(WatchCheckpoint)
+);
+
 const makeWorld = (
   usedInitially: readonly string[] = [],
   usedTomorrow: readonly string[] = []
@@ -68,6 +73,7 @@ const makeWorld = (
   let sendOutcome = alwaysAccept;
 
   let checks = 0;
+  let crashAfterClaim = false;
   let result: CheckResult = { detail: "not ready", outcome: "false" };
   const cuts = new Map<string, CrashPoint>();
   const persisted = new Map<string, string>();
@@ -95,6 +101,12 @@ const makeWorld = (
           }
 
           record = checkpoint;
+
+          if (crashAfterClaim && checkpoint.watch.state === "checking") {
+            crashAfterClaim = false;
+
+            return yield* crash;
+          }
 
           if (checkpoint.pending !== null) {
             cursors.add(checkpoint.pending.firing.cursor);
@@ -171,7 +183,16 @@ const makeWorld = (
     },
     persisted,
     inspect: Effect.suspend(() => engine.inspect(owner)),
-    reboot: () => {
+    crashAfterClaim: () => {
+      crashAfterClaim = true;
+    },
+    reboot: (savedJson?: string) => {
+      if (savedJson !== undefined) {
+        record = decodeCheckpointJson(savedJson);
+      } else if (record !== undefined) {
+        record = decodeCheckpointJson(JSON.stringify(record));
+      }
+
       engine = boot();
     },
     sealed,
@@ -179,6 +200,14 @@ const makeWorld = (
     sent,
     stop: (caller: string, state: "done" | "cancelled") =>
       Effect.suspend(() => engine.stop(caller, state)),
+    alarmAt: (at: number, next: CheckResult) =>
+      Effect.gen(function* alarmAt() {
+        result = next;
+        yield* TestClock.setTime(at);
+        yield* engine.alarm;
+
+        return yield* engine.inspect(owner);
+      }),
     tick: (next: CheckResult, missed = 0) =>
       Effect.gen(function* tick() {
         if (record?.nextAt === null || record === undefined) {
@@ -193,6 +222,254 @@ const makeWorld = (
       }),
   };
 };
+
+it.effect(
+  "a restored three-hour repeat checks once when its last due alarm arrives late",
+  () =>
+    Effect.gen(function* coldLateRepeat() {
+      const world = makeWorld();
+      const start = yield* Clock.currentTimeMillis;
+      yield* world.arm("repeat", {
+        intervalSeconds: 10_800,
+        timeoutSeconds: 10_830,
+      });
+      world.reboot();
+      const deliveredAt = start + 10_920_000;
+      const first = yield* world.alarmAt(deliveredAt, observed("last check"));
+      expect(first.watch.state).toBe("expired");
+      expect(first.lastCheck).toMatchObject({
+        at: deliveredAt,
+        dueAt: start + 10_800_000,
+      });
+      expect(first.firings).toHaveLength(1);
+
+      world.reboot();
+
+      const duplicate = yield* world.alarmAt(
+        deliveredAt,
+        observed("last check")
+      );
+
+      expect(duplicate.firings).toEqual(first.firings);
+      expect(world.checks()).toBe(1);
+      expect(world.sent).toHaveLength(1);
+      expect(world.nextAt()).toBeNull();
+    })
+);
+
+it.effect.prop(
+  "an expiry alarm never checks when the first interval reaches or exceeds expiry",
+  {
+    timeout: Arbitrary.schema(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 60 }))
+    ),
+  },
+  ({ timeout }) =>
+    Effect.gen(function* expiryOnly() {
+      const world = makeWorld();
+      const start = yield* Clock.currentTimeMillis;
+      yield* world.arm("repeat", { timeoutSeconds: timeout });
+
+      const receipt = yield* world.alarmAt(
+        start + timeout * 1000,
+        observed("not due")
+      );
+
+      expect(receipt.watch.state).toBe("expired");
+      expect(receipt.lastCheck).toBeNull();
+      expect(world.checks()).toBe(0);
+      expect(world.sent).toHaveLength(0);
+    })
+);
+
+it.effect.prop(
+  "the last check and its notification are allowed only inside the expiry grace",
+  {
+    lateness: Arbitrary.schema(
+      Schema.Int.check(Schema.isBetween({ minimum: 298, maximum: 302 }))
+    ),
+  },
+  ({ lateness }) =>
+    Effect.gen(function* boundedGrace() {
+      const world = makeWorld();
+      const start = yield* Clock.currentTimeMillis;
+      yield* world.arm("repeat", { timeoutSeconds: 61 });
+
+      const receipt = yield* world.alarmAt(
+        start + (61 + lateness) * 1000,
+        observed("due")
+      );
+
+      expect(receipt.watch.state).toBe("expired");
+
+      if (lateness < 300) {
+        expect(world.checks()).toBe(1);
+        expect(world.sent).toHaveLength(1);
+      } else {
+        expect(world.checks()).toBe(0);
+        expect(world.sent).toHaveLength(0);
+        expect(receipt.expiryReason).toContain("expiry grace deadline");
+      }
+    })
+);
+
+it.effect(
+  "a cancelled watch ignores a late alarm for a previously due check",
+  () =>
+    Effect.gen(function* cancelledLateAlarm() {
+      const world = makeWorld();
+      const start = yield* Clock.currentTimeMillis;
+      yield* world.arm("repeat", { timeoutSeconds: 61 });
+      yield* TestClock.setTime(start + 60_500);
+      yield* world.stop(owner, "cancelled");
+      world.reboot();
+
+      const receipt = yield* world.alarmAt(
+        start + 62_000,
+        observed("cancelled")
+      );
+
+      expect(receipt.watch.state).toBe("cancelled");
+      expect(world.checks()).toBe(0);
+      expect(world.sent).toHaveLength(0);
+    })
+);
+
+it.effect.prop(
+  "legacy checkpoint JSON keeps its armed, checking, and pending delivery behavior",
+  { state: Arbitrary.schema(Schema.Literals(["armed", "checking", "fired"])) },
+  ({ state }) =>
+    Effect.gen(function* legacyCheckpoint() {
+      const world = makeWorld();
+      const start = yield* Clock.currentTimeMillis;
+
+      const firing = {
+        at: start,
+        cursor: "old firing",
+        messageId: "old message",
+        downgraded: [],
+      };
+
+      world.reboot(
+        JSON.stringify({
+          watch: {
+            ...definition,
+            watchId,
+            owner,
+            state,
+            armedAt: start,
+            expiresAt: start + dayMs,
+          },
+          requestHash: "legacy request",
+          nextAt: start + 60_000,
+          cursor: state === "fired" ? firing.cursor : null,
+          evidence: [],
+          lastCheck:
+            state === "fired"
+              ? { at: start, outcome: "true", detail: "matched" }
+              : null,
+          firings: [],
+          pending: state === "fired" ? { firing, deliveries: null } : null,
+        })
+      );
+
+      const receipt = yield* world.alarmAt(
+        start + 60_000,
+        observed("new check")
+      );
+
+      expect(receipt.watch.state).toBe("armed");
+      expect(receipt.firings.map(({ cursor }) => cursor)).toEqual([
+        state === "fired" ? "old firing" : "new check",
+      ]);
+      expect(world.checks()).toBe(state === "fired" ? 0 : 1);
+      expect(world.sent).toHaveLength(1);
+    })
+);
+
+it.effect.prop(
+  "false or failed final checks inside grace are recorded without firing",
+  { outcome: Arbitrary.schema(Schema.Literals(["false", "checkError"])) },
+  ({ outcome }) =>
+    Effect.gen(function* lateNonMatch() {
+      const world = makeWorld();
+      const start = yield* Clock.currentTimeMillis;
+      yield* world.arm("repeat", { timeoutSeconds: 61 });
+
+      const receipt = yield* world.alarmAt(start + 62_000, {
+        detail: "no match",
+        outcome,
+      });
+
+      expect(receipt.watch.state).toBe("expired");
+      expect(receipt.lastCheck).toMatchObject({
+        at: start + 62_000,
+        dueAt: start + 60_000,
+        outcome,
+      });
+      expect(receipt.firings).toEqual([]);
+      expect(world.checks()).toBe(1);
+      expect(world.sent).toHaveLength(0);
+      expect(world.nextAt()).toBeNull();
+    })
+);
+
+it.effect("a clean late once delivery ends done", () =>
+  Effect.gen(function* lateOnce() {
+    const world = makeWorld();
+    const start = yield* Clock.currentTimeMillis;
+    yield* world.arm("once", { timeoutSeconds: 61 });
+
+    const receipt = yield* world.alarmAt(
+      start + 62_000,
+      observed("final match")
+    );
+
+    expect(receipt.watch.state).toBe("done");
+    expect(receipt.firings).toHaveLength(1);
+    expect(world.sent).toHaveLength(1);
+    expect(world.nextAt()).toBeNull();
+  })
+);
+
+it.effect.prop(
+  "a crash after claiming a check retains its due time, but cannot extend grace",
+  { inGrace: Arbitrary.schema(Schema.Boolean) },
+  ({ inGrace }) =>
+    Effect.gen(function* recoverClaim() {
+      const world = makeWorld();
+      const start = yield* Clock.currentTimeMillis;
+      yield* world.arm("repeat", { timeoutSeconds: 61 });
+      world.crashAfterClaim();
+
+      const interrupted = yield* Effect.exit(
+        world.alarmAt(start + 62_000, observed("missed check"))
+      );
+
+      expect(Exit.isFailure(interrupted)).toBe(true);
+      expect(world.checks()).toBe(0);
+      world.reboot();
+
+      const receipt = yield* world.alarmAt(
+        start + (inGrace ? 67_000 : 361_000),
+        observed("retried check")
+      );
+
+      expect(receipt.watch.state).toBe("expired");
+      expect(world.nextAt()).toBeNull();
+
+      if (inGrace) {
+        expect(receipt.lastCheck?.dueAt).toBe(start + 60_000);
+        expect(world.sent).toHaveLength(1);
+        expect(world.checks()).toBe(1);
+      } else {
+        expect(receipt.lastCheck).toBeNull();
+        expect(receipt.expiryReason).toContain("expiry grace deadline");
+        expect(world.sent).toHaveLength(0);
+        expect(world.checks()).toBe(0);
+      }
+    })
+);
 
 it.effect(
   "a once watch waits through false and checkError, then fires exactly once on true",

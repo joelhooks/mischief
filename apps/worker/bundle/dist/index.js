@@ -85471,190 +85471,98 @@ var CallerThinks = class extends DurableObject2 {
 
 // src/fleet-directory-object.ts
 import { DurableObject as DurableObject3 } from "cloudflare:workers";
-import { Effect as Effect69, Result as Result12 } from "effect";
+import { Clock as Clock16, Effect as Effect71, Option as Option56, Result as Result12 } from "effect";
+import * as SecureRandom6 from "effect/crypto/SecureRandom";
+
+// src/fleet-directory-admission.ts
+var unconfirmed = (retryAfter) => ({
+  peer: {
+    code: "FleetDirectoryUnconfirmed",
+    reason: "Rat King's projected directory is unconfirmed; ask the Mischief desk to check directory mode",
+    retryAfter,
+    status: 503
+  },
+  source: "directory"
+});
+var activeFixture = (window2, did2) => window2?.active() === true && window2.fixture.candidateDid === did2 ? window2 : void 0;
+var fixtureDigestChallenge = (window2, did2) => {
+  const fixture = activeFixture(window2, did2);
+  return fixture === void 0 ? null : { correlationId: fixture.correlationId, expiresAt: fixture.expiresAt };
+};
+var boundFixture = (window2, did2, binding) => {
+  if (window2.fixture.candidateDid !== did2 || binding?.correlationId !== window2.correlationId) {
+    return null;
+  }
+  if (binding.tokenDigest === window2.fixture.tokenDigest) {
+    return window2;
+  }
+  window2.noteDigestMismatch();
+  return null;
+};
+var recordFixedDecision = (fixture, binding, result, cachedMode) => {
+  if (!cachedMode && "code" in result.peer && result.peer.code === "FleetKeyRefreshCoolingDown") {
+    fixture.invalidate("FixtureLookupCoolingDown");
+  } else if (cachedMode || result.source === "cache" || result.source === "single-flight") {
+    fixture.recordCachedFixed(binding?.attempt, binding?.deadline);
+  }
+};
+var fleetDirectoryAdmission = (mode, lookup, window2) => async (did2, name, refresh, binding) => {
+  const armed = window2();
+  if (armed?.active() !== true) {
+    const ordinary = await mode.read();
+    return ordinary.projected ? await lookup.peer(did2, name, refresh) : unconfirmed(ordinary.retryAfter);
+  }
+  const fixture = boundFixture(armed, did2, binding);
+  const observation = await mode.readWithEvidence(armed);
+  const attempt = binding?.attempt;
+  if (!observation.projected) {
+    if (observation.cached) {
+      fixture?.recordCachedFixed(attempt, binding?.deadline);
+    }
+    return unconfirmed(observation.retryAfter);
+  }
+  const capture = fixture === null || observation.cached ? void 0 : () => fixture.fixed(attempt, binding?.deadline);
+  const result = await lookup.peer(did2, name, refresh, capture);
+  if (fixture !== null) {
+    recordFixedDecision(fixture, binding, result, observation.cached);
+  }
+  return result;
+};
 
 // src/fleet-directory-mode.ts
 var PROBE_TTL_MS = 6e4;
 var PROBE_RETRY_MS = 1e4;
 var fleetDirectoryMode = (probe2, now) => {
-  let result;
+  let sample;
   let expiresAt = 0;
   const observe2 = (observation) => {
     expiresAt = now() + (observation === "retryable" ? PROBE_RETRY_MS : PROBE_TTL_MS);
     return { expiresAt, projected: observation === "projected" };
   };
-  return async () => {
-    if (result === void 0 || now() >= expiresAt) {
+  const current = (evidence) => {
+    if (sample === void 0 || now() >= expiresAt) {
       expiresAt = Number.POSITIVE_INFINITY;
-      result = probe2().catch(() => "retryable").then(observe2);
-    }
-    const observed = await result;
-    return {
-      projected: observed.projected,
-      retryAfter: Math.max(1, Math.ceil((observed.expiresAt - now()) / 1e3))
-    };
-  };
-};
-
-// src/fleet-lookup-cache.ts
-var PUBLIC_TTL_MS = 6e5;
-var MAX_ENTRIES = 1024;
-var LOOKUP_LIMIT = 4;
-var RESERVED_SLOTS = 1;
-var BURST = 8;
-var RESERVED_TOKENS = 2;
-var REFILL_MS = 500;
-var REFRESH_MIN_MS = 6e4;
-var PER_DID_LIMIT = 2;
-var PER_DID_WINDOW_MS = 6e4;
-var putBounded = (entries2, did2, entry3) => {
-  entries2.delete(did2);
-  if (entries2.size >= MAX_ENTRIES) {
-    const oldest = entries2.keys().next();
-    if (oldest.done !== true) {
-      entries2.delete(oldest.value);
-    }
-  }
-  entries2.set(did2, entry3);
-};
-var keySetOf = ({ document }) => JSON.stringify(
-  [...new Set(document.authentication)].toSorted().flatMap((id) => {
-    const method = document.verificationMethod.find(
-      (candidate) => candidate.id === id && candidate.controller === document.id
-    );
-    return method === void 0 ? [] : [[id, method.publicKeyJwk.x, method.publicKeyJwk.y]];
-  })
-);
-var busy = {
-  peer: {
-    reason: "Mischief's local fleet lookup capacity is busy",
-    retryAfter: 1,
-    status: 503
-  },
-  source: "busy"
-};
-var coolingDown = (remainingMs) => ({
-  peer: {
-    code: "FleetKeyRefreshCoolingDown",
-    reason: "Mischief recently checked the fleet key and is backing off before checking again",
-    retryAfter: Math.ceil(remainingMs / 1e3),
-    status: 503
-  },
-  source: "cache"
-});
-var fleetLookupCache = (lookup, now) => {
-  const verified2 = /* @__PURE__ */ new Map();
-  const unproved = /* @__PURE__ */ new Map();
-  const inFlight = /* @__PURE__ */ new Map();
-  const attempts = /* @__PURE__ */ new Map();
-  let generation = 0;
-  let tokens = BURST;
-  let last = now();
-  let coldInFlight = 0;
-  const charge = (did2, time, reserved) => {
-    const window2 = attempts.get(did2);
-    const current = window2 !== void 0 && window2.until > time ? window2 : { starts: 0, until: time + PER_DID_WINDOW_MS };
-    if (current.starts >= PER_DID_LIMIT) {
-      return false;
-    }
-    const at = Math.max(last, time);
-    tokens = Math.min(BURST, tokens + (at - last) / REFILL_MS);
-    last = at;
-    if (tokens < 1 + reserved) {
-      return false;
-    }
-    tokens -= 1;
-    putBounded(attempts, did2, {
-      starts: current.starts + 1,
-      until: current.until
-    });
-    return true;
-  };
-  const remember2 = (did2, result, previous2, known, at) => {
-    const keySet = keySetOf(result);
-    const unchanged = previous2 !== void 0 && previous2.keySet === keySet;
-    const delay = unchanged ? Math.min(PUBLIC_TTL_MS, previous2.refreshDelay * 2) : REFRESH_MIN_MS;
-    const refreshAfter = at + delay;
-    generation += 1;
-    const entry3 = {
-      expiresAt: now() + PUBLIC_TTL_MS,
-      generation,
-      keySet,
-      peer: result,
-      refreshAfter,
-      refreshAfterFirstProof: previous2 === void 0 ? at : refreshAfter,
-      refreshDelay: delay
-    };
-    if (known && unchanged) {
-      putBounded(verified2, did2, entry3);
-    } else {
-      verified2.delete(did2);
-      putBounded(unproved, did2, entry3);
-    }
-    return { peer: result, confirm: entry3.generation };
-  };
-  const peer = async (did2, name, refresh) => {
-    const at = now();
-    const proven = verified2.get(did2);
-    const cached = proven ?? unproved.get(did2);
-    const pending = inFlight.get(did2);
-    const hasCurrent = cached !== void 0 && cached.expiresAt > at;
-    if (hasCurrent && cached.generation !== refresh) {
-      return {
-        peer: cached.peer,
-        cachedFor: cached.generation,
-        confirm: proven === void 0 ? cached.generation : void 0,
-        source: "cache"
+      sample = {
+        correlationId: evidence?.correlationId,
+        result: probe2(evidence?.probe()).catch(() => "retryable").then(observe2)
       };
     }
-    if (pending !== void 0) {
-      return { ...await pending, source: "single-flight" };
-    }
-    if (cached !== void 0 && at < cached.refreshAfter) {
-      return coolingDown(cached.refreshAfter - at);
-    }
-    const known = proven !== void 0;
-    const tokensToLeave = known ? Number(hasCurrent) : RESERVED_TOKENS;
-    if (inFlight.size >= LOOKUP_LIMIT || !known && coldInFlight >= LOOKUP_LIMIT - RESERVED_SLOTS || !charge(did2, at, tokensToLeave)) {
-      return busy;
-    }
-    if (!known) {
-      coldInFlight += 1;
-    }
-    const settled2 = lookup(did2, name).then((result) => {
-      if ("status" in result) {
-        if (result.status === 401) {
-          verified2.delete(did2);
-          unproved.delete(did2);
-        }
-        return { peer: result };
-      }
-      return remember2(did2, result, cached, known, at);
-    }).finally(() => {
-      inFlight.delete(did2);
-      if (!known) {
-        coldInFlight -= 1;
-      }
-    });
-    inFlight.set(did2, settled2);
-    return { ...await settled2, source: "lookup" };
+    return sample;
   };
-  return {
-    peer,
-    retainedAttemptCount: () => attempts.size,
-    authenticated: (did2, confirmed) => {
-      const entry3 = unproved.get(did2);
-      if (entry3 !== void 0 && entry3.generation === confirmed) {
-        entry3.refreshAfter = entry3.refreshAfterFirstProof;
-        unproved.delete(did2);
-        putBounded(verified2, did2, entry3);
-      }
-    }
+  const decision = (observed) => ({
+    projected: observed.projected,
+    retryAfter: Math.max(1, Math.ceil((observed.expiresAt - now()) / 1e3))
+  });
+  const read6 = async () => decision(await current().result);
+  const readWithEvidence = async (window2) => {
+    const { correlationId, result } = current(window2);
+    return {
+      ...decision(await result),
+      cached: correlationId !== window2.correlationId
+    };
   };
+  return { read: read6, readWithEvidence };
 };
-
-// src/fleet-registration.ts
-import { Context as Context36, Layer as Layer30 } from "effect";
 
 // ../../node_modules/.pnpm/@rat-king+mailbox-client@https+++codeload.github.com+joelhooks+rat-king+tar.gz+4504f544_85f3e7c871d23bf3dd1d3943f587f9f7/node_modules/@rat-king/mailbox-client/auth.js
 import { Effect as Effect211 } from "effect";
@@ -85883,31 +85791,544 @@ var serviceToken3 = Effect311.fn("ServiceAuth.sign")(
   }
 );
 
+// src/fleet-lookup-arm.ts
+import { Clock as Clock14, Effect as Effect69, Option as Option54, Schema as Schema109 } from "effect";
+
+// src/fleet-lookup-evidence.ts
+import { Effect as Effect68, Schema as Schema107 } from "effect";
+var LookupCorrelationId = Schema107.String.check(
+  Schema107.isPattern(/^[a-f0-9-]{36}$/u)
+);
+var LookupTokenDigest = Schema107.String.check(
+  Schema107.isPattern(/^[a-f0-9]{64}$/u)
+);
+var LookupIssuerCommit = Schema107.String.check(
+  Schema107.isPattern(/^[a-f0-9]{40}$/u)
+);
+var LookupArmSchema = Schema107.Struct({
+  correlationId: LookupCorrelationId,
+  expiresAt: Schema107.Int,
+  issuerCommit: LookupIssuerCommit,
+  serviceDid: Schema107.String
+});
+var LookupKindSchema = Schema107.Literals(["freshProbe", "fixedFixture"]);
+var CompletedLookupSchema = Schema107.Struct({
+  cached: Schema107.Boolean,
+  candidateDid: Schema107.String,
+  correlationId: LookupCorrelationId,
+  kind: LookupKindSchema,
+  t0: Schema107.NullOr(Schema107.Int),
+  t1: Schema107.NullOr(Schema107.Int),
+  upstreamStatus: Schema107.NullOr(Schema107.Int),
+  upstreamTag: Schema107.NullOr(Schema107.String)
+});
+var peerWithFixtureBinding = async (directory, did2, name, refresh, digest, now, signal) => {
+  const deadline = now() + FIXTURE_LOOKUP_DEADLINE_MS;
+  const observed = await directory.peer(did2, name, refresh);
+  if (!("challenge" in observed)) {
+    return observed;
+  }
+  signal?.throwIfAborted();
+  const { correlationId, expiresAt } = observed.challenge;
+  const tokenDigest = now() < expiresAt ? await digest() : null;
+  signal?.throwIfAborted();
+  const attempt = base64url3(crypto.getRandomValues(new Uint8Array(16)));
+  const result = await directory.peerWithEvidence(did2, name, refresh, {
+    attempt,
+    correlationId,
+    deadline,
+    tokenDigest
+  });
+  return {
+    ...result,
+    confirmEvidence: async () => {
+      await directory.confirmLookupEvidence(correlationId, attempt);
+    }
+  };
+};
+var FIXTURE_LOOKUP_DEADLINE_MS = 7e3;
+var fixtureLookupBeforeDeadline = (lookup, unavailable2, timedOut) => Effect68.tryPromise({ catch: unavailable2, try: lookup }).pipe(
+  Effect68.timeoutOrElse({
+    duration: FIXTURE_LOOKUP_DEADLINE_MS,
+    orElse: () => Effect68.fail(timedOut())
+  })
+);
+var ArmedFixtureSchema = Schema107.Struct({
+  candidateDid: Schema107.String.check(
+    Schema107.isPattern(/^did:web:[a-z0-9.-]+\.pi\.ratking-fleet\.invalid$/u)
+  ),
+  tokenDigest: LookupTokenDigest
+});
+var noWire = { t0: null, t1: null, upstreamStatus: null, upstreamTag: null };
+var tokenDigestOf = async (authorization2) => {
+  const bearer2 = authorization2?.match(/^Bearer (?<token>[\w.-]+)$/iu)?.groups?.token;
+  return bearer2 === void 0 ? null : await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bearer2)).then(
+    (hash) => Array.from(
+      new Uint8Array(hash),
+      (byte) => byte.toString(16).padStart(2, "0")
+    ).join("")
+  ).catch(() => null);
+};
+var WindowReason = Schema107.Literals([
+  "WindowClosed",
+  "WindowExpired",
+  "EvidenceWriteFailed",
+  "UnexpectedUpstreamOutcome",
+  "CachedFixtureLookup",
+  "FixtureLookupCoolingDown",
+  "LookupEvidenceAdmissionOff",
+  "sendFailed:freshProbe",
+  "sendFailed:fixedFixture"
+]);
+var freshNegative = (record) => record?.cached === false && record.upstreamStatus === 404 && record.upstreamTag === "NotRegistered";
+var armedLookupWindow = (arm, fixed, now, writer) => {
+  const slots = /* @__PURE__ */ new Map();
+  let fault = null;
+  let closed = false;
+  let expired = false;
+  let completed = false;
+  let digestMismatch = 0;
+  let fixedDeadline;
+  let staged;
+  const open3 = () => {
+    expired ||= now() >= arm.expiresAt;
+    return !closed && !expired;
+  };
+  const expireUnconfirmedSend = () => {
+    if (fixedDeadline !== void 0 && now() >= fixedDeadline && slots.get("fixedFixture") === null) {
+      fault ??= "sendFailed:fixedFixture";
+    }
+  };
+  const active = () => {
+    expireUnconfirmedSend();
+    return !completed && open3() && fault === null;
+  };
+  const invalidate = (reason) => {
+    if (!completed) {
+      fault ??= reason;
+    }
+  };
+  const { correlationId } = arm;
+  const reserve = (kind, cached, attempt, deadline) => {
+    if (!active() || slots.has(kind)) {
+      return void 0;
+    }
+    slots.set(kind, null);
+    if (kind === "fixedFixture" && attempt !== void 0) {
+      fixedDeadline = deadline;
+    }
+    let submitted = false;
+    return {
+      active,
+      complete: (candidateDid, wire2) => {
+        if (!active() || submitted) {
+          return;
+        }
+        submitted = true;
+        const record = { ...wire2, cached, candidateDid, correlationId, kind };
+        const commit = async () => {
+          try {
+            const acknowledged = await writer.schedule(() => record);
+            if (active()) {
+              slots.set(kind, acknowledged);
+              completed = freshNegative(slots.get("freshProbe")) && freshNegative(slots.get("fixedFixture"));
+            }
+          } catch {
+            invalidate("EvidenceWriteFailed");
+          }
+        };
+        const publish2 = () => {
+          try {
+            writer.background(Promise.resolve().then(commit));
+          } catch {
+            invalidate("EvidenceWriteFailed");
+          }
+        };
+        if (attempt === void 0) {
+          publish2();
+        } else {
+          staged = { attempt, publish: publish2 };
+        }
+      },
+      correlationId,
+      kind,
+      sendFailed: () => {
+        if (active() && !submitted) {
+          invalidate(`sendFailed:${kind}`);
+        }
+      }
+    };
+  };
+  return {
+    active,
+    close: () => {
+      closed = true;
+    },
+    correlationId,
+    expiresAt: arm.expiresAt,
+    fixed: (attempt, deadline) => reserve("fixedFixture", false, attempt, deadline),
+    confirm: (attempt) => {
+      if (active() && staged?.attempt === attempt) {
+        const { publish: publish2 } = staged;
+        staged = void 0;
+        fixedDeadline = void 0;
+        publish2();
+      }
+    },
+    fixture: fixed,
+    invalidate,
+    noteDigestMismatch: () => {
+      if (active() && digestMismatch < Number.MAX_SAFE_INTEGER) {
+        digestMismatch += 1;
+      }
+    },
+    open: open3,
+    probe: () => reserve("freshProbe", false),
+    recordCachedFixed: (attempt, deadline) => reserve("fixedFixture", true, attempt, deadline)?.complete(
+      fixed.candidateDid,
+      noWire
+    ),
+    read: () => {
+      expireUnconfirmedSend();
+      const records = [...slots.values()].filter((record) => record !== null);
+      const diagnostics = digestMismatch === 0 ? {} : { digestMismatch };
+      if (completed) {
+        return {
+          ...diagnostics,
+          reason: null,
+          records,
+          status: "completed"
+        };
+      }
+      let reason = fault;
+      if (reason === null && records.some(({ cached }) => cached)) {
+        reason = "CachedFixtureLookup";
+      }
+      if (reason === null && records.some(
+        ({ upstreamStatus, upstreamTag }) => upstreamStatus !== 404 || upstreamTag !== "NotRegistered"
+      )) {
+        reason = "UnexpectedUpstreamOutcome";
+      }
+      if (reason === null && !open3()) {
+        reason = closed ? "WindowClosed" : "WindowExpired";
+      }
+      return {
+        ...diagnostics,
+        reason,
+        records,
+        status: reason === null ? "incomplete" : "invalid"
+      };
+    }
+  };
+};
+var LookupEvidenceInspection = Schema107.Struct({
+  digestMismatch: Schema107.optionalKey(Schema107.Int),
+  reason: Schema107.NullOr(WindowReason),
+  records: Schema107.Array(CompletedLookupSchema).check(Schema107.isMaxLength(2)),
+  status: Schema107.Literals(["incomplete", "invalid", "completed"])
+});
+
+// src/fleet-lookup-wire.ts
+import { Schema as Schema108 } from "effect";
+import { HttpClientRequest as HttpClientRequest3 } from "effect/http";
+var lookupWireV1 = {
+  armLifetimeMillis: 30 * 60 * 1e3,
+  correlationHeader: "x-ratking-lookup-correlation",
+  expiryUnit: "unix-epoch-milliseconds",
+  kindHeader: "x-ratking-lookup-kind",
+  preamble: "ratking.peer-lookup-arm.v1\n",
+  signature: Schema108.String.check(Schema108.isPattern(/^[A-Za-z0-9_-]{86}$/u)),
+  signatureEncoding: "unpadded-base64url-raw-low-S-ES256-r||s",
+  signingFields: [
+    "operatorDid",
+    "keyId",
+    "correlationId",
+    "serviceDid",
+    "expiresAt",
+    "issuerCommit"
+  ]
+};
+var lookupArmBytes = (fields) => new TextEncoder().encode(
+  `${lookupWireV1.preamble}${JSON.stringify(lookupWireV1.signingFields.map((name) => fields[name]))}`
+);
+var tagLookupRequest = (request2, correlationId, kind) => HttpClientRequest3.setHeaders(request2, {
+  [lookupWireV1.correlationHeader]: correlationId,
+  [lookupWireV1.kindHeader]: kind
+});
+
+// src/fleet-lookup-arm.ts
+var LOOKUP_OPERATOR_DID = "did:web:operator.ratking-fleet.invalid";
+var LOOKUP_OPERATOR_KEY = `${LOOKUP_OPERATOR_DID}#atproto`;
+var SignedLookupArm = Schema109.Struct({
+  grant: LookupArmSchema,
+  keyId: Schema109.String,
+  operatorDid: Schema109.String,
+  signature: lookupWireV1.signature
+});
+var LookupArmRefused = class extends Schema109.TaggedError()(
+  "LookupArmRefused",
+  { reason: Schema109.String }
+) {
+};
+var lookupArmRefused = () => new LookupArmRefused({
+  reason: "The arm must match the prepared ID, Mischief signing DID, pinned Issuer and operator key, and expire within 30 minutes. Install a matching Rat King arm and retry activation."
+});
+var verifySignedLookupArm = Effect69.fn("FleetEvidence.verifyArm")(
+  function* verifyArm(input, pin) {
+    const { grant, keyId: keyId2, operatorDid, signature: signature3 } = input;
+    const now = yield* Clock14.currentTimeMillis;
+    if (grant.correlationId !== pin.correlationId || grant.serviceDid !== pin.serviceDid || grant.issuerCommit !== pin.issuerCommit || operatorDid !== pin.operatorDid || keyId2 !== pin.keyId || grant.expiresAt <= now || grant.expiresAt - now > lookupWireV1.armLifetimeMillis) {
+      return yield* lookupArmRefused();
+    }
+    const raw = unbase64url2(signature3);
+    const authentic = base64url3(raw) === signature3 && lowS2(raw) && (yield* verify4(
+      pin.key,
+      lookupArmBytes({ ...grant, keyId: keyId2, operatorDid }),
+      raw
+    ).pipe(Effect69.mapError(lookupArmRefused)));
+    return authentic && grant.expiresAt > (yield* Clock14.currentTimeMillis) ? grant : yield* lookupArmRefused();
+  }
+);
+var IdentityJson = Schema109.fromJsonString(Identity2);
+var OperatorDocumentJson = Schema109.fromJsonString(Document2);
+var lookupOperatorDocuments = (env) => {
+  const parsed = Schema109.decodeUnknownOption(OperatorDocumentJson)(
+    env.MISCHIEF_LOOKUP_OPERATOR_DOCUMENT
+  );
+  if (Option54.isNone(parsed)) {
+    return [];
+  }
+  const document = parsed.value;
+  if (document.id !== LOOKUP_OPERATOR_DID || !document.authentication.includes(LOOKUP_OPERATOR_KEY) || document.verificationMethod.filter(({ id }) => id === LOOKUP_OPERATOR_KEY).length !== 1 || !document.verificationMethod.some(
+    ({ id, controller }) => id === LOOKUP_OPERATOR_KEY && controller === LOOKUP_OPERATOR_DID
+  )) {
+    return [];
+  }
+  return [{ ...document, authentication: [LOOKUP_OPERATOR_KEY] }];
+};
+var lookupOperatorConfig = (env) => {
+  const operator = env.MISCHIEF_ARM_OPERATOR?.trim();
+  if (operator !== void 0 && operator !== "" && operator !== LOOKUP_OPERATOR_DID) {
+    return { error: "LookupEvidenceWrongOperator" };
+  }
+  const issuer = Schema109.decodeUnknownOption(LookupIssuerCommit)(
+    env.MISCHIEF_LOOKUP_ISSUER_COMMIT
+  );
+  const identity = Schema109.decodeUnknownOption(IdentityJson)(
+    env.MISCHIEF_IDENTITY
+  );
+  if (operator !== LOOKUP_OPERATOR_DID || Option54.isNone(issuer) || Option54.isNone(identity)) {
+    return { error: "LookupEvidenceNotConfigured" };
+  }
+  return {
+    issuerCommit: issuer.value,
+    keyId: LOOKUP_OPERATOR_KEY,
+    operatorDid: operator,
+    serviceDid: identity.value.did
+  };
+};
+var lookupEvidenceConfigured = (env) => !("error" in lookupOperatorConfig(env)) && lookupOperatorDocuments(env).length === 1;
+var verifyLookupArm = Effect69.fn("FleetEvidence.activate")(
+  function* verifyLookupArm2(env, correlationId, input) {
+    const pin = lookupOperatorConfig(env);
+    if ("error" in pin) {
+      return yield* lookupArmRefused();
+    }
+    const key = yield* DidResolver2.use(
+      (resolver) => resolver.resolve(pin.operatorDid, pin.keyId, "authentication")
+    ).pipe(
+      Effect69.provide(staticResolver2(lookupOperatorDocuments(env))),
+      Effect69.mapError(lookupArmRefused)
+    );
+    return yield* verifySignedLookupArm(input, { ...pin, correlationId, key });
+  }
+);
+
+// src/fleet-lookup-cache.ts
+var PUBLIC_TTL_MS = 6e5;
+var MAX_ENTRIES = 1024;
+var LOOKUP_LIMIT = 4;
+var RESERVED_SLOTS = 1;
+var BURST = 8;
+var RESERVED_TOKENS = 2;
+var REFILL_MS = 500;
+var REFRESH_MIN_MS = 6e4;
+var PER_DID_LIMIT = 2;
+var PER_DID_WINDOW_MS = 6e4;
+var putBounded = (entries2, did2, entry3) => {
+  entries2.delete(did2);
+  if (entries2.size >= MAX_ENTRIES) {
+    const oldest = entries2.keys().next();
+    if (oldest.done !== true) {
+      entries2.delete(oldest.value);
+    }
+  }
+  entries2.set(did2, entry3);
+};
+var keySetOf = ({ document }) => JSON.stringify(
+  [...new Set(document.authentication)].toSorted().flatMap((id) => {
+    const method = document.verificationMethod.find(
+      (candidate) => candidate.id === id && candidate.controller === document.id
+    );
+    return method === void 0 ? [] : [[id, method.publicKeyJwk.x, method.publicKeyJwk.y]];
+  })
+);
+var busy = {
+  peer: {
+    reason: "Mischief's local fleet lookup capacity is busy",
+    retryAfter: 1,
+    status: 503
+  },
+  source: "busy"
+};
+var coolingDown = (remainingMs) => ({
+  peer: {
+    code: "FleetKeyRefreshCoolingDown",
+    reason: "Mischief recently checked the fleet key and is backing off before checking again",
+    retryAfter: Math.ceil(remainingMs / 1e3),
+    status: 503
+  },
+  source: "cache"
+});
+var fleetLookupCache = (lookup, now) => {
+  const verified2 = /* @__PURE__ */ new Map();
+  const unproved = /* @__PURE__ */ new Map();
+  const inFlight = /* @__PURE__ */ new Map();
+  const attempts = /* @__PURE__ */ new Map();
+  let generation = 0;
+  let tokens = BURST;
+  let last = now();
+  let coldInFlight = 0;
+  const charge = (did2, time, reserved) => {
+    const window2 = attempts.get(did2);
+    const current = window2 !== void 0 && window2.until > time ? window2 : { starts: 0, until: time + PER_DID_WINDOW_MS };
+    if (current.starts >= PER_DID_LIMIT) {
+      return false;
+    }
+    const at = Math.max(last, time);
+    tokens = Math.min(BURST, tokens + (at - last) / REFILL_MS);
+    last = at;
+    if (tokens < 1 + reserved) {
+      return false;
+    }
+    tokens -= 1;
+    putBounded(attempts, did2, {
+      starts: current.starts + 1,
+      until: current.until
+    });
+    return true;
+  };
+  const remember2 = (did2, result, previous2, known, at) => {
+    const keySet = keySetOf(result);
+    const unchanged = previous2 !== void 0 && previous2.keySet === keySet;
+    const delay = unchanged ? Math.min(PUBLIC_TTL_MS, previous2.refreshDelay * 2) : REFRESH_MIN_MS;
+    const refreshAfter = at + delay;
+    generation += 1;
+    const entry3 = {
+      expiresAt: now() + PUBLIC_TTL_MS,
+      generation,
+      keySet,
+      peer: result,
+      refreshAfter,
+      refreshAfterFirstProof: previous2 === void 0 ? at : refreshAfter,
+      refreshDelay: delay
+    };
+    if (known && unchanged) {
+      putBounded(verified2, did2, entry3);
+    } else {
+      verified2.delete(did2);
+      putBounded(unproved, did2, entry3);
+    }
+    return { peer: result, confirm: entry3.generation };
+  };
+  const peer = async (did2, name, refresh, captureAtSend) => {
+    const at = now();
+    const proven = verified2.get(did2);
+    const cached = proven ?? unproved.get(did2);
+    const pending = inFlight.get(did2);
+    const hasCurrent = cached !== void 0 && cached.expiresAt > at;
+    if (hasCurrent && cached.generation !== refresh) {
+      return {
+        peer: cached.peer,
+        cachedFor: cached.generation,
+        confirm: proven === void 0 ? cached.generation : void 0,
+        source: "cache"
+      };
+    }
+    if (pending !== void 0) {
+      return { ...await pending, source: "single-flight" };
+    }
+    if (cached !== void 0 && at < cached.refreshAfter) {
+      return coolingDown(cached.refreshAfter - at);
+    }
+    const known = proven !== void 0;
+    const tokensToLeave = known ? Number(hasCurrent) : RESERVED_TOKENS;
+    if (inFlight.size >= LOOKUP_LIMIT || !known && coldInFlight >= LOOKUP_LIMIT - RESERVED_SLOTS || !charge(did2, at, tokensToLeave)) {
+      return busy;
+    }
+    if (!known) {
+      coldInFlight += 1;
+    }
+    const settled2 = lookup(did2, name, captureAtSend).then((result) => {
+      if ("status" in result) {
+        if (result.status === 401) {
+          verified2.delete(did2);
+          unproved.delete(did2);
+        }
+        return { peer: result };
+      }
+      return remember2(did2, result, cached, known, at);
+    }).finally(() => {
+      inFlight.delete(did2);
+      if (!known) {
+        coldInFlight -= 1;
+      }
+    });
+    inFlight.set(did2, settled2);
+    return { ...await settled2, source: "lookup" };
+  };
+  return {
+    peer,
+    retainedAttemptCount: () => attempts.size,
+    authenticated: (did2, confirmed) => {
+      const entry3 = unproved.get(did2);
+      if (entry3 !== void 0 && entry3.generation === confirmed) {
+        entry3.refreshAfter = entry3.refreshAfterFirstProof;
+        unproved.delete(did2);
+        putBounded(verified2, did2, entry3);
+      }
+    }
+  };
+};
+
+// src/fleet-registration.ts
+import { Context as Context36, Layer as Layer30 } from "effect";
+
 // src/fleet-peer.ts
-import { Clock as Clock14, Effect as Effect68, Layer as Layer29, Option as Option54, Predicate as Predicate11, Schema as Schema107 } from "effect";
+import { Clock as Clock15, Effect as Effect70, Layer as Layer29, Option as Option55, Predicate as Predicate11, Schema as Schema110 } from "effect";
 import * as SecureRandom4 from "effect/crypto/SecureRandom";
-import { FetchHttpClient as FetchHttpClient2, HttpClient as HttpClient3, HttpClientRequest as HttpClientRequest3 } from "effect/http";
+import { FetchHttpClient as FetchHttpClient2, HttpClient as HttpClient3, HttpClientRequest as HttpClientRequest4 } from "effect/http";
 var GET_PEER = "sh.mschf.ratking.mailbox.getPeerDocument";
 var RESOLVE_NAME = "sh.mschf.ratking.identity.resolveRecipient";
-var IdentityJson = Schema107.fromJsonString(Identity2);
-var RouteName = Schema107.String.check(Schema107.isMaxLength(128));
-var NameRoute = Schema107.fromJsonString(
-  Schema107.Struct({
-    chain: Schema107.Array(RouteName).check(
-      Schema107.isMinLength(1),
-      Schema107.isMaxLength(4)
+var IdentityJson2 = Schema110.fromJsonString(Identity2);
+var RouteName = Schema110.String.check(Schema110.isMaxLength(128));
+var NameRoute = Schema110.fromJsonString(
+  Schema110.Struct({
+    chain: Schema110.Array(RouteName).check(
+      Schema110.isMinLength(1),
+      Schema110.isMaxLength(4)
     ),
-    did: Schema107.optionalKey(Schema107.String),
+    did: Schema110.optionalKey(Schema110.String),
     name: RouteName
   })
 );
-var PeerDocument = Schema107.fromJsonString(
-  Schema107.Struct({ document: Schema107.Json })
+var PeerDocument = Schema110.fromJsonString(
+  Schema110.Struct({ document: Schema110.Json })
 );
-var RatKingError = Schema107.fromJsonString(
-  Schema107.Struct({
-    error: Schema107.String,
-    message: Schema107.optionalKey(Schema107.String)
+var RatKingError = Schema110.fromJsonString(
+  Schema110.Struct({
+    error: Schema110.String,
+    message: Schema110.optionalKey(Schema110.String)
   })
 );
 var hasPrivateMember = (value) => {
@@ -85916,41 +86337,61 @@ var hasPrivateMember = (value) => {
   }
   return Object.hasOwn(value, "d") || Object.values(value).some(hasPrivateMember);
 };
-var PublicDocument = Schema107.Json.check(
-  Schema107.makeFilter((value) => !hasPrivateMember(value))
-).pipe(Schema107.decodeTo(Document2));
-var FleetPeerRefused = class extends Schema107.TaggedError()(
+var PublicDocument = Schema110.Json.check(
+  Schema110.makeFilter((value) => !hasPrivateMember(value))
+).pipe(Schema110.decodeTo(Document2));
+var FleetPeerRefused = class extends Schema110.TaggedError()(
   "FleetPeerRefused",
   {
-    code: Schema107.optionalKey(Schema107.Literal("NotRegistered")),
-    reason: Schema107.String,
-    status: Schema107.Literals([401, 503]),
-    upstreamStatus: Schema107.optionalKey(Schema107.Int)
+    code: Schema110.optionalKey(Schema110.Literal("NotRegistered")),
+    reason: Schema110.String,
+    status: Schema110.Literals([401, 503]),
+    upstreamStatus: Schema110.optionalKey(Schema110.Int)
   }
 ) {
 };
 var fleetUnavailable = (reason) => new FleetPeerRefused({ reason, status: 503 });
 var fleetUnauthorized = (reason) => new FleetPeerRefused({ reason, status: 401 });
 var lookupFailed = () => fleetUnavailable("Rat King lookup failed");
-var signedQuery = Effect68.fn("FleetAdmission.query")(function* signedQuery2(env, nsid2, param) {
-  const identity = Schema107.decodeUnknownOption(IdentityJson)(
+var classifyLookupFailure = (nsid2, status, tag) => {
+  if (nsid2 === RESOLVE_NAME && status === 410 && tag === "Retired") {
+    return fleetUnauthorized("the Rat King name is retired");
+  }
+  if (nsid2 === RESOLVE_NAME && status === 409 && tag === "RoleUnresolved") {
+    return fleetUnauthorized("Rat King could not resolve the name directly");
+  }
+  if (nsid2 === GET_PEER && status === 404 && tag === "NotRegistered") {
+    return new FleetPeerRefused({
+      code: "NotRegistered",
+      reason: "Rat King did not find a registered mailbox for the caller",
+      status: 401
+    });
+  }
+  return new FleetPeerRefused({
+    reason: "Rat King lookup failed",
+    status: 503,
+    upstreamStatus: status
+  });
+};
+var signedQuery = Effect70.fn("FleetAdmission.query")(function* signedQuery2(env, nsid2, param, captureAtSend) {
+  const identity = Schema110.decodeUnknownOption(IdentityJson2)(
     env.MISCHIEF_IDENTITY
   );
   const endpoint = env.MISCHIEF_MAILBOX_URL;
   const service2 = env.MISCHIEF_MAILBOX_DID;
-  if (Option54.isNone(identity) || endpoint === void 0 || endpoint === "" || service2 === void 0 || service2 === "") {
+  if (Option55.isNone(identity) || endpoint === void 0 || endpoint === "" || service2 === void 0 || service2 === "") {
     return yield* fleetUnavailable(
       "Mischief's Rat King lookup identity or endpoint is not configured"
     );
   }
-  const url = yield* Effect68.try({
+  const url = yield* Effect70.try({
     catch: lookupFailed,
     try: () => new URL(`/xrpc/${nsid2}`, endpoint)
   });
   url.searchParams.set(...param);
-  const now = Math.floor((yield* Clock14.currentTimeMillis) / 1e3);
+  const now = Math.floor((yield* Clock15.currentTimeMillis) / 1e3);
   const token = yield* importSigning(identity.value).pipe(
-    Effect68.flatMap(
+    Effect70.flatMap(
       (key) => serviceToken3(
         {
           aud: `${service2.replace(/#mailbox$/u, "")}#mailbox`,
@@ -85963,51 +86404,79 @@ var signedQuery = Effect68.fn("FleetAdmission.query")(function* signedQuery2(env
         key
       )
     ),
-    Effect68.mapError(
+    Effect70.mapError(
       () => fleetUnavailable("Mischief could not sign the Rat King lookup")
     )
   );
-  const response = yield* HttpClientRequest3.get(url.href).pipe(
-    HttpClientRequest3.bearerToken(token),
-    HttpClient3.execute,
-    Effect68.mapError(
+  const request2 = HttpClientRequest4.get(url.href).pipe(
+    HttpClientRequest4.bearerToken(token)
+  );
+  const capture = captureAtSend?.();
+  const evidence = capture?.active() === true ? capture : void 0;
+  const outbound = evidence === void 0 ? request2 : tagLookupRequest(request2, evidence.correlationId, evidence.kind);
+  const t0 = evidence === void 0 ? null : yield* Clock15.currentTimeMillis;
+  const response = yield* HttpClient3.execute(outbound).pipe(
+    Effect70.mapError(
       () => fleetUnavailable("Mischief could not reach Rat King for the lookup")
     )
   );
-  if (response.status !== 200) {
-    const body = yield* response.text.pipe(Effect68.mapError(lookupFailed));
-    const error = Schema107.decodeOption(RatKingError)(body);
-    if (nsid2 === RESOLVE_NAME && response.status === 410 && Option54.exists(error, ({ error: name }) => name === "Retired")) {
-      return yield* fleetUnauthorized("the Rat King name is retired");
-    }
-    if (nsid2 === RESOLVE_NAME && response.status === 409 && Option54.exists(error, ({ error: name }) => name === "RoleUnresolved")) {
-      return yield* fleetUnauthorized(
-        "Rat King could not resolve the name directly"
-      );
-    }
-    if (nsid2 === GET_PEER && response.status === 404 && Option54.exists(error, ({ error: name }) => name === "NotRegistered")) {
-      return yield* new FleetPeerRefused({
-        code: "NotRegistered",
-        reason: "Rat King did not find a registered mailbox for the caller",
-        status: 401
-      });
-    }
-    return yield* new FleetPeerRefused({
-      reason: "Rat King lookup failed",
-      status: 503,
-      upstreamStatus: response.status
+  const body = yield* response.text.pipe(Effect70.mapError(lookupFailed));
+  const { status } = response;
+  const tag = status === 200 ? null : Option55.getOrUndefined(Schema110.decodeOption(RatKingError)(body))?.error ?? null;
+  if (evidence !== void 0) {
+    evidence.complete(param[1], {
+      t0,
+      t1: yield* Clock15.currentTimeMillis,
+      upstreamStatus: status,
+      upstreamTag: tag
     });
   }
-  return yield* response.text.pipe(Effect68.mapError(lookupFailed));
+  return status === 200 ? body : yield* classifyLookupFailure(nsid2, status, tag);
 });
-var probeProjectedDirectory = Effect68.fn("FleetAdmission.probe")(
-  function* probe(env) {
+var classifiedLookup = (lookup, captureAtSend, fallback) => {
+  if (captureAtSend === void 0) {
+    return lookup(void 0).pipe(
+      Effect70.timeoutOrElse({ duration: 3e3, orElse: () => fallback })
+    );
+  }
+  return Effect70.suspend(() => {
+    const capture = captureAtSend();
+    let publish2;
+    const observe2 = capture === void 0 ? void 0 : () => ({
+      ...capture,
+      complete: (...entry3) => {
+        publish2 = () => {
+          capture.complete(...entry3);
+        };
+      }
+    });
+    const settle4 = (publishEvidence) => Effect70.sync(() => {
+      if (publishEvidence === void 0) {
+        capture?.sendFailed();
+      } else {
+        publishEvidence();
+      }
+    });
+    return lookup(observe2).pipe(
+      Effect70.result,
+      Effect70.timeoutOption(3e3),
+      Effect70.flatMap(
+        Option55.match({
+          onNone: () => settle4().pipe(Effect70.andThen(fallback)),
+          onSome: (result) => settle4(publish2).pipe(Effect70.andThen(Effect70.fromResult(result)))
+        })
+      )
+    );
+  });
+};
+var probeDirectory = Effect70.fn("FleetAdmission.probe")(
+  function* probe(env, observe2) {
     const random = yield* SecureRandom4.SecureRandom.use(
       (service2) => service2.uuidV4()
     );
     const did2 = `did:web:probe-${random}.pi.ratking-fleet.invalid`;
-    return yield* signedQuery(env, GET_PEER, ["did", did2]).pipe(
-      Effect68.match({
+    return yield* signedQuery(env, GET_PEER, ["did", did2], observe2).pipe(
+      Effect70.match({
         onFailure: ({ code, upstreamStatus }) => {
           if (code === "NotRegistered") {
             return "projected";
@@ -86018,20 +86487,21 @@ var probeProjectedDirectory = Effect68.fn("FleetAdmission.probe")(
       })
     );
   },
-  Effect68.provideService(FetchHttpClient2.RequestInit, { redirect: "manual" }),
-  Effect68.provide(
+  Effect70.provideService(FetchHttpClient2.RequestInit, { redirect: "manual" }),
+  Effect70.provide(
     Layer29.merge(FetchHttpClient2.layer, SecureRandom4.layerWebCrypto)
-  ),
-  Effect68.timeoutOrElse({
-    duration: 3e3,
-    orElse: () => Effect68.succeed("retryable")
-  })
+  )
 );
-var lookupFleetPeer = Effect68.fn("FleetAdmission.lookup")(
-  function* lookupFleetPeer2(env, did2, name) {
+var probeProjectedDirectory = (env, capture) => classifiedLookup(
+  (observe2) => probeDirectory(env, observe2),
+  capture === void 0 ? void 0 : () => capture,
+  Effect70.succeed("retryable")
+);
+var lookupPeer = Effect70.fn("FleetAdmission.lookup")(
+  function* lookupPeer2(env, did2, name, capture) {
     const route2 = yield* signedQuery(env, RESOLVE_NAME, ["name", name]).pipe(
-      Effect68.flatMap(Schema107.decodeEffect(NameRoute)),
-      Effect68.catchTag(
+      Effect70.flatMap(Schema110.decodeEffect(NameRoute)),
+      Effect70.catchTag(
         "SchemaError",
         () => fleetUnavailable("Rat King returned invalid name standing")
       )
@@ -86041,12 +86511,17 @@ var lookupFleetPeer = Effect68.fn("FleetAdmission.lookup")(
         "the Rat King name does not resolve directly to this DID (unknown, retired or redirected)"
       );
     }
-    const document = yield* signedQuery(env, GET_PEER, ["did", did2]).pipe(
-      Effect68.flatMap(Schema107.decodeEffect(PeerDocument)),
-      Effect68.flatMap(
-        ({ document: raw }) => Schema107.decodeEffect(PublicDocument)(raw)
+    const document = yield* signedQuery(
+      env,
+      GET_PEER,
+      ["did", did2],
+      capture
+    ).pipe(
+      Effect70.flatMap(Schema110.decodeEffect(PeerDocument)),
+      Effect70.flatMap(
+        ({ document: raw }) => Schema110.decodeEffect(PublicDocument)(raw)
       ),
-      Effect68.catchTag(
+      Effect70.catchTag(
         "SchemaError",
         () => fleetUnavailable(
           "Rat King did not return a valid public DID document; private members are forbidden"
@@ -86057,51 +86532,45 @@ var lookupFleetPeer = Effect68.fn("FleetAdmission.lookup")(
       "Rat King's DID document id does not match the issuer"
     );
   },
-  Effect68.provideService(FetchHttpClient2.RequestInit, { redirect: "manual" }),
-  Effect68.provide(FetchHttpClient2.layer),
-  Effect68.timeoutOrElse({
-    duration: 3e3,
-    orElse: () => fleetUnavailable("Rat King lookup timed out")
-  })
+  Effect70.provideService(FetchHttpClient2.RequestInit, { redirect: "manual" }),
+  Effect70.provide(FetchHttpClient2.layer)
+);
+var lookupFleetPeer = (env, did2, name, capture) => classifiedLookup(
+  (observe2) => lookupPeer(env, did2, name, observe2),
+  capture,
+  fleetUnavailable("Rat King lookup timed out")
 );
 
 // src/fleet-registration.ts
 var FleetRegistration = class extends Context36.Service()("@mischief/worker/FleetRegistration") {
   static ratKing(env) {
     return Layer30.succeed(this, {
-      peer: (did2, name) => lookupFleetPeer(env, did2, name),
-      probe: probeProjectedDirectory(env)
+      peer: (did2, name, capture) => lookupFleetPeer(env, did2, name, capture),
+      probe: (capture) => probeProjectedDirectory(env, capture)
     });
   }
 };
 
 // src/fleet-directory-object.ts
 var FLEET_DIRECTORY = "fleet-admission";
-var unconfirmed = (retryAfter) => ({
-  peer: {
-    code: "FleetDirectoryUnconfirmed",
-    reason: "Rat King's projected directory is unconfirmed; ask the Mischief desk to check directory mode",
-    retryAfter,
-    status: 503
-  },
-  source: "directory"
-});
 var FleetDirectory = class extends DurableObject3 {
+  prepared;
+  window;
   registration = FleetRegistration.ratKing(this.env);
   mode = fleetDirectoryMode(
-    async () => await Effect69.runPromise(
-      FleetRegistration.use(({ probe: probe2 }) => probe2).pipe(
-        Effect69.provide(this.registration)
+    async (capture) => await Effect71.runPromise(
+      FleetRegistration.use(({ probe: probe2 }) => probe2(capture)).pipe(
+        Effect71.provide(this.registration)
       )
     ),
     Date.now
   );
   lookup = fleetLookupCache(
-    async (did2, name) => await Effect69.runPromise(
-      FleetRegistration.use(({ peer }) => peer(did2, name)).pipe(
-        Effect69.provide(this.registration),
-        Effect69.result,
-        Effect69.map(
+    async (did2, name, capture) => await Effect71.runPromise(
+      FleetRegistration.use(({ peer }) => peer(did2, name, capture)).pipe(
+        Effect71.provide(this.registration),
+        Effect71.result,
+        Effect71.map(
           (result) => Result12.isSuccess(result) ? { document: result.success } : {
             code: result.failure.code,
             reason: result.failure.reason,
@@ -86112,9 +86581,88 @@ var FleetDirectory = class extends DurableObject3 {
     ),
     Date.now
   );
+  admit = fleetDirectoryAdmission(
+    this.mode,
+    this.lookup,
+    () => this.currentWindow()
+  );
+  currentWindow() {
+    if (this.env.MISCHIEF_FLEET_ADMISSION !== "on") {
+      this.window?.invalidate("LookupEvidenceAdmissionOff");
+    }
+    return this.window;
+  }
   async peer(did2, name, refresh) {
-    const mode = await this.mode();
-    return mode.projected ? await this.lookup.peer(did2, name, refresh) : unconfirmed(mode.retryAfter);
+    const challenge = fixtureDigestChallenge(this.currentWindow(), did2);
+    return challenge === null ? await this.admit(did2, name, refresh) : { challenge };
+  }
+  async peerWithEvidence(did2, name, refresh, binding) {
+    return await this.admit(did2, name, refresh, binding);
+  }
+  confirmLookupEvidence(correlationId, attempt) {
+    const window2 = this.currentWindow();
+    if (window2?.correlationId === correlationId) {
+      window2.confirm(attempt);
+    }
+  }
+  prepareLookupEvidence() {
+    if (this.currentWindow()?.open() === true) {
+      return null;
+    }
+    this.prepared = Effect71.runSync(
+      SecureRandom6.SecureRandom.use((random) => random.uuidV4()).pipe(
+        Effect71.provide(SecureRandom6.layerWebCrypto)
+      )
+    );
+    return this.prepared;
+  }
+  async activateLookupEvidence(grant, fixture) {
+    const window2 = this.currentWindow();
+    if (this.env.MISCHIEF_FLEET_ADMISSION !== "on") {
+      return "LookupEvidenceAdmissionOff";
+    }
+    const { prepared } = this;
+    if (prepared === void 0 || window2?.open() === true) {
+      return "LookupEvidenceNotPrepared";
+    }
+    const arm = await Effect71.runPromise(
+      verifyLookupArm(this.env, prepared, grant).pipe(Effect71.option)
+    );
+    if (Option56.isNone(arm) || Effect71.runSync(Clock16.currentTimeMillis) >= arm.value.expiresAt) {
+      return "LookupArmRefused";
+    }
+    if (this.prepared !== prepared) {
+      return "LookupEvidenceNotPrepared";
+    }
+    if (this.env.MISCHIEF_FLEET_ADMISSION !== "on") {
+      return "LookupEvidenceAdmissionOff";
+    }
+    delete this.prepared;
+    this.window = armedLookupWindow(arm.value, fixture, Date.now, {
+      background: (task) => {
+        this.waitForEvidence(task);
+      },
+      schedule: async (write2) => await Promise.resolve().then(() => {
+        this.currentWindow();
+        return write2();
+      })
+    });
+    return "active";
+  }
+  waitForEvidence(task) {
+    this.ctx.waitUntil(task);
+  }
+  closeFleetLookupEvidence(correlationId) {
+    const window2 = this.currentWindow();
+    if (window2?.correlationId !== correlationId) {
+      return false;
+    }
+    window2.close();
+    return true;
+  }
+  inspectLookupEvidence(correlationId) {
+    const window2 = this.currentWindow();
+    return window2?.correlationId === correlationId ? window2.read() : null;
   }
   authenticated(did2, generation) {
     this.lookup.authenticated(did2, generation);
@@ -86123,26 +86671,26 @@ var FleetDirectory = class extends DurableObject3 {
 
 // src/peon-object.ts
 import { DurableObject as DurableObject4 } from "cloudflare:workers";
-import { Effect as Effect75, Option as Option56, Schema as Schema110, Semaphore as Semaphore6 } from "effect";
+import { Effect as Effect77, Option as Option58, Schema as Schema114, Semaphore as Semaphore6 } from "effect";
 
 // src/peon-box.ts
-import { Effect as Effect70, Option as Option55, Schema as Schema108 } from "effect";
-import { FetchHttpClient as FetchHttpClient3, HttpClient as HttpClient4, HttpClientRequest as HttpClientRequest4 } from "effect/http";
+import { Effect as Effect73, Option as Option57, Schema as Schema111 } from "effect";
+import { FetchHttpClient as FetchHttpClient3, HttpClient as HttpClient4, HttpClientRequest as HttpClientRequest5 } from "effect/http";
 var methodOf = (operation) => {
   if (operation === "inspect") {
     return "GET";
   }
   return operation === "destroy" ? "DELETE" : "POST";
 };
-var custodyRefusal = Schema108.fromJsonString(
-  Schema108.Struct({
-    error: Schema108.Struct({
+var custodyRefusal = Schema111.fromJsonString(
+  Schema111.Struct({
+    error: Schema111.Struct({
       code: PeonBoxRefusalCode,
-      message: Schema108.optionalKey(Schema108.String),
-      state: Schema108.optionalKey(PeonState),
-      dirtyPaths: Schema108.optionalKey(Schema108.Array(Schema108.String)),
-      dirtyTotal: Schema108.optionalKey(Schema108.Int),
-      refs: Schema108.optionalKey(Schema108.Array(Schema108.String))
+      message: Schema111.optionalKey(Schema111.String),
+      state: Schema111.optionalKey(PeonState),
+      dirtyPaths: Schema111.optionalKey(Schema111.Array(Schema111.String)),
+      dirtyTotal: Schema111.optionalKey(Schema111.Int),
+      refs: Schema111.optionalKey(Schema111.Array(Schema111.String))
     })
   })
 );
@@ -86197,11 +86745,11 @@ var unlandedDetails = ({
   );
   return paths + refDetails;
 };
-var exportReply = Schema108.fromJsonString(
-  Schema108.Struct({ exportReceipt: PeonExportReceipt })
+var exportReply = Schema111.fromJsonString(
+  Schema111.Struct({ exportReceipt: PeonExportReceipt })
 );
-var jsonObject = Schema108.fromJsonString(
-  Schema108.Record(Schema108.String, Schema108.Json)
+var jsonObject = Schema111.fromJsonString(
+  Schema111.Record(Schema111.String, Schema111.Json)
 );
 var boxResponseContext = (peonId, operation, status) => `Box ${peonId} ${operation} returned HTTP ${status}`;
 var uncodedRefusalSuffix = ". Call inspectPeon before retrying.";
@@ -86211,8 +86759,8 @@ var isLegacyStaleResume = (peonId, fault) => {
     return false;
   }
   const body = fault.slice(prefix.length, -uncodedRefusalSuffix.length);
-  const reply2 = Schema108.decodeOption(custodyRefusal)(body);
-  return Option55.isSome(reply2) && reply2.value.error.code === "BoxNetworkStale";
+  const reply2 = Schema111.decodeOption(custodyRefusal)(body);
+  return Option57.isSome(reply2) && reply2.value.error.code === "BoxNetworkStale";
 };
 var isDefinitiveRefusal = (operation, status, code) => status >= 400 && status < 500 || status >= 500 && operation === "prompt" && code === "PromptFailed" || status === 503 && operation === "spawn" && code === "BoxImageMissing" || status === 503 && (operation === "destroy" || operation === "export") && code === "CustodyMissing";
 var isPermanentSpawnStatus = (operation, status) => operation === "spawn" && [400, 404, 409, 413, 422].includes(status);
@@ -86233,13 +86781,13 @@ var uncodedBoxRefusal = (operation, response, context, managerCode) => {
     managerCode === void 0 ? refusal3 : { ...refusal3, managerCode }
   );
 };
-var requireSuccess = (peonId, operation, response) => Effect70.gen(function* checkBoxResponse() {
+var requireSuccess = (peonId, operation, response) => Effect73.gen(function* checkBoxResponse() {
   if (response.status >= 200 && response.status < 300) {
     return response.text;
   }
-  const reply2 = Schema108.decodeOption(custodyRefusal)(response.text);
+  const reply2 = Schema111.decodeOption(custodyRefusal)(response.text);
   const context = boxResponseContext(peonId, operation, response.status);
-  if (Option55.isSome(reply2) && isDefinitiveRefusal(operation, response.status, reply2.value.error.code)) {
+  if (Option57.isSome(reply2) && isDefinitiveRefusal(operation, response.status, reply2.value.error.code)) {
     const { error } = reply2.value;
     const bridgeMessage = error.message ?? "";
     const message = bridgeMessage.length > 512 ? `${bridgeMessage.slice(0, 511)}\u2026` : bridgeMessage;
@@ -86259,39 +86807,39 @@ var requireSuccess = (peonId, operation, response) => Effect70.gen(function* che
     operation,
     response,
     context,
-    Option55.isSome(reply2) ? reply2.value.error.code : void 0
+    Option57.isSome(reply2) ? reply2.value.error.code : void 0
   );
 });
-var custody = Schema108.fromJsonString(
-  Schema108.Struct({
-    error: Schema108.Struct({ code: Schema108.Literal("ReceiptMismatch") })
+var custody = Schema111.fromJsonString(
+  Schema111.Struct({
+    error: Schema111.Struct({ code: Schema111.Literal("ReceiptMismatch") })
   })
 );
 var peonBox = (url, key) => {
-  const send3 = Effect70.fn("PeonBox.send")(function* send4(peonId, operation, body) {
+  const send3 = Effect73.fn("PeonBox.send")(function* send4(peonId, operation, body) {
     const target = operation === "spawn" ? "/v1/boxes" : `/v1/boxes/${peonId}${operation === "inspect" || operation === "destroy" ? "" : `/${operation}`}`;
-    const request2 = HttpClientRequest4.make(methodOf(operation))(
+    const request2 = HttpClientRequest5.make(methodOf(operation))(
       new URL(target, url).href
     ).pipe(
-      HttpClientRequest4.setHeaders({
+      HttpClientRequest5.setHeaders({
         authorization: `Bearer ${key}`,
         "content-type": "application/json"
       })
     );
     const response = yield* HttpClient4.execute(
-      body === void 0 ? request2 : HttpClientRequest4.bodyText(request2, JSON.stringify(body))
+      body === void 0 ? request2 : HttpClientRequest5.bodyText(request2, JSON.stringify(body))
     ).pipe(
-      Effect70.provideService(FetchHttpClient3.RequestInit, {
+      Effect73.provideService(FetchHttpClient3.RequestInit, {
         redirect: "manual"
       }),
-      Effect70.mapError(
+      Effect73.mapError(
         () => new PeonRefused({
           reason: `Box ${peonId} ${operation} lost its connection. Use inspectPeon to see whether the original requestId is still pending.`
         })
       )
     );
     const text = yield* response.text.pipe(
-      Effect70.mapError(
+      Effect73.mapError(
         () => new PeonRefused({
           httpStatus: response.status,
           reason: `Box ${peonId} ${operation} returned an incomplete response. Its stored requestId remains pending; inspectPeon before retrying.`
@@ -86301,14 +86849,14 @@ var peonBox = (url, key) => {
     return { status: response.status, text };
   });
   return {
-    call: (peonId, operation, body, schema2) => Effect70.gen(function* callBox() {
+    call: (peonId, operation, body, schema2) => Effect73.gen(function* callBox() {
       if (operation === "destroy" && (body === void 0 || body.landedHead === void 0 === (body.discardWorkspace !== true))) {
         return yield* new PeonRefused({
           reason: "Box destroy needs exactly one landedHead or discardWorkspace: true."
         });
       }
       const response = yield* send3(peonId, operation, body);
-      const needsExport = operation === "destroy" && response.status === 409 && Option55.isSome(Schema108.decodeOption(custody)(response.text));
+      const needsExport = operation === "destroy" && response.status === 409 && Option57.isSome(Schema111.decodeOption(custody)(response.text));
       let receipt;
       if (needsExport) {
         const exported = yield* send3(
@@ -86321,8 +86869,8 @@ var peonBox = (url, key) => {
           "export",
           exported
         );
-        receipt = (yield* Schema108.decodeEffect(exportReply)(exportedText).pipe(
-          Effect70.mapError(
+        receipt = (yield* Schema111.decodeEffect(exportReply)(exportedText).pipe(
+          Effect73.mapError(
             () => new PeonRefused({
               reason: "Box export returned no valid custody receipt. Check the box manager version."
             })
@@ -86331,38 +86879,38 @@ var peonBox = (url, key) => {
       }
       const final = needsExport ? yield* send3(peonId, operation, body) : response;
       const text = yield* requireSuccess(peonId, operation, final);
-      const responseObject = receipt === void 0 ? Option55.none() : Schema108.decodeOption(jsonObject)(text);
-      const payload2 = Option55.isSome(responseObject) && responseObject.value.exportReceipt === void 0 ? JSON.stringify({
+      const responseObject = receipt === void 0 ? Option57.none() : Schema111.decodeOption(jsonObject)(text);
+      const payload2 = Option57.isSome(responseObject) && responseObject.value.exportReceipt === void 0 ? JSON.stringify({
         ...responseObject.value,
         exportReceipt: receipt
       }) : text;
-      return yield* Schema108.decodeEffect(Schema108.fromJsonString(schema2))(
+      return yield* Schema111.decodeEffect(Schema111.fromJsonString(schema2))(
         payload2
       ).pipe(
-        Effect70.mapError(
+        Effect73.mapError(
           () => new PeonRefused({
             httpStatus: final.status,
             reason: `Box ${peonId} ${operation} returned data outside the box contract. Its requestId remains pending to prevent duplicate work; inspectPeon and check the box manager version.`
           })
         )
       );
-    }).pipe(Effect70.provide(FetchHttpClient3.layer))
+    }).pipe(Effect73.provide(FetchHttpClient3.layer))
   };
 };
 
 // src/peon-host.ts
-import { Clock as Clock15, Console, Effect as Effect73, Schema as Schema109 } from "effect";
+import { Clock as Clock17, Console, Effect as Effect75, Schema as Schema113 } from "effect";
 
 // src/peon-crypto.ts
-import { Effect as Effect71 } from "effect";
+import { Effect as Effect74 } from "effect";
 import * as Digest10 from "effect/crypto/Digest";
-import * as SecureRandom6 from "effect/crypto/SecureRandom";
-var freshPeonId = SecureRandom6.SecureRandom.use(
+import * as SecureRandom8 from "effect/crypto/SecureRandom";
+var freshPeonId = SecureRandom8.SecureRandom.use(
   (service2) => service2.uuidV4()
-).pipe(Effect71.provide(webCrypto));
+).pipe(Effect74.provide(webCrypto));
 var hashPeonText = (text) => Digest10.Digest.use(
   (service2) => service2.digestHex(Digest10.sha256, new TextEncoder().encode(text))
-).pipe(Effect71.provide(webCrypto));
+).pipe(Effect74.provide(webCrypto));
 
 // src/peon-host.ts
 var maxFailedDrives = 6;
@@ -86394,19 +86942,19 @@ var logRedrive = (peonId, pending, refusal3) => Console.log(
 );
 var replayReceipt = (receipt, inputHash, requestId3) => {
   if (receipt === void 0) {
-    return Effect73.succeed(void 0);
+    return Effect75.succeed(void 0);
   }
   if (receipt.hash !== inputHash) {
-    return Effect73.fail(
+    return Effect75.fail(
       failure5(
         `requestId ${requestId3} already recorded different input; reusing it would conceal changed work. Use a new requestId for a new operation.`
       )
     );
   }
   if ("retryable" in receipt) {
-    return Effect73.succeed(void 0);
+    return Effect75.succeed(void 0);
   }
-  return receipt.refusal === void 0 ? Effect73.succeed(receipt.report) : Effect73.fail(new PeonRefused(receipt.refusal));
+  return receipt.refusal === void 0 ? Effect75.succeed(receipt.report) : Effect75.fail(new PeonRefused(receipt.refusal));
 };
 var reportWithPending = (stored2) => ({
   ...stored2.report,
@@ -86432,8 +86980,8 @@ var idleAlarm = (stored2) => {
     stored2.report.resolvedTemplate
   );
 };
-var indexOf = Schema109.decodeUnknownSync(PeonIndexEntry);
-var sameTemplate = Schema109.toEquivalence(PeonTemplate);
+var indexOf = Schema113.decodeUnknownSync(PeonIndexEntry);
+var sameTemplate = Schema113.toEquivalence(PeonTemplate);
 var acknowledgedStates = {
   destroy: "destroyed",
   hibernate: "hibernated",
@@ -86455,34 +87003,34 @@ var peonAtTarget = (kind, state3) => {
 };
 var assertPeonSpawnable = (template) => {
   if (template.restriction === "read-only") {
-    return Effect73.fail(
+    return Effect75.fail(
       failure5(
         "The read-only template cannot be isolated by the full-tool box in slice 1; use a Mischief workspace think instead of spawnPeon."
       )
     );
   }
   if (template.model !== "opus" && template.model !== "sol") {
-    return Effect73.fail(
+    return Effect75.fail(
       failure5(
         `Model ${template.model} is not in the box map; silently substituting would run the wrong model. Use opus or sol in spawnPeon overrides; wider models are a later slice.`
       )
     );
   }
   if (template.imageKey === "browser" !== (template.browser !== void 0)) {
-    return Effect73.fail(
+    return Effect75.fail(
       failure5(
         "Browser boxes need a nonempty list of exact test hostnames. Set overrides.browser.hosts when spawning browser@1; omit overrides.browser for other templates."
       )
     );
   }
   if (template.workspace === void 0) {
-    return Effect73.fail(
+    return Effect75.fail(
       failure5(
         "The template has no pinned workspace; cloning an unpinned repository would run unreviewed code. Pass overrides.workspace with owner/repo and a 40-hex sha to spawnPeon."
       )
     );
   }
-  return Effect73.void;
+  return Effect75.void;
 };
 var peonHost = ({
   storage,
@@ -86494,34 +87042,34 @@ var peonHost = ({
   guardMs
 }) => {
   const requirePeon = storage.load.pipe(
-    Effect73.flatMap(
-      (stored2) => stored2 === void 0 ? Effect73.fail(
+    Effect75.flatMap(
+      (stored2) => stored2 === void 0 ? Effect75.fail(
         failure5(
           "Unknown peon. Call spawnPeon before promptPeon; listPeons shows live ids."
         )
-      ) : Effect73.succeed(stored2)
+      ) : Effect75.succeed(stored2)
     )
   );
-  const commit = Effect73.fn("Peon.commit")(function* commit2(stored2, receipt) {
-    const now = yield* Clock15.currentTimeMillis;
+  const commit = Effect75.fn("Peon.commit")(function* commit2(stored2, receipt) {
+    const now = yield* Clock17.currentTimeMillis;
     const at = stored2.pending === null ? idleAlarm(stored2) : stored2.pending.retryAt ?? now + guardMs;
     yield* storage.commit(stored2, at, receipt);
   });
-  const move = Effect73.fn("Peon.transition")(function* move2(stored2, event) {
+  const move = Effect75.fn("Peon.transition")(function* move2(stored2, event) {
     const state3 = peonTransition(stored2.report.state, event);
     if (state3 === stored2.report.state && event !== "CLONE" && event !== "BOX_LOST") {
       return yield* failure5(
         `Peon ${stored2.report.peonId} cannot accept ${event} while ${stored2.report.state}; changing state would lose in-flight work. Use inspectPeon, then resumePeon for a sleeping box or wait for its pending turn.`
       );
     }
-    const now = yield* Clock15.currentTimeMillis;
+    const now = yield* Clock17.currentTimeMillis;
     const report2 = { ...stored2.report, state: state3, updatedAt: now };
     if (state3 === "destroyed") {
       report2.destroyedAt = now;
     }
     return { ...stored2, report: report2 };
   });
-  const prepare3 = Effect73.fn("Peon.prepare")(function* prepare4(current, pending) {
+  const prepare3 = Effect75.fn("Peon.prepare")(function* prepare4(current, pending) {
     let stored2 = current;
     if ((pending.kind === "spawn" || pending.kind === "resume") && stored2.report.state === "suspended") {
       stored2 = yield* move(stored2, "RESUME");
@@ -86543,7 +87091,7 @@ var peonHost = ({
     }
     return stored2;
   });
-  const perform = Effect73.fn("Peon.perform")(function* perform2(stored2, pending) {
+  const perform = Effect75.fn("Peon.perform")(function* perform2(stored2, pending) {
     const id = stored2.report.peonId;
     let next = stored2;
     let turn;
@@ -86601,10 +87149,10 @@ var peonHost = ({
           stored2.report,
           pending.requestId
         ).pipe(
-          Effect73.catchTag(
+          Effect75.catchTag(
             "PeonRefused",
             (refusal3) => commit({ ...stored2, pending: null }).pipe(
-              Effect73.andThen(Effect73.fail(refusal3))
+              Effect75.andThen(Effect75.fail(refusal3))
             )
           )
         );
@@ -86633,9 +87181,9 @@ var peonHost = ({
             landedHead: pending.landedHead,
             discardWorkspace: pending.discardWorkspace
           },
-          Schema109.Struct({
-            state: Schema109.Literal(acknowledgedStates[pending.kind]),
-            exportReceipt: Schema109.optionalKey(PeonExportReceipt)
+          Schema113.Struct({
+            state: Schema113.Literal(acknowledgedStates[pending.kind]),
+            exportReceipt: Schema113.optionalKey(PeonExportReceipt)
           })
         );
         if (pending.kind === "resume") {
@@ -86655,7 +87203,7 @@ var peonHost = ({
         break;
       }
       default: {
-        return yield* Effect73.die(
+        return yield* Effect75.die(
           "The stored peon operation is unknown; refusing an unvalidated box effect. Decode the checkpoint with PeonStored before resuming."
         );
       }
@@ -86667,7 +87215,7 @@ var peonHost = ({
     };
     return { clonedReport, stored: next, turn };
   });
-  const drive = Effect73.fn("Peon.drive")(function* drive2(current) {
+  const drive = Effect75.fn("Peon.drive")(function* drive2(current) {
     const { pending } = current;
     if (pending === null) {
       yield* publish2(indexOf(current.report));
@@ -86677,7 +87225,7 @@ var peonHost = ({
     const prepared = yield* prepare3(current, pending);
     yield* publish2(indexOf(prepared.report));
     const performed = yield* perform(prepared, pending);
-    const now = yield* Clock15.currentTimeMillis;
+    const now = yield* Clock17.currentTimeMillis;
     const { stored: stored2 } = performed;
     const finished = {
       ...stored2,
@@ -86710,13 +87258,13 @@ var peonHost = ({
     });
     return report2;
   });
-  const settleStaleResume = Effect73.fn("Peon.settleStaleResume")(
+  const settleStaleResume = Effect75.fn("Peon.settleStaleResume")(
     function* settleStaleResume2(stored2, pending, settledBy, reason) {
       const report2 = {
         ...stored2.report,
         fault: null,
         lastSettled: {
-          at: yield* Clock15.currentTimeMillis,
+          at: yield* Clock17.currentTimeMillis,
           code: "BoxNetworkStale",
           kind: "resume",
           requestId: pending.requestId,
@@ -86735,7 +87283,7 @@ var peonHost = ({
       return settled2;
     }
   );
-  const stopRetry = Effect73.fn("Peon.stopRetry")(function* stopRetry2(stored2, pending, observed, fault, attempts) {
+  const stopRetry = Effect75.fn("Peon.stopRetry")(function* stopRetry2(stored2, pending, observed, fault, attempts) {
     const code = fault.code === "BoxSpawnRejected" ? "BoxSpawnRejected" : "RetryExhausted";
     const reason = code === "BoxSpawnRejected" ? `${code}: ${fault.reason}` : `${code}: Peon ${stored2.report.peonId} stopped retrying ${pending.kind} ${pending.requestId} after ${attempts} failed drives. Last failure: ${fault.reason} Inspect the box before submitting a new operation.`;
     const details = httpFailureDetails(fault);
@@ -86751,7 +87299,7 @@ var peonHost = ({
         requestId: pending.requestId,
         ...details
       },
-      updatedAt: yield* Clock15.currentTimeMillis
+      updatedAt: yield* Clock17.currentTimeMillis
     };
     yield* commit(
       { ...stored2, pending: null, report: report2 },
@@ -86763,21 +87311,21 @@ var peonHost = ({
     yield* publish2(indexOf(report2));
     return new PeonRefused(refusal3);
   });
-  const parkFault = Effect73.fn("Peon.parkFault")(function* parkFault2(stored2, pending, fault, attempts) {
+  const parkFault = Effect75.fn("Peon.parkFault")(function* parkFault2(stored2, pending, fault, attempts) {
     const refused4 = fault.code !== void 0;
     const staleResume = pending.kind === "resume" && fault.code === "BoxNetworkStale";
     const promptFinished = fault.code === "PromptFailed" && pending.kind === "prompt" && stored2.report.state === "running";
     const reportedState = promptFinished || fault.code === "BoxCapacity" || fault.code === "BoxBuildRefused" || fault.code === "BoxImageMissing" ? fault.boxState : void 0;
     const observed = reportedState ?? (promptFinished ? "idle" : stored2.report.state);
     const state3 = refused4 && !staleResume || observed === "destroyed" ? observed : peonTransition(observed, "BOX_LOST");
-    const updatedAt = promptFinished ? yield* Clock15.currentTimeMillis : stored2.report.updatedAt;
+    const updatedAt = promptFinished ? yield* Clock17.currentTimeMillis : stored2.report.updatedAt;
     const faulted = {
       ...stored2,
       idleAt: promptFinished ? updatedAt : stored2.idleAt,
       pending: refused4 ? null : {
         ...pending,
         failures: attempts,
-        retryAt: (yield* Clock15.currentTimeMillis) + guardMs * Math.min(retryGuardMultiples, 2 ** (attempts - 1))
+        retryAt: (yield* Clock17.currentTimeMillis) + guardMs * Math.min(retryGuardMultiples, 2 ** (attempts - 1))
       },
       report: {
         ...stored2.report,
@@ -86792,7 +87340,7 @@ var peonHost = ({
     }
     return fault;
   });
-  const recordFault = Effect73.fn("Peon.recordFault")(function* recordFault2(beforeDrive, fault) {
+  const recordFault = Effect75.fn("Peon.recordFault")(function* recordFault2(beforeDrive, fault) {
     const stored2 = yield* requirePeon;
     const { pending } = stored2;
     if (pending === null) {
@@ -86810,7 +87358,7 @@ var peonHost = ({
     }
     return yield* parkFault(stored2, pending, fault, attempts);
   });
-  const recover = Effect73.fn("Peon.recover")(function* recover2(source = "foreground") {
+  const recover = Effect75.fn("Peon.recover")(function* recover2(source = "foreground") {
     const fromAlarm = source === "alarm";
     let current = yield* requirePeon;
     const { pending } = current;
@@ -86818,7 +87366,7 @@ var peonHost = ({
       return yield* drive(current);
     }
     if (pending.retryAt !== void 0) {
-      if (fromAlarm && (yield* Clock15.currentTimeMillis) < pending.retryAt) {
+      if (fromAlarm && (yield* Clock17.currentTimeMillis) < pending.retryAt) {
         yield* commit(current);
         return reportWithPending(current);
       }
@@ -86828,19 +87376,19 @@ var peonHost = ({
       yield* commit(current);
     }
     return yield* drive(current).pipe(
-      Effect73.matchEffect({
-        onFailure: (fault) => Effect73.gen(function* failedDrive() {
+      Effect75.matchEffect({
+        onFailure: (fault) => Effect75.gen(function* failedDrive() {
           if (fromAlarm) {
             yield* logRedrive(current.report.peonId, pending, fault);
           }
           const refusal3 = yield* recordFault(current, fault);
           return fromAlarm ? reportWithPending(yield* requirePeon) : yield* refusal3;
         }),
-        onSuccess: (report2) => fromAlarm ? logRedrive(current.report.peonId, pending).pipe(Effect73.as(report2)) : Effect73.succeed(report2)
+        onSuccess: (report2) => fromAlarm ? logRedrive(current.report.peonId, pending).pipe(Effect75.as(report2)) : Effect75.succeed(report2)
       })
     );
   });
-  const begin = Effect73.fn("Peon.begin")(function* begin2(kind, requestId3, event, options2 = {}) {
+  const begin = Effect75.fn("Peon.begin")(function* begin2(kind, requestId3, event, options2 = {}) {
     const inputHash = yield* hashPeonText(
       JSON.stringify({
         kind,
@@ -86917,12 +87465,12 @@ var peonHost = ({
   });
   return {
     command: begin,
-    idle: Effect73.fn("Peon.idle")(function* idle(source = "foreground") {
+    idle: Effect75.fn("Peon.idle")(function* idle(source = "foreground") {
       const stored2 = yield* requirePeon;
       if (stored2.pending !== null) {
         return yield* recover(source);
       }
-      const now = yield* Clock15.currentTimeMillis;
+      const now = yield* Clock17.currentTimeMillis;
       const at = idleAlarm(stored2);
       if (at !== null && at <= now) {
         return yield* stored2.report.state === "idle" ? begin("suspend", `idle/${stored2.idleAt}/suspend`, "IDLE_TIMEOUT") : begin("hibernate", `idle/${stored2.idleAt}/hibernate`, "HIBERNATE");
@@ -86931,7 +87479,7 @@ var peonHost = ({
       yield* commit(stored2);
       return stored2.report;
     }),
-    initialize: Effect73.fn("Peon.initialize")(function* initialize(entry3, template, cloned) {
+    initialize: Effect75.fn("Peon.initialize")(function* initialize(entry3, template, cloned) {
       const existing = yield* storage.load;
       if (existing !== void 0) {
         if (existing.report.owner !== entry3.owner) {
@@ -86965,7 +87513,7 @@ var peonHost = ({
         return yield* recover();
       }
       yield* assertPeonSpawnable(template);
-      const now = yield* Clock15.currentTimeMillis;
+      const now = yield* Clock17.currentTimeMillis;
       const initial = {
         idleAt: now,
         pending: null,
@@ -87013,9 +87561,9 @@ var peonHost = ({
       yield* commit({ ...attaching, pending });
       return yield* recover();
     }),
-    inspect: Effect73.gen(function* inspect() {
+    inspect: Effect75.gen(function* inspect() {
       const stored2 = yield* requirePeon;
-      const measured = yield* box.call(stored2.report.peonId, "inspect", void 0, PeonBoxState).pipe(Effect73.orElseSucceed(() => null));
+      const measured = yield* box.call(stored2.report.peonId, "inspect", void 0, PeonBoxState).pipe(Effect75.orElseSucceed(() => null));
       if (measured === null) {
         return reportWithPending(stored2);
       }
@@ -87033,7 +87581,7 @@ var peonHost = ({
       if (pending?.kind !== "suspend" || measured.state !== "suspended") {
         return reportWithPending({ ...stored2, report: report2 });
       }
-      const updatedAt = yield* Clock15.currentTimeMillis;
+      const updatedAt = yield* Clock17.currentTimeMillis;
       const finished = {
         ...stored2,
         pending: null,
@@ -87045,17 +87593,17 @@ var peonHost = ({
         value: { hash: pending.inputHash, report: finished.report }
       });
       return reportWithPending(finished);
-    }).pipe(Effect73.withSpan("Peon.inspect")),
-    inspectStored: requirePeon.pipe(Effect73.map(reportWithPending))
+    }).pipe(Effect75.withSpan("Peon.inspect")),
+    inspectStored: requirePeon.pipe(Effect75.map(reportWithPending))
   };
 };
 
 // src/peon-tail.ts
-import { Effect as Effect74 } from "effect";
+import { Effect as Effect76 } from "effect";
 import {
   FetchHttpClient as FetchHttpClient4,
   HttpClient as HttpClient5,
-  HttpClientRequest as HttpClientRequest5,
+  HttpClientRequest as HttpClientRequest6,
   HttpClientResponse
 } from "effect/http";
 var safeLastTurn = (turn) => {
@@ -87072,15 +87620,15 @@ var safeLastTurn = (turn) => {
   };
   return turn.resumeMs === void 0 ? safe : { ...safe, resumeMs: turn.resumeMs };
 };
-var fetchPeonTail = (env, { peonId, ...query }) => Effect74.gen(function* fetchTail() {
-  const request2 = HttpClientRequest5.post(
+var fetchPeonTail = (env, { peonId, ...query }) => Effect76.gen(function* fetchTail() {
+  const request2 = HttpClientRequest6.post(
     new URL(`/v1/boxes/${peonId}/tail`, env.MISCHIEF_BOX_URL).href
   ).pipe(
-    HttpClientRequest5.setHeader(
+    HttpClientRequest6.setHeader(
       "authorization",
       `Bearer ${env.MISCHIEF_BOX_KEY ?? ""}`
     ),
-    HttpClientRequest5.bodyText(JSON.stringify(query), "application/json")
+    HttpClientRequest6.bodyText(JSON.stringify(query), "application/json")
   );
   const response = yield* HttpClient5.execute(request2);
   if (response.status === 404) {
@@ -87089,9 +87637,9 @@ var fetchPeonTail = (env, { peonId, ...query }) => Effect74.gen(function* fetchT
   const ok = yield* HttpClientResponse.filterStatusOk(response);
   return yield* HttpClientResponse.schemaBodyJson(BoxTailResult)(ok);
 }).pipe(
-  Effect74.provideService(FetchHttpClient4.RequestInit, { redirect: "manual" }),
-  Effect74.provide(FetchHttpClient4.layer),
-  Effect74.mapError(
+  Effect76.provideService(FetchHttpClient4.RequestInit, { redirect: "manual" }),
+  Effect76.provide(FetchHttpClient4.layer),
+  Effect76.mapError(
     () => new PeonRefused({
       reason: "Box manager could not return a safe session tail. Check that the box manager supports tail and retry tailPeon."
     })
@@ -87099,7 +87647,7 @@ var fetchPeonTail = (env, { peonId, ...query }) => Effect74.gen(function* fetchT
 );
 
 // src/peon-object.ts
-var peonRpc = (operation) => Effect75.tryPromise({
+var peonRpc = (operation) => Effect77.tryPromise({
   catch: (error) => new PeonRefused({
     reason: `Peon object call failed: ${String(error)}. Use inspectPeon before retrying; pending box operations keep their original requestId.`
   }),
@@ -87125,7 +87673,7 @@ var Peon = class extends DurableObject4 {
         env.MISCHIEF_BOX_URL ?? "http://192.0.2.1",
         env.MISCHIEF_BOX_KEY ?? ""
       ),
-      clone: (id, source, requestId3) => Effect75.gen(function* initializeClone() {
+      clone: (id, source, requestId3) => Effect77.gen(function* initializeClone() {
         const entry3 = {
           creationKey: `clone/${source.peonId}/${requestId3}`,
           owner: source.owner,
@@ -87165,7 +87713,7 @@ var Peon = class extends DurableObject4 {
         });
       }),
       storage: {
-        commit: (stored2, alarm, completed) => Effect75.promise(async () => {
+        commit: (stored2, alarm, completed) => Effect77.promise(async () => {
           if (stored2.pending === null && stored2.report.state === "destroyed") {
             await ctx.storage.deleteAll();
             await ctx.storage.deleteAlarm();
@@ -87174,7 +87722,7 @@ var Peon = class extends DurableObject4 {
           await ctx.storage.transaction(async (transaction) => {
             await transaction.put(
               "peon",
-              Schema110.decodeUnknownSync(PeonStored)(stored2)
+              Schema114.decodeUnknownSync(PeonStored)(stored2)
             );
             if (completed !== void 0) {
               await transaction.put(
@@ -87191,16 +87739,16 @@ var Peon = class extends DurableObject4 {
             await (alarm === null ? transaction.deleteAlarm() : transaction.setAlarm(alarm));
           });
         }),
-        receipt: (requestId3) => Effect75.promise(
+        receipt: (requestId3) => Effect77.promise(
           async () => await ctx.storage.get(`request:${requestId3}`)
         ).pipe(
-          Effect75.map(
-            (value) => value === void 0 ? void 0 : Schema110.decodeUnknownSync(PeonRequestReceipt)(value)
+          Effect77.map(
+            (value) => value === void 0 ? void 0 : Schema114.decodeUnknownSync(PeonRequestReceipt)(value)
           )
         ),
-        load: Effect75.promise(async () => await ctx.storage.get("peon")).pipe(
-          Effect75.map(
-            (value) => value === void 0 ? void 0 : Schema110.decodeUnknownSync(PeonStored)(value)
+        load: Effect77.promise(async () => await ctx.storage.get("peon")).pipe(
+          Effect77.map(
+            (value) => value === void 0 ? void 0 : Schema114.decodeUnknownSync(PeonStored)(value)
           )
         )
       }
@@ -87212,10 +87760,10 @@ var Peon = class extends DurableObject4 {
         reason: "Peon boxes are off or unwired; starting one would bypass host authorization. Ask the desk to set MISCHIEF_PEON_BOXES=on, MISCHIEF_BOX_URL and MISCHIEF_BOX_KEY, then retry spawnPeon."
       });
     }
-    return await Effect75.runPromise(
+    return await Effect77.runPromise(
       this.lock.withPermitsIfAvailable(1)(effect).pipe(
-        Effect75.flatMap(
-          (value) => Option56.isSome(value) ? Effect75.succeed(value.value) : Effect75.fail(
+        Effect77.flatMap(
+          (value) => Option58.isSome(value) ? Effect77.succeed(value.value) : Effect77.fail(
             new PeonRefused({
               reason: "This peon is already handling a call; a concurrent turn would race its workspace. Use inspectPeon and retry the same requestId when it finishes."
             })
@@ -87235,9 +87783,9 @@ var Peon = class extends DurableObject4 {
         sender,
         text
       }).pipe(
-        Effect75.catchTag(
+        Effect77.catchTag(
           "PeonRefused",
-          (refusal3) => refusal3.code === void 0 ? Effect75.fail(refusal3) : Effect75.succeed({
+          (refusal3) => refusal3.code === void 0 ? Effect77.fail(refusal3) : Effect77.succeed({
             refusal: { code: refusal3.code, reason: refusal3.reason }
           })
         )
@@ -87257,10 +87805,10 @@ var Peon = class extends DurableObject4 {
     return report2;
   }
   async inspect() {
-    return await Effect75.runPromise(
+    return await Effect77.runPromise(
       this.env.MISCHIEF_PEON_BOXES === "on" ? this.lock.withPermitsIfAvailable(1)(this.host.inspect).pipe(
-        Effect75.flatMap(
-          (result) => Option56.isSome(result) ? Effect75.succeed(result.value) : this.host.inspectStored
+        Effect77.flatMap(
+          (result) => Option58.isSome(result) ? Effect77.succeed(result.value) : this.host.inspectStored
         )
       ) : this.host.inspectStored
     );
@@ -87270,7 +87818,7 @@ var Peon = class extends DurableObject4 {
     if (raw === void 0) {
       return null;
     }
-    const { lastTurnId, pending, report: report2 } = Schema110.decodeUnknownSync(PeonStored)(raw);
+    const { lastTurnId, pending, report: report2 } = Schema114.decodeUnknownSync(PeonStored)(raw);
     return report2.owner === owner ? {
       lastTurnId: lastTurnId ?? null,
       pending: pending !== null,
@@ -87292,11 +87840,11 @@ var Peon = class extends DurableObject4 {
 
 // src/peon-registry.ts
 import { DurableObject as DurableObject5 } from "cloudflare:workers";
-import { Effect as Effect76, Option as Option57, Schema as Schema113 } from "effect";
+import { Effect as Effect78, Option as Option59, Schema as Schema116 } from "effect";
 
 // src/peon-list.ts
-import { Schema as Schema111 } from "effect";
-var StateList = Schema111.Array(PeonState);
+import { Schema as Schema115 } from "effect";
+var StateList = Schema115.Array(PeonState);
 var listedPeonStates = (state3) => {
   if (state3 === void 0) {
     return ["running", "idle"];
@@ -87304,7 +87852,7 @@ var listedPeonStates = (state3) => {
   if (state3 === "all") {
     return null;
   }
-  return Schema111.is(StateList)(state3) ? state3 : [state3];
+  return Schema115.is(StateList)(state3) ? state3 : [state3];
 };
 var peonMatches = (entry3, filter, owner) => {
   if (entry3.owner !== owner || filter.owner !== void 0 && filter.owner !== entry3.owner || filter.template !== void 0 && filter.template !== entry3.template.name) {
@@ -87313,22 +87861,22 @@ var peonMatches = (entry3, filter, owner) => {
   if (filter.state === void 0) {
     return entry3.state === "running" || entry3.state === "idle";
   }
-  if (Schema111.is(StateList)(filter.state)) {
+  if (Schema115.is(StateList)(filter.state)) {
     return filter.state.includes(entry3.state);
   }
   return filter.state === "all" || entry3.state === filter.state;
 };
 
 // src/peon-registry.ts
-var Row3 = Schema113.Struct({ value: Schema113.String });
-var decodeRow = Schema113.decodeUnknownSync(Row3);
-var decodeId = Schema113.decodeUnknownSync(PeonId);
-var decodeIndex = Schema113.decodeUnknownSync(PeonIndexEntry);
-var decodeVersion = Schema113.decodeUnknownSync(
-  Schema113.fromJsonString(PeonTemplateVersion)
+var Row3 = Schema116.Struct({ value: Schema116.String });
+var decodeRow = Schema116.decodeUnknownSync(Row3);
+var decodeId = Schema116.decodeUnknownSync(PeonId);
+var decodeIndex = Schema116.decodeUnknownSync(PeonIndexEntry);
+var decodeVersion = Schema116.decodeUnknownSync(
+  Schema116.fromJsonString(PeonTemplateVersion)
 );
-var decodeEntry = Schema113.decodeUnknownSync(
-  Schema113.fromJsonString(PeonIndexEntry)
+var decodeEntry = Schema116.decodeUnknownSync(
+  Schema116.fromJsonString(PeonIndexEntry)
 );
 var registryFailure = (reason) => new PeonRefused({ reason });
 var PeonTemplates = class extends DurableObject5 {
@@ -87356,14 +87904,14 @@ var PeonTemplates = class extends DurableObject5 {
     }
   }
   async resolve(ref) {
-    return await Effect76.runPromise(this.resolveEffect(ref));
+    return await Effect78.runPromise(this.resolveEffect(ref));
   }
   resolveEffect(ref) {
-    return Effect76.gen({ self: this }, function* resolveTemplate() {
-      const valid = yield* Schema113.decodeUnknownEffect(PeonTemplateRef)(
+    return Effect78.gen({ self: this }, function* resolveTemplate() {
+      const valid = yield* Schema116.decodeUnknownEffect(PeonTemplateRef)(
         ref
       ).pipe(
-        Effect76.mapError(
+        Effect78.mapError(
           () => registryFailure(
             "Invalid template reference. Use listPeonTemplates and pass its name and version to spawnPeon."
           )
@@ -87377,8 +87925,8 @@ var PeonTemplates = class extends DurableObject5 {
         valid.name,
         valid.version
       ).toArray();
-      const found = Option57.fromUndefinedOr(rows[0]);
-      if (Option57.isNone(found)) {
+      const found = Option59.fromUndefinedOr(rows[0]);
+      if (Option59.isNone(found)) {
         return yield* registryFailure(
           `Unknown template ${valid.name}@${valid.version ?? "latest"}. Use listPeonTemplates, then retry spawnPeon with a listed version.`
         );
@@ -87395,8 +87943,8 @@ var PeonTemplates = class extends DurableObject5 {
   }
   async save(input) {
     this.writable();
-    return await Effect76.runPromise(
-      Effect76.gen({ self: this }, function* saveTemplate() {
+    return await Effect78.runPromise(
+      Effect78.gen({ self: this }, function* saveTemplate() {
         const parent = yield* this.resolveEffect(
           peonTemplateReference(input.extends)
         );
@@ -87409,13 +87957,13 @@ var PeonTemplates = class extends DurableObject5 {
           input.name
         ).toArray();
         const version = last === void 0 ? 1 : decodeVersion(decodeRow(last).value).version + 1;
-        const saved = yield* Schema113.decodeUnknownEffect(PeonTemplateVersion)({
+        const saved = yield* Schema116.decodeUnknownEffect(PeonTemplateVersion)({
           extends: { name: parent.name, version: parent.version },
           name: input.name,
           template,
           version
         }).pipe(
-          Effect76.mapError(
+          Effect78.mapError(
             () => registryFailure(
               "Invalid template name or resolved version. Use a lowercase kebab-case name up to 40 characters; retry savePeonTemplate."
             )
@@ -87432,8 +87980,8 @@ var PeonTemplates = class extends DurableObject5 {
     );
   }
   async templates(input) {
-    return await Effect76.runPromise(
-      Effect76.sync(() => {
+    return await Effect78.runPromise(
+      Effect78.sync(() => {
         const limit2 = input.limit ?? 50;
         const rows = this.ctx.storage.sql.exec(
           "SELECT t.value FROM peon_templates t JOIN (SELECT name, MAX(version) version FROM peon_templates GROUP BY name) latest ON t.name = latest.name AND t.version = latest.version WHERE t.name > ? ORDER BY t.name LIMIT ?",
@@ -87449,8 +87997,8 @@ var PeonTemplates = class extends DurableObject5 {
     );
   }
   async lookup(peonId) {
-    return await Effect76.runPromise(
-      Effect76.sync(() => {
+    return await Effect78.runPromise(
+      Effect78.sync(() => {
         const [row2] = this.ctx.storage.sql.exec(
           "SELECT value FROM peon_registry WHERE id = ?",
           decodeId(peonId)
@@ -87461,12 +88009,12 @@ var PeonTemplates = class extends DurableObject5 {
   }
   async claim(entry3) {
     this.writable();
-    return await Effect76.runPromise(
-      Effect76.gen({ self: this }, function* claimPeon() {
-        const valid = yield* Schema113.decodeUnknownEffect(PeonIndexEntry)(
+    return await Effect78.runPromise(
+      Effect78.gen({ self: this }, function* claimPeon() {
+        const valid = yield* Schema116.decodeUnknownEffect(PeonIndexEntry)(
           entry3
         ).pipe(
-          Effect76.mapError(
+          Effect78.mapError(
             () => registryFailure(
               "Invalid peon registry entry. Retry spawnPeon through the authenticated worker."
             )
@@ -87498,8 +88046,8 @@ var PeonTemplates = class extends DurableObject5 {
   }
   async update(entry3) {
     this.writable();
-    await Effect76.runPromise(
-      Effect76.sync(() => {
+    await Effect78.runPromise(
+      Effect78.sync(() => {
         const valid = decodeIndex(entry3);
         const [row2] = this.ctx.storage.sql.exec("SELECT value FROM peon_registry WHERE id = ?", valid.peonId).toArray();
         const previous2 = row2 === void 0 ? void 0 : decodeEntry(decodeRow(row2).value);
@@ -87517,8 +88065,8 @@ var PeonTemplates = class extends DurableObject5 {
     );
   }
   async list(input, owner) {
-    return await Effect76.runPromise(
-      Effect76.sync(() => {
+    return await Effect78.runPromise(
+      Effect78.sync(() => {
         if (input.owner !== void 0 && input.owner !== owner) {
           return { cursor: null, peons: [] };
         }
@@ -88557,14 +89105,14 @@ function openDurableObjectSqliteStorage(storage, options2 = {}) {
 
 // src/plan-run-object.ts
 import { DurableObject as DurableObject6 } from "cloudflare:workers";
-import { Clock as Clock16, Effect as Effect83, Layer as Layer35, Option as Option63, Redacted as Redacted3, Schema as Schema117 } from "effect";
+import { Clock as Clock18, Effect as Effect85, Layer as Layer35, Option as Option65, Redacted as Redacted3, Schema as Schema120 } from "effect";
 import { FetchHttpClient as FetchHttpClient5 } from "effect/http";
 
 // src/abort-notices.ts
-import { Effect as Effect78, Option as Option59 } from "effect";
+import { Effect as Effect80, Option as Option61 } from "effect";
 
 // src/postbox-mail.ts
-import { Effect as Effect77, Layer as Layer31, Option as Option58, Schema as Schema114 } from "effect";
+import { Effect as Effect79, Layer as Layer31, Option as Option60, Schema as Schema117 } from "effect";
 var OBJECT = "CREATE TABLE IF NOT EXISTS mischief_object (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL)";
 var OBJECT_HEADER = "x-mischief-object";
 var rememberObject = (storage, name) => {
@@ -88576,17 +89124,17 @@ var rememberObject = (storage, name) => {
     );
   }
 };
-var ObjectRow = Schema114.Struct({ name: Schema114.String });
+var ObjectRow = Schema117.Struct({ name: Schema117.String });
 var objectOf = (storage) => {
   storage.sql.exec(OBJECT);
-  return Option58.fromNullishOr(
+  return Option60.fromNullishOr(
     storage.sql.exec("SELECT name FROM mischief_object WHERE id = 1").toArray()[0]
   ).pipe(
-    Option58.flatMap(Schema114.decodeUnknownOption(ObjectRow)),
-    Option58.map(({ name }) => name)
+    Option60.flatMap(Schema117.decodeUnknownOption(ObjectRow)),
+    Option60.map(({ name }) => name)
   );
 };
-var settled = (key, name, call) => Effect77.tryPromise({
+var settled = (key, name, call) => Effect79.tryPromise({
   catch: () => new StepFailed({
     key,
     reason: "the Postbox did not answer. Resume the run; if it fails again, check the mischief-celld journal for the Postbox"
@@ -88594,9 +89142,9 @@ var settled = (key, name, call) => Effect77.tryPromise({
   try: call
 }).pipe(
   withDeadline(name),
-  Effect77.catchTag(
+  Effect79.catchTag(
     "ObjectCallTimedOut",
-    (timedOut) => Effect77.fail(
+    (timedOut) => Effect79.fail(
       new ProviderUnavailable({
         cause: "timeout",
         error: timedOut.message,
@@ -88606,17 +89154,17 @@ var settled = (key, name, call) => Effect77.tryPromise({
       })
     )
   ),
-  Effect77.flatMap(
-    (result) => result.ok ? Effect77.succeed(result) : Effect77.fail(new StepFailed({ key, reason: result.reason }))
+  Effect79.flatMap(
+    (result) => result.ok ? Effect79.succeed(result) : Effect79.fail(new StepFailed({ key, reason: result.reason }))
   )
 );
-var OutboxEnvelope = Schema114.fromJsonString(
-  Schema114.Struct({ message: Schema114.String, to: Schema114.String })
+var OutboxEnvelope = Schema117.fromJsonString(
+  Schema117.Struct({ message: Schema117.String, to: Schema117.String })
 );
-var recordOnly = (envelope) => Option58.isSome(Schema114.decodeUnknownOption(OutboxEnvelope)(envelope));
+var recordOnly = (envelope) => Option60.isSome(Schema117.decodeUnknownOption(OutboxEnvelope)(envelope));
 var postboxMail = (storage, postbox2) => Layer31.effect(
   Mail,
-  Effect77.gen(function* routedMail() {
+  Effect79.gen(function* routedMail() {
     const outbox = yield* Mail;
     return Mail.of({
       seal: (call) => {
@@ -88624,8 +89172,8 @@ var postboxMail = (storage, postbox2) => Layer31.effect(
         if (to.startsWith(SHADOW_PREFIX)) {
           return outbox.seal(call);
         }
-        return Option58.match(objectOf(storage), {
-          onNone: () => Effect77.fail(
+        return Option60.match(objectOf(storage), {
+          onNone: () => Effect79.fail(
             new StepFailed({
               key,
               reason: "this run does not know its object name, so replies could not find it. Resubmit the run through the Worker"
@@ -88636,7 +89184,7 @@ var postboxMail = (storage, postbox2) => Layer31.effect(
             "Postbox.seal",
             async () => await postbox2().seal(name, to, message)
           ).pipe(
-            Effect77.map(({ envelope, messageId }) => ({
+            Effect79.map(({ envelope, messageId }) => ({
               envelope,
               messageId
             }))
@@ -88647,21 +89195,21 @@ var postboxMail = (storage, postbox2) => Layer31.effect(
         call.key,
         "Postbox.send",
         async () => await postbox2().send(sealed.envelope)
-      ).pipe(Effect77.asVoid)
+      ).pipe(Effect79.asVoid)
     });
   })
 ).pipe(Layer31.provide(mailOutboxSql(storage)));
 
 // src/abort-notices.ts
-var abortNotices = (storage, postbox2) => (runId2, reason) => Option59.match(objectOf(storage), {
-  onNone: () => Effect78.die(
+var abortNotices = (storage, postbox2) => (runId2, reason) => Option61.match(objectOf(storage), {
+  onNone: () => Effect80.die(
     `${runId2} cannot announce aborted replies without its object name`
   ),
-  onSome: (name) => Effect78.promise(async () => await postbox2().aborted(name, reason)).pipe(
+  onSome: (name) => Effect80.promise(async () => await postbox2().aborted(name, reason)).pipe(
     withDeadline("Postbox.aborted"),
-    Effect78.orDie,
-    Effect78.flatMap(
-      (result) => result.ok ? Effect78.void : Effect78.die(
+    Effect80.orDie,
+    Effect80.flatMap(
+      (result) => result.ok ? Effect80.void : Effect80.die(
         `${runId2} abort reply notices remain pending: ${result.reason}`
       )
     )
@@ -88669,9 +89217,9 @@ var abortNotices = (storage, postbox2) => (runId2, reason) => Option59.match(obj
 });
 
 // src/caller-think-permit.ts
-import { Effect as Effect79 } from "effect";
+import { Effect as Effect81 } from "effect";
 var callerThinkPermit = (ports) => CallerThinkShare.of({
-  acquire: Effect79.fn("callerThinkPermit.acquire")(
+  acquire: Effect81.fn("callerThinkPermit.acquire")(
     function* acquireCallerThink(call, id) {
       const result = yield* ports.acquire(call, id);
       if (!result.acquired) {
@@ -88689,22 +89237,22 @@ var callerThinkPermit = (ports) => CallerThinkShare.of({
 });
 
 // src/judge-choice.ts
-import { Effect as Effect80, Layer as Layer33, Option as Option60, Schema as Schema115 } from "effect";
+import { Effect as Effect83, Layer as Layer33, Option as Option63, Schema as Schema118 } from "effect";
 var CHOICE = "CREATE TABLE IF NOT EXISTS mischief_judge (id INTEGER PRIMARY KEY CHECK (id = 1), mode TEXT NOT NULL)";
 var HOST_DEFAULT2 = "default";
-var SubmitJudge = Schema115.Struct({
-  judge: Schema115.optionalKey(JudgeModeSchema)
+var SubmitJudge = Schema118.Struct({
+  judge: Schema118.optionalKey(JudgeModeSchema)
 });
-var decodeSubmit3 = Schema115.decodeUnknownOption(
-  Schema115.fromJsonString(SubmitJudge)
+var decodeSubmit3 = Schema118.decodeUnknownOption(
+  Schema118.fromJsonString(SubmitJudge)
 );
-var ChoiceRow = Schema115.Struct({ mode: Schema115.String });
-var decodeMode = Schema115.decodeUnknownOption(JudgeModeSchema);
+var ChoiceRow = Schema118.Struct({ mode: Schema118.String });
+var decodeMode = Schema118.decodeUnknownOption(JudgeModeSchema);
 var fixJudgeAtFirstSubmit = (storage, body) => {
   storage.sql.exec(CHOICE);
   const mode = decodeSubmit3(body).pipe(
-    Option60.flatMap(({ judge }) => Option60.fromNullishOr(judge)),
-    Option60.getOrElse(() => HOST_DEFAULT2)
+    Option63.flatMap(({ judge }) => Option63.fromNullishOr(judge)),
+    Option63.getOrElse(() => HOST_DEFAULT2)
   );
   const inserted = storage.transactionSync(() => {
     const fixed = storage.sql.exec("SELECT mode FROM mischief_judge WHERE id = 1").toArray().length > 0;
@@ -88724,17 +89272,17 @@ var fixJudgeAtFirstSubmit = (storage, body) => {
 };
 var judgeModeOf = (storage) => {
   storage.sql.exec(CHOICE);
-  return Option60.fromNullishOr(
+  return Option63.fromNullishOr(
     storage.sql.exec("SELECT mode FROM mischief_judge WHERE id = 1").toArray()[0]
   ).pipe(
-    Option60.flatMap(Schema115.decodeUnknownOption(ChoiceRow)),
-    Option60.flatMap(({ mode }) => decodeMode(mode))
+    Option63.flatMap(Schema118.decodeUnknownOption(ChoiceRow)),
+    Option63.flatMap(({ mode }) => decodeMode(mode))
   );
 };
 var noJevKey = Layer33.succeed(
   Judge,
   Judge.of({
-    choose: ({ key }) => Effect80.fail(
+    choose: ({ key }) => Effect83.fail(
       new StepFailed({
         key,
         reason: 'this run was submitted with judge "jev", and this host has no MISCHIEF_JEV_KEY. Accepted: judge "shadow", or no judge for the host default. Fix: submit a new run with judge "shadow", or ask the host owner to pipe the Jev key into the bindings and redeploy, then resume'
@@ -88742,8 +89290,8 @@ var noJevKey = Layer33.succeed(
     )
   })
 );
-var serviceOf = (layer2) => Effect80.provide(
-  Effect80.gen(function* readJudge() {
+var serviceOf = (layer2) => Effect83.provide(
+  Effect83.gen(function* readJudge() {
     return yield* Judge;
   }),
   layer2
@@ -88754,9 +89302,9 @@ var judgeChosenPerCall = ({
   storage
 }) => Layer33.effect(
   Judge,
-  Effect80.gen(function* makeChosenJudge() {
+  Effect83.gen(function* makeChosenJudge() {
     const shadow = yield* serviceOf(shadowJudge);
-    const asked = yield* serviceOf(Option60.getOrElse(jev, () => noJevKey));
+    const asked = yield* serviceOf(Option63.getOrElse(jev, () => noJevKey));
     const unwired4 = yield* serviceOf(Judge.unwired);
     const pick = (mode) => {
       if (mode === "shadow") {
@@ -88764,7 +89312,7 @@ var judgeChosenPerCall = ({
       }
       return mode === "jev" ? asked : unwired4;
     };
-    const chosen = () => pick(Option60.getOrElse(judgeModeOf(storage), () => fallback));
+    const chosen = () => pick(Option63.getOrElse(judgeModeOf(storage), () => fallback));
     return Judge.of({
       admits: (plan) => chosen().admits?.(plan) ?? [],
       choose: (call) => chosen().choose(call)
@@ -88783,11 +89331,11 @@ var forgetUnlessStored = (storage, ...forgets) => {
 };
 
 // src/mail-reach.ts
-import { Effect as Effect81, Layer as Layer34, Option as Option61, Schema as Schema116 } from "effect";
-var Recipient = Schema116.fromJsonString(
-  Schema116.Union([
-    Schema116.Struct({ to: Schema116.String }),
-    Schema116.Struct({ aad: Schema116.Struct({ recipientDid: Schema116.String }) })
+import { Effect as Effect84, Layer as Layer34, Option as Option64, Schema as Schema119 } from "effect";
+var Recipient = Schema119.fromJsonString(
+  Schema119.Union([
+    Schema119.Struct({ to: Schema119.String }),
+    Schema119.Struct({ aad: Schema119.Struct({ recipientDid: Schema119.String }) })
   ])
 );
 var recipientName = (recipient, did2, config, strict2) => {
@@ -88796,51 +89344,51 @@ var recipientName = (recipient, did2, config, strict2) => {
   }
   const { recipientDid } = recipient.aad;
   if (strict2) {
-    return recipientDid === did2 ? Option61.getOrElse(callerName(did2), () => did2) : recipientDid;
+    return recipientDid === did2 ? Option64.getOrElse(callerName(did2), () => did2) : recipientDid;
   }
   return callerReach(did2, config).names.find(
-    (candidate) => Option61.contains(didFor(candidate), recipientDid)
-  ) ?? Option61.getOrElse(nameFor(recipientDid), () => recipientDid);
+    (candidate) => Option64.contains(didFor(candidate), recipientDid)
+  ) ?? Option64.getOrElse(nameFor(recipientDid), () => recipientDid);
 };
 var reachableMail = (objectName, config, selfOnly = () => false) => {
-  const identity = (key) => Option61.match(objectName(), {
-    onNone: () => Effect81.fail(
+  const identity = (key) => Option64.match(objectName(), {
+    onNone: () => Effect84.fail(
       new StepFailed({
         key,
         reason: "this run has no submitting caller identity. Resubmit it through the Worker so mail reach can be checked"
       })
     ),
-    onSome: Effect81.succeed
+    onSome: Effect84.succeed
   });
   const check = (key, recipient) => identity(key).pipe(
-    Effect81.flatMap((name) => {
+    Effect84.flatMap((name) => {
       const did2 = name.slice(0, name.lastIndexOf("/"));
       const strict2 = selfOnly();
       const reach = config();
       const to = recipientName(recipient, did2, reach, strict2);
       const reason = recipientReachReason(did2, key, to, reach, strict2);
-      return reason === void 0 ? Effect81.succeed(name) : Effect81.fail(new StepFailed({ key, reason }));
+      return reason === void 0 ? Effect84.succeed(name) : Effect84.fail(new StepFailed({ key, reason }));
     })
   );
   return Layer34.effect(
     Mail,
-    Effect81.gen(function* checkedMail() {
+    Effect84.gen(function* checkedMail() {
       const mail = yield* Mail;
       return Mail.of({
         seal: (call) => (selfOnly() ? check(call.key, { to: call.to }) : identity(call.key)).pipe(
-          Effect81.flatMap(
+          Effect84.flatMap(
             (name) => mail.seal({ ...call, message: attributeMail(name, call.message) })
           )
         ),
-        send: (call, sealed) => Schema116.decodeEffect(Recipient)(sealed.envelope).pipe(
-          Effect81.mapError(
+        send: (call, sealed) => Schema119.decodeEffect(Recipient)(sealed.envelope).pipe(
+          Effect84.mapError(
             () => new StepFailed({
               key: call.key,
               reason: "the stored mail has no readable recipient, so caller reach cannot be checked. Ask the Mischief desk (pi-durable/desk) to inspect this run's sealed envelope"
             })
           ),
-          Effect81.flatMap((recipient) => check(call.key, recipient)),
-          Effect81.andThen(mail.send(call, sealed))
+          Effect84.flatMap((recipient) => check(call.key, recipient)),
+          Effect84.andThen(mail.send(call, sealed))
         )
       });
     })
@@ -88849,7 +89397,7 @@ var reachableMail = (objectName, config, selfOnly = () => false) => {
 
 // src/plan-run-object.ts
 var TELEMETRY_DESK = "pi-durable/desk";
-var decodeHostJudge = Schema117.decodeUnknownOption(JudgeModeSchema);
+var decodeHostJudge = Schema120.decodeUnknownOption(JudgeModeSchema);
 var thinkerFor = (env, storageFor) => {
   if (env.MISCHIEF_MODEL === "faux") {
     return piThinker(fauxThinkerOptions(storageFor));
@@ -88874,8 +89422,8 @@ var thinkerFor = (env, storageFor) => {
 var judgeFor = (env, storage) => {
   const key = env.MISCHIEF_JEV_KEY ?? "";
   return judgeChosenPerCall({
-    fallback: Option63.getOrNull(decodeHostJudge(env.MISCHIEF_JUDGE)),
-    jev: key === "" ? Option63.none() : Option63.some(
+    fallback: Option65.getOrNull(decodeHostJudge(env.MISCHIEF_JUDGE)),
+    jev: key === "" ? Option65.none() : Option65.some(
       jevJudge({ apiKey: Redacted3.make(key) }).pipe(
         Layer35.provide(FetchHttpClient5.layer)
       )
@@ -88889,7 +89437,7 @@ var PlanRun = class extends DurableObject6 {
   constructor(ctx, env, callables = /* @__PURE__ */ new Map()) {
     super(ctx, env);
     let opened;
-    const storageFor = () => Effect83.tryPromise({
+    const storageFor = () => Effect85.tryPromise({
       catch: (cause) => new StepFailed({
         key: "__thinking",
         reason: `could not open the thinking store in this run's Durable Object: ${String(cause)}. Resume the run; if it fails again, check the object's SQLite storage is enabled`
@@ -88901,7 +89449,7 @@ var PlanRun = class extends DurableObject6 {
     });
     const thinker = thinkerFor(env, storageFor);
     const shareObject = () => objectOf(ctx.storage).pipe(
-      Option63.map((name) => {
+      Option65.map((name) => {
         const caller = name.slice(0, name.lastIndexOf("/"));
         return { caller, name, share: env.CALLER_THINKS.getByName(caller) };
       })
@@ -88917,19 +89465,19 @@ var PlanRun = class extends DurableObject6 {
             provider: "caller-share",
             status: 429
           });
-          return Effect83.gen(function* acquireShare() {
+          return Effect85.gen(function* acquireShare() {
             const object2 = shareObject();
-            if (Option63.isNone(object2)) {
+            if (Option65.isNone(object2)) {
               return yield* held(
                 "the run has no caller identity; resubmit it through the Worker so caller sharing can be enforced"
               );
             }
             const { caller, name, share } = object2.value;
-            return yield* Effect83.tryPromise(
+            return yield* Effect85.tryPromise(
               async () => await share.acquire(caller, id, name, call.key)
             ).pipe(
               withDeadline("CallerThinks.acquire"),
-              Effect83.mapError(
+              Effect85.mapError(
                 (error) => held(
                   `caller think sharing did not answer: ${String(error)}. The run's alarm retries; inspectRun shows this hold`
                 )
@@ -88938,16 +89486,16 @@ var PlanRun = class extends DurableObject6 {
           });
         },
         durationMs: THINK_STREAM_TIMEOUT_MS,
-        release: (id) => Option63.match(shareObject(), {
-          onNone: () => Effect83.logWarning(
+        release: (id) => Option65.match(shareObject(), {
+          onNone: () => Effect85.logWarning(
             `caller think lease ${id} has no caller object and will expire`
           ),
-          onSome: ({ share }) => Effect83.tryPromise(async () => {
+          onSome: ({ share }) => Effect85.tryPromise(async () => {
             await share.release(id);
           }).pipe(
             withDeadline("CallerThinks.release"),
-            Effect83.catchCause(
-              (cause) => Effect83.logWarning(
+            Effect85.catchCause(
+              (cause) => Effect85.logWarning(
                 `caller think lease ${id} could not be returned and will expire: ${String(cause)}`
               )
             )
@@ -88964,14 +89512,14 @@ var PlanRun = class extends DurableObject6 {
       storage: ctx.storage
     };
     const mailWired = env.MISCHIEF_IDENTITY !== void 0 && env.MISCHIEF_IDENTITY !== "";
-    const mailEscalation = mailWired ? escalate(mailPorts) : () => Effect83.void;
-    const mailDesk = mailWired ? mailOnce(mailPorts) : () => Effect83.void;
-    const thought2 = (runId2, key, receipt) => Effect83.gen(function* tallied() {
-      const today = utcDay(yield* Clock16.currentTimeMillis);
-      const totals = yield* Effect83.tryPromise(
+    const mailEscalation = mailWired ? escalate(mailPorts) : () => Effect85.void;
+    const mailDesk = mailWired ? mailOnce(mailPorts) : () => Effect85.void;
+    const thought2 = (runId2, key, receipt) => Effect85.gen(function* tallied() {
+      const today = utcDay(yield* Clock18.currentTimeMillis);
+      const totals = yield* Effect85.tryPromise(
         async () => await postbox2().tallyThink(today, runId2, key, receipt.tokens.total)
       ).pipe(withDeadline("Postbox.tallyThink"));
-      yield* Effect83.forEach(
+      yield* Effect85.forEach(
         totals.crossed,
         (crossing) => mailDesk(
           runId2,
@@ -88982,8 +89530,8 @@ var PlanRun = class extends DurableObject6 {
         { discard: true }
       );
     }).pipe(
-      Effect83.catchCause(
-        (cause) => Effect83.logWarning(
+      Effect85.catchCause(
+        (cause) => Effect85.logWarning(
           `${runId2} think telemetry for ${key} was not tallied: ${String(cause)}`
         )
       )
@@ -88992,26 +89540,26 @@ var PlanRun = class extends DurableObject6 {
     const operator = Layer35.succeed(
       Operator,
       Operator.of({
-        aborted: mailWired ? abortNotices(ctx.storage, postbox2) : () => Effect83.void,
-        failed: (runId2, failures, notice) => Effect83.logWarning(
+        aborted: mailWired ? abortNotices(ctx.storage, postbox2) : () => Effect85.void,
+        failed: (runId2, failures, notice) => Effect85.logWarning(
           `${runId2} failed at ${failures.map(({ key }) => key).join(", ")}`
         ).pipe(
-          Effect83.andThen(
+          Effect85.andThen(
             mailEscalation(runId2, notice, failedText(runId2, failures))
           )
         ),
-        held: (runId2, held, notice) => Effect83.logWarning(
+        held: (runId2, held, notice) => Effect85.logWarning(
           `${runId2} is held at ${held.key}: ${held.provider} ${held.cause}`
         ).pipe(
-          Effect83.andThen(
-            held.provider === "caller-share" ? Effect83.void : mailEscalation(runId2, notice, heldText(runId2, held))
+          Effect85.andThen(
+            held.provider === "caller-share" ? Effect85.void : mailEscalation(runId2, notice, heldText(runId2, held))
           )
         ),
-        holdAlarm: mailWired ? alarmOnHolds(mailPorts, alarmTargets) : () => Effect83.void,
-        notify: (runId2, question, notice) => Effect83.logInfo(
+        holdAlarm: mailWired ? alarmOnHolds(mailPorts, alarmTargets) : () => Effect85.void,
+        notify: (runId2, question, notice) => Effect85.logInfo(
           `${runId2} waits on ${question.key}: ${question.question}`
         ).pipe(
-          Effect83.andThen(
+          Effect85.andThen(
             mailEscalation(runId2, notice, escalationText(runId2, question))
           )
         ),
@@ -89074,7 +89622,7 @@ var PlanRun = class extends DurableObject6 {
     }
     const body = await request2.clone().text();
     const object2 = objectOf(this.ctx.storage);
-    const reason = Option63.match(object2, {
+    const reason = Option65.match(object2, {
       onNone: () => "this run has no submitting caller identity. Resubmit it through the Worker so mail reach can be checked",
       onSome: (name) => submissionReachReason(
         name.slice(0, name.lastIndexOf("/")),
@@ -89110,8 +89658,8 @@ var planRunClass = (callables) => {
 };
 
 // src/registered-callables.ts
-import { Schema as Schema118 } from "effect";
-var validName = Schema118.is(CapabilityName);
+import { Schema as Schema121 } from "effect";
+var validName = Schema121.is(CapabilityName);
 var registeredCallables = (entries2) => {
   const registry = /* @__PURE__ */ new Map();
   for (const [name, capability] of entries2) {
@@ -89132,27 +89680,27 @@ var registeredCallables = (entries2) => {
 
 // src/schedule-object.ts
 import { DurableObject as DurableObject7 } from "cloudflare:workers";
-import { Effect as Effect86, Option as Option66 } from "effect";
+import { Effect as Effect88, Option as Option68 } from "effect";
 
 // src/schedule-notices.ts
-import { Effect as Effect84, Option as Option64 } from "effect";
+import { Effect as Effect86, Option as Option66 } from "effect";
 var callerOf = (objectName) => nameFor(objectName.slice(0, objectName.lastIndexOf("/")));
 var scheduleNotices = (ports) => ScheduleNotices.of({
   ended: ({ escalateTo, key, scheduleId: scheduleId2, text }) => {
-    const to = Option64.fromNullishOr(escalateTo).pipe(
-      Option64.orElse(() => Option64.flatMap(ports.objectName(), callerOf))
+    const to = Option66.fromNullishOr(escalateTo).pipe(
+      Option66.orElse(() => Option66.flatMap(ports.objectName(), callerOf))
     );
-    return Option64.match(to, {
-      onNone: () => Effect84.logWarning(
+    return Option66.match(to, {
+      onNone: () => Effect86.logWarning(
         `schedule ${scheduleId2} ended but has no mailbox to tell: it has no escalateTo and its caller's DID names no Rat King mailbox. inspectSchedule {"scheduleId": "${scheduleId2}"} shows why it ended; create it with escalateTo to be told next time`
       ),
       onSome: (target) => callerMailOnce(ports)(scheduleId2, target, key, text)
     }).pipe(
-      Effect84.andThen(
+      Effect86.andThen(
         mailOnce(ports)(
           scheduleId2,
           "pi-durable/desk",
-          Option64.contains(to, "pi-durable/desk") ? key : `${key}:desk`,
+          Option66.contains(to, "pi-durable/desk") ? key : `${key}:desk`,
           text
         )
       )
@@ -89161,11 +89709,11 @@ var scheduleNotices = (ports) => ScheduleNotices.of({
 });
 
 // src/wake-runs.ts
-import { Effect as Effect85, Option as Option65, Schema as Schema119 } from "effect";
+import { Effect as Effect87, Option as Option67, Schema as Schema123 } from "effect";
 var SUBMIT_WAIT_MS = 5e3;
-var decodeReport = Schema119.decodeUnknownOption(RunReportSchema);
-var decodeRefused = Schema119.decodeUnknownOption(PlanRefused);
-var decodeUnknown = Schema119.decodeUnknownOption(UnknownRun);
+var decodeReport = Schema123.decodeUnknownOption(RunReportSchema);
+var decodeRefused = Schema123.decodeUnknownOption(PlanRefused);
+var decodeUnknown = Schema123.decodeUnknownOption(UnknownRun);
 var bodyOf2 = async (response) => {
   try {
     return await response.json();
@@ -89173,7 +89721,7 @@ var bodyOf2 = async (response) => {
     return null;
   }
 };
-var answered = (scheduleId2, runId2, step, pending) => Effect85.tryPromise({
+var answered = (scheduleId2, runId2, step, pending) => Effect87.tryPromise({
   catch: (cause) => new WakeUnanswered({
     reason: `did not answer: ${String(cause)}`,
     runId: runId2,
@@ -89184,23 +89732,23 @@ var answered = (scheduleId2, runId2, step, pending) => Effect85.tryPromise({
 });
 var answeredBy = (scheduleId2, runId2, step, pending) => answered(scheduleId2, runId2, step, pending).pipe(
   withDeadline(`PlanRun.${step}`),
-  Effect85.catchTag(
+  Effect87.catchTag(
     "ObjectCallTimedOut",
-    ({ message }) => Effect85.fail(
+    ({ message }) => Effect87.fail(
       new WakeUnanswered({ reason: message, runId: runId2, scheduleId: scheduleId2, step })
     )
   )
 );
-var unanswered = (scheduleId2, runId2, step, reason) => Effect85.fail(new WakeUnanswered({ reason, runId: runId2, scheduleId: scheduleId2, step }));
+var unanswered = (scheduleId2, runId2, step, reason) => Effect87.fail(new WakeUnanswered({ reason, runId: runId2, scheduleId: scheduleId2, step }));
 var wakeRuns = (objects, storage, keepAlive, selfOnly = () => false) => {
-  const scheduleFor = Effect85.suspend(
-    () => Option65.match(objectOf(storage), {
-      onNone: () => Effect85.die(
+  const scheduleFor = Effect87.suspend(
+    () => Option67.match(objectOf(storage), {
+      onNone: () => Effect87.die(
         "this schedule never learned its owner's DID; create it again through the Mischief worker"
       ),
       onSome: (name) => {
         const owner = name.slice(0, name.lastIndexOf("/"));
-        return Effect85.succeed({
+        return Effect87.succeed({
           owner,
           scheduleId: name.slice(owner.length + 1)
         });
@@ -89225,7 +89773,7 @@ var wakeRuns = (objects, storage, keepAlive, selfOnly = () => false) => {
   };
   return {
     abort: (runId2, reason) => scheduleFor.pipe(
-      Effect85.flatMap(
+      Effect87.flatMap(
         ({ owner, scheduleId: scheduleId2 }) => answeredBy(
           scheduleId2,
           runId2,
@@ -89237,8 +89785,8 @@ var wakeRuns = (objects, storage, keepAlive, selfOnly = () => false) => {
             reason === void 0 ? { runId: runId2 } : { reason, runId: runId2 }
           )
         ).pipe(
-          Effect85.flatMap(
-            ({ body, status }) => status === 200 || Option65.isSome(decodeUnknown(body)) ? Effect85.void : unanswered(
+          Effect87.flatMap(
+            ({ body, status }) => status === 200 || Option67.isSome(decodeUnknown(body)) ? Effect87.void : unanswered(
               scheduleId2,
               runId2,
               "abortRun",
@@ -89249,26 +89797,26 @@ var wakeRuns = (objects, storage, keepAlive, selfOnly = () => false) => {
       )
     ),
     inspect: (runId2) => scheduleFor.pipe(
-      Effect85.flatMap(
+      Effect87.flatMap(
         ({ owner, scheduleId: scheduleId2 }) => answeredBy(
           scheduleId2,
           runId2,
           "inspectRun",
           async () => await call(owner, runId2, "inspectRun", { runId: runId2 })
         ).pipe(
-          Effect85.flatMap(({ body, status }) => {
+          Effect87.flatMap(({ body, status }) => {
             if (status === 200) {
-              return Option65.match(decodeReport(body), {
+              return Option67.match(decodeReport(body), {
                 onNone: () => unanswered(
                   scheduleId2,
                   runId2,
                   "inspectRun",
                   "answered 200 with no run report"
                 ),
-                onSome: Effect85.succeedSome
+                onSome: Effect87.succeedSome
               });
             }
-            return Option65.isSome(decodeUnknown(body)) ? Effect85.succeedNone : unanswered(
+            return Option67.isSome(decodeUnknown(body)) ? Effect87.succeedNone : unanswered(
               scheduleId2,
               runId2,
               "inspectRun",
@@ -89279,7 +89827,7 @@ var wakeRuns = (objects, storage, keepAlive, selfOnly = () => false) => {
       )
     ),
     submit: (runId2, plan, docs, { escalateTo, judge }) => scheduleFor.pipe(
-      Effect85.flatMap(({ owner, scheduleId: scheduleId2 }) => {
+      Effect87.flatMap(({ owner, scheduleId: scheduleId2 }) => {
         const input = Object.fromEntries(
           Object.entries({ docs, escalateTo, judge, plan, runId: runId2 }).filter(
             ([, value]) => value !== null
@@ -89293,25 +89841,25 @@ var wakeRuns = (objects, storage, keepAlive, selfOnly = () => false) => {
           "submitPlan",
           async () => await pending
         ).pipe(
-          Effect85.timeoutOption(SUBMIT_WAIT_MS),
-          Effect85.flatMap(
-            Option65.match({
-              onNone: () => Effect85.void,
+          Effect87.timeoutOption(SUBMIT_WAIT_MS),
+          Effect87.flatMap(
+            Option67.match({
+              onNone: () => Effect87.void,
               onSome: ({
                 body,
                 status
               }) => {
                 if (status === 200) {
-                  return Effect85.void;
+                  return Effect87.void;
                 }
-                return Option65.match(decodeRefused(body), {
+                return Option67.match(decodeRefused(body), {
                   onNone: () => unanswered(
                     scheduleId2,
                     runId2,
                     "submitPlan",
                     `answered ${String(status)}`
                   ),
-                  onSome: Effect85.fail
+                  onSome: Effect87.fail
                 });
               }
             })
@@ -89346,7 +89894,7 @@ var Schedule6 = class extends DurableObject7 {
         objectName: () => objectOf(ctx.storage),
         postbox: () => env.POSTBOX.get(env.POSTBOX.idFromName(POSTBOX_NAME)),
         storage: ctx.storage
-      }) : { ended: () => Effect86.void },
+      }) : { ended: () => Effect88.void },
       runs: wakeRuns(
         env.PLAN_RUN,
         ctx.storage,
@@ -89365,7 +89913,7 @@ var Schedule6 = class extends DurableObject7 {
         this.fleetMail.remember();
       }
       const body = await request2.clone().text();
-      const reason = Option66.match(objectOf(this.ctx.storage), {
+      const reason = Option68.match(objectOf(this.ctx.storage), {
         onNone: () => "this schedule has no submitting caller identity. Create it through the Worker so mail reach can be checked",
         onSome: (name) => submissionReachReason(
           name.slice(0, name.lastIndexOf("/")),
@@ -89432,7 +89980,7 @@ var ServiceTokenLedger = class extends DurableObject8 {
 
 // src/watch-object.ts
 import { DurableObject as DurableObject9 } from "cloudflare:workers";
-import { DateTime as DateTime7, Effect as Effect89, Result as Result14, Schema as Schema124, Semaphore as Semaphore7 } from "effect";
+import { DateTime as DateTime7, Effect as Effect91, Result as Result14, Schema as Schema127, Semaphore as Semaphore7 } from "effect";
 
 // src/watch-budget.ts
 var MAX_DAILY_WAKES = 20;
@@ -89444,24 +89992,24 @@ var reserveWatchWake = (used, key) => {
 };
 
 // src/watch-check.ts
-import { Effect as Effect87, Equal as Equal2, Option as Option67, Predicate as Predicate12, Schema as Schema120 } from "effect";
+import { Effect as Effect89, Equal as Equal2, Option as Option69, Predicate as Predicate12, Schema as Schema124 } from "effect";
 var MAX_BODY_BYTES = 64 * 1024;
 var pathPattern = /^(?:\$|[A-Za-z_][\w-]*)(?:\.[A-Za-z_][\w-]*|\[(?:0|[1-9]\d*)\])*$/u;
 var pathToken = /[A-Za-z_][\w-]*|\d+/gu;
 var githubPath = /^\$\.check_runs\[\?\(@\.name==(?<name>"(?:[^"\\]|\\.)*")\)\]\.status$/u;
-var selectorName = Schema120.decodeUnknownOption(
-  Schema120.fromJsonString(Schema120.String)
+var selectorName = Schema124.decodeUnknownOption(
+  Schema124.fromJsonString(Schema124.String)
 );
-var checkRuns = Schema120.decodeUnknownOption(
-  Schema120.Struct({
-    check_runs: Schema120.Array(
-      Schema120.Struct({
-        name: Schema120.String,
-        status: Schema120.String,
-        id: Schema120.optionalKey(Schema120.Int),
-        head_sha: Schema120.optionalKey(Schema120.String),
-        conclusion: Schema120.optionalKey(Schema120.NullOr(Schema120.String)),
-        completed_at: Schema120.optionalKey(Schema120.NullOr(Schema120.String))
+var checkRuns = Schema124.decodeUnknownOption(
+  Schema124.Struct({
+    check_runs: Schema124.Array(
+      Schema124.Struct({
+        name: Schema124.String,
+        status: Schema124.String,
+        id: Schema124.optionalKey(Schema124.Int),
+        head_sha: Schema124.optionalKey(Schema124.String),
+        conclusion: Schema124.optionalKey(Schema124.NullOr(Schema124.String)),
+        completed_at: Schema124.optionalKey(Schema124.NullOr(Schema124.String))
       })
     )
   })
@@ -89500,7 +90048,7 @@ var validRegex = (pattern) => {
 };
 var validateHttp = ({ expect, url }, allowlist) => {
   const target = watchUrl(url, allowlist);
-  if (Schema120.is(WatchRefused)(target)) {
+  if (Schema124.is(WatchRefused)(target)) {
     return target;
   }
   if (expect.status !== void 0 && (expect.status < 100 || expect.status > 499)) {
@@ -89508,7 +90056,7 @@ var validateHttp = ({ expect, url }, allowlist) => {
       "HTTP expected status must be from 100 to 499; 5xx always means checkError."
     );
   }
-  if (expect.jsonPath !== void 0 && !pathPattern.test(expect.jsonPath) && Option67.isNone(githubName(expect.jsonPath))) {
+  if (expect.jsonPath !== void 0 && !pathPattern.test(expect.jsonPath) && Option69.isNone(githubName(expect.jsonPath))) {
     return badHttp(
       "Use a JSON path such as $.checks[0].status or the GitHub exact-name check_runs selector."
     );
@@ -89520,25 +90068,25 @@ var validateHttp = ({ expect, url }, allowlist) => {
   }
   return null;
 };
-var decodeJson2 = Schema120.decodeUnknownSync(Schema120.fromJsonString(Schema120.Json));
-var jsonRecord = Schema120.decodeUnknownOption(
-  Schema120.Record(Schema120.String, Schema120.Json)
+var decodeJson2 = Schema124.decodeUnknownSync(Schema124.fromJsonString(Schema124.Json));
+var jsonRecord = Schema124.decodeUnknownOption(
+  Schema124.Record(Schema124.String, Schema124.Json)
 );
-var jsonElement = Schema120.decodeUnknownOption(Schema120.Json);
+var jsonElement = Schema124.decodeUnknownOption(Schema124.Json);
 var descend = (at, key) => {
   if (Array.isArray(at)) {
-    return /^(?:0|[1-9]\d*)$/u.test(key) ? jsonElement(at[Number(key)]) : Option67.none();
+    return /^(?:0|[1-9]\d*)$/u.test(key) ? jsonElement(at[Number(key)]) : Option69.none();
   }
-  return Option67.flatMap(
+  return Option69.flatMap(
     jsonRecord(at),
-    (record) => Object.hasOwn(record, key) ? Option67.fromUndefinedOr(record[key]) : Option67.none()
+    (record) => Object.hasOwn(record, key) ? Option69.fromUndefinedOr(record[key]) : Option69.none()
   );
 };
 var atPath = (value, path2 = "") => {
   const named2 = githubName(path2);
-  if (Option67.isSome(named2)) {
+  if (Option69.isSome(named2)) {
     const runs = checkRuns(value);
-    if (Option67.isNone(runs)) {
+    if (Option69.isNone(runs)) {
       throw new Error("The GitHub check_runs response did not decode.");
     }
     const matches = runs.value.check_runs.filter(
@@ -89560,7 +90108,7 @@ var atPath = (value, path2 = "") => {
   let enclosing = null;
   for (const [key] of path2.matchAll(pathToken)) {
     const child = descend(at, key);
-    if (Option67.isNone(child)) {
+    if (Option69.isNone(child)) {
       return null;
     }
     if (Predicate12.isObject(at) && !Array.isArray(at)) {
@@ -89571,7 +90119,7 @@ var atPath = (value, path2 = "") => {
   return { value: at, node: { value: at, enclosing } };
 };
 var watchEvidence = (text) => clipTailText(sanitizeTailText(text).split("\n", 12).join("\n"), 2048);
-var readChunk = Schema120.decodeUnknownSync(Schema120.Uint8Array);
+var readChunk = Schema124.decodeUnknownSync(Schema124.Uint8Array);
 var readBody = async (body, signal) => {
   if (body === null) {
     return "";
@@ -89620,18 +90168,18 @@ var canonicalJson = (value) => {
   }
   return `{${Object.keys(value).toSorted().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key] ?? null)}`).join(",")}}`;
 };
-var matched = (value, detail, evidence) => Effect87.try({
+var matched = (value, detail, evidence) => Effect89.try({
   try: () => canonicalJson(value),
   catch: () => checkError("The matched node exceeds the JSON nesting limit.")
 }).pipe(
-  Effect87.flatMap(hashPeonText),
-  Effect87.map((cursor) => ({
+  Effect89.flatMap(hashPeonText),
+  Effect89.map((cursor) => ({
     cursor,
     detail,
     evidence: watchEvidence(evidence),
     outcome: "true"
   })),
-  Effect87.orElseSucceed((result) => result)
+  Effect89.orElseSucceed((result) => result)
 );
 var matchContents = (body, expect) => {
   const found = expect.jsonPath !== void 0 || expect.equals !== void 0 ? atPath(decodeJson2(body), expect.jsonPath) : { value: body, node: body };
@@ -89672,13 +90220,13 @@ var observe = async (response, expect, signal) => {
   const match = matchContents(await readBody(body, signal), expect);
   return "outcome" in match ? match : { ...match, status };
 };
-var checkHttp = Effect87.fn("Watch.checkHttp")(function* checkHttp2(condition, allowlist, get) {
+var checkHttp = Effect89.fn("Watch.checkHttp")(function* checkHttp2(condition, allowlist, get) {
   const refusal3 = validateHttp(condition, allowlist);
   if (refusal3 !== null) {
     return checkError(refusal3.reason);
   }
   const { expect, url } = condition;
-  const observed = yield* Effect87.tryPromise({
+  const observed = yield* Effect89.tryPromise({
     catch: () => "HTTP GET failed, timed out or returned an unreadable body within the 64 KB limit.",
     try: async (signal) => await observe(
       await get(url, {
@@ -89694,11 +90242,11 @@ var checkHttp = Effect87.fn("Watch.checkHttp")(function* checkHttp2(condition, a
       signal
     )
   }).pipe(
-    Effect87.timeoutOrElse({
+    Effect89.timeoutOrElse({
       duration: "10 seconds",
-      orElse: () => Effect87.fail("HTTP GET exceeded the 10 second limit.")
+      orElse: () => Effect89.fail("HTTP GET exceeded the 10 second limit.")
     }),
-    Effect87.catch((error) => Effect87.succeed(checkError(error)))
+    Effect89.catch((error) => Effect89.succeed(checkError(error)))
   );
   if ("outcome" in observed) {
     return observed;
@@ -89711,7 +90259,7 @@ var checkHttp = Effect87.fn("Watch.checkHttp")(function* checkHttp2(condition, a
 });
 var checkPeon = ({ expect }, observation) => {
   if (observation === null) {
-    return Effect87.succeed(
+    return Effect89.succeed(
       checkError(
         "Peon registry or owned checkpoint did not return a current observation."
       )
@@ -89719,7 +90267,7 @@ var checkPeon = ({ expect }, observation) => {
   }
   const { state: state3, pending, lastTurnId } = observation;
   if (expect.state !== void 0 && expect.state !== state3 || expect.pendingClear === true && pending) {
-    return Effect87.succeed(
+    return Effect89.succeed(
       noMatch(`Peon state ${state3} or pending status did not match.`)
     );
   }
@@ -89731,28 +90279,28 @@ var checkPeon = ({ expect }, observation) => {
 };
 
 // src/watch-engine.ts
-import { Clock as Clock17, Effect as Effect88, Option as Option68, Result as Result13, Schema as Schema123 } from "effect";
+import { Clock as Clock19, Effect as Effect90, Option as Option70, Result as Result13, Schema as Schema126 } from "effect";
 
 // src/watch-machine.ts
-import { Schema as Schema121 } from "effect";
-var WatchDelivery = Schema121.Struct({
-  name: Schema121.String,
-  wake: Schema121.Boolean,
-  ownerNotice: Schema121.Boolean,
-  envelope: Schema121.optionalKey(Schema121.String),
-  attempts: Schema121.optionalKey(Schema121.Int)
+import { Schema as Schema125 } from "effect";
+var WatchDelivery = Schema125.Struct({
+  name: Schema125.String,
+  wake: Schema125.Boolean,
+  ownerNotice: Schema125.Boolean,
+  envelope: Schema125.optionalKey(Schema125.String),
+  attempts: Schema125.optionalKey(Schema125.Int)
 });
-var WatchPending = Schema121.Struct({
+var WatchPending = Schema125.Struct({
   firing: WatchInspection.fields.firings.value,
-  deadline: Schema121.optionalKey(Schema121.Finite),
-  deliveries: Schema121.NullOr(Schema121.Array(WatchDelivery))
+  deadline: Schema125.optionalKey(Schema125.Finite),
+  deliveries: Schema125.NullOr(Schema125.Array(WatchDelivery))
 });
-var WatchCheckpoint = Schema121.Struct({
+var WatchCheckpoint = Schema125.Struct({
   ...WatchInspection.fields,
-  requestHash: Schema121.String,
-  checkingDueAt: Schema121.optionalKey(Schema121.Finite),
-  nextAt: Schema121.NullOr(Schema121.Finite),
-  pending: Schema121.NullOr(WatchPending)
+  requestHash: Schema125.String,
+  checkingDueAt: Schema125.optionalKey(Schema125.Finite),
+  nextAt: Schema125.NullOr(Schema125.Finite),
+  pending: Schema125.NullOr(WatchPending)
 });
 var intervalMs = (watch2) => watch2.intervalSeconds * 1e3;
 var following = (watch2, at) => Math.min(watch2.expiresAt, at + intervalMs(watch2));
@@ -89903,7 +90451,7 @@ var initialDeliveries = ({
     wake: awake.has(name)
   }));
 };
-var deliveriesFor = (ports, watch2, pending, at) => Effect88.gen(function* assignWakeBudget() {
+var deliveriesFor = (ports, watch2, pending, at) => Effect90.gen(function* assignWakeBudget() {
   const { firing } = pending;
   const deliveries = [];
   const downgraded = new Set(firing.downgraded);
@@ -89916,7 +90464,7 @@ var deliveriesFor = (ports, watch2, pending, at) => Effect88.gen(function* assig
     }
   }
   const owner = nameFor(watch2.owner);
-  if (downgraded.size > firing.downgraded.length && Option68.isSome(owner) && owner.value !== "joel-iphone" && !deliveries.some(
+  if (downgraded.size > firing.downgraded.length && Option70.isSome(owner) && owner.value !== "joel-iphone" && !deliveries.some(
     ({ ownerNotice, envelope }) => ownerNotice && envelope === void 0
   )) {
     deliveries.push({ name: owner.value, ownerNotice: true, wake: false });
@@ -89925,7 +90473,7 @@ var deliveriesFor = (ports, watch2, pending, at) => Effect88.gen(function* assig
 });
 var firingAddresses = (notify, downgraded) => {
   const addressable = initialDeliveries(notify).filter(
-    ({ name }) => Option68.isSome(didFor(name))
+    ({ name }) => Option70.isSome(didFor(name))
   );
   const cc = addressable.flatMap(
     ({ name, wake: wake2 }) => !wake2 || downgraded.includes(name) ? [name] : []
@@ -89955,13 +90503,13 @@ var unknownWatch = () => watchRefusal(
 );
 var watchEngine = (ports) => {
   const existing = ports.load.pipe(
-    Effect88.flatMap(
-      (stored2) => stored2 === void 0 ? Effect88.fail(unknownWatch()) : Effect88.succeed(stored2)
+    Effect90.flatMap(
+      (stored2) => stored2 === void 0 ? Effect90.fail(unknownWatch()) : Effect90.succeed(stored2)
     )
   );
   const owned = (caller) => existing.pipe(
-    Effect88.flatMap(
-      (record) => record.watch.owner === caller || caller === RESERVED_FLEET_NAMES.switchboard.did ? Effect88.succeed(record) : Effect88.fail(
+    Effect90.flatMap(
+      (record) => record.watch.owner === caller || caller === RESERVED_FLEET_NAMES.switchboard.did ? Effect90.succeed(record) : Effect90.fail(
         watchRefusal(
           "NotOwner",
           "Only the watch owner or Switchboard can inspect or change this watch. Call listWatches to find watches you own."
@@ -89969,7 +90517,7 @@ var watchEngine = (ports) => {
       )
     )
   );
-  const expire = (checkpoint, at, reason) => Effect88.gen(function* expireWatch() {
+  const expire = (checkpoint, at, reason) => Effect90.gen(function* expireWatch() {
     const { pending, watch: watch2 } = checkpoint;
     const firing = pending === null ? null : undelivered(
       pending.firing,
@@ -89986,7 +90534,7 @@ var watchEngine = (ports) => {
     );
     const owner = nameFor(watch2.owner);
     const remaining3 = firing?.undelivered ?? [];
-    if (firing !== null && remaining3.length > 0 && Option68.isSome(owner) && owner.value !== "joel-iphone") {
+    if (firing !== null && remaining3.length > 0 && Option70.isSome(owner) && owner.value !== "joel-iphone") {
       const delivery = { name: owner.value, ownerNotice: true, wake: false };
       yield* ports.seal({
         recipient: delivery.name,
@@ -89995,20 +90543,20 @@ var watchEngine = (ports) => {
         body: `Watch ${watch2.watchId} expired with undelivered recipients: ${remaining3.join(", ")}.`,
         thread: firing.messageId
       }).pipe(
-        Effect88.flatMap(
+        Effect90.flatMap(
           (envelope) => ports.send(delivery, envelope, at + 1e4)
         ),
-        Effect88.timeoutOption(1e4),
-        Effect88.ignore
+        Effect90.timeoutOption(1e4),
+        Effect90.ignore
       );
     }
   });
-  const deliver = (checkpoint) => Effect88.gen(function* deliverPending() {
+  const deliver = (checkpoint) => Effect90.gen(function* deliverPending() {
     const { pending } = checkpoint;
     if (pending === null) {
       return;
     }
-    const at = yield* Clock17.currentTimeMillis;
+    const at = yield* Clock19.currentTimeMillis;
     const deadline = pending.deadline ?? checkpoint.watch.expiresAt;
     if (at >= deadline) {
       yield* expire(checkpoint, at);
@@ -90045,7 +90593,7 @@ var watchEngine = (ports) => {
       return ports.save(latest);
     };
     for (const [index3, delivery] of dispatch.deliveries.entries()) {
-      const now = yield* Clock17.currentTimeMillis;
+      const now = yield* Clock19.currentTimeMillis;
       if (now >= deadline) {
         yield* expire(latest, now);
         return;
@@ -90066,17 +90614,17 @@ var watchEngine = (ports) => {
         body: noticeText(checkpoint, delivery, dispatch),
         thread: dispatch.firing.messageId
       }).pipe(
-        Effect88.timeoutOrElse({
+        Effect90.timeoutOrElse({
           duration: deadline - now,
-          orElse: () => Effect88.fail(
+          orElse: () => Effect90.fail(
             new PostboxFailed({
               reason: "Watch expired while sealing mail"
             })
           )
         }),
-        Effect88.result
+        Effect90.result
       ) : Result13.succeed(delivery.envelope);
-      const beforeSend = yield* Clock17.currentTimeMillis;
+      const beforeSend = yield* Clock19.currentTimeMillis;
       if (beforeSend >= deadline) {
         yield* expire(latest, beforeSend);
         return;
@@ -90088,16 +90636,16 @@ var watchEngine = (ports) => {
           [...delayed, sealedDelivery, ...rest],
           guarded.nextAt
         );
-        const remaining3 = deadline - (yield* Clock17.currentTimeMillis);
+        const remaining3 = deadline - (yield* Clock19.currentTimeMillis);
         if (remaining3 <= 0) {
           yield* expire(latest, deadline);
           return;
         }
         outcome = yield* ports.send(sealedDelivery, sealed.success, deadline).pipe(
-          Effect88.orElseSucceed(() => "uncertain"),
-          Effect88.timeoutOrElse({
+          Effect90.orElseSucceed(() => "uncertain"),
+          Effect90.timeoutOrElse({
             duration: remaining3,
-            orElse: () => Effect88.succeed("uncertain")
+            orElse: () => Effect90.succeed("uncertain")
           })
         );
       }
@@ -90108,7 +90656,7 @@ var watchEngine = (ports) => {
       }
       yield* savePending([...delayed, ...rest], guarded.nextAt);
     }
-    const finished = yield* Clock17.currentTimeMillis;
+    const finished = yield* Clock19.currentTimeMillis;
     if (finished >= deadline) {
       yield* expire(latest, finished);
     } else if (delayed.length === 0) {
@@ -90122,9 +90670,9 @@ var watchEngine = (ports) => {
       yield* savePending(delayed, Math.min(deadline, finished + backoff));
     }
   });
-  const alarm = Effect88.gen(function* runAlarm() {
+  const alarm = Effect90.gen(function* runAlarm() {
     const record = yield* ports.load;
-    const at = yield* Clock17.currentTimeMillis;
+    const at = yield* Clock19.currentTimeMillis;
     if (record?.nextAt === null || record === void 0 || record.nextAt > at) {
       return;
     }
@@ -90157,13 +90705,13 @@ var watchEngine = (ports) => {
       type: "tick"
     });
     yield* ports.save(checking);
-    const started = yield* Clock17.currentTimeMillis;
+    const started = yield* Clock19.currentTimeMillis;
     if (started >= deadline) {
       yield* skipLateCheck(started);
       return;
     }
     const result = yield* ports.check(checking.watch);
-    const finished = yield* Clock17.currentTimeMillis;
+    const finished = yield* Clock19.currentTimeMillis;
     const firing = result.outcome === "true" && finished < deadline && !(yield* ports.seen(result.cursor)) ? {
       at: finished,
       cursor: result.cursor,
@@ -90185,11 +90733,11 @@ var watchEngine = (ports) => {
       yield* deliver(checked);
     }
   });
-  const arm = Effect88.fn("Watch.arm")(function* armWatch(watchId, owner, definition) {
+  const arm = Effect90.fn("Watch.arm")(function* armWatch(watchId, owner, definition) {
     const requestHash = yield* hashPeonText(JSON.stringify(definition));
     const previous2 = yield* ports.load;
     if (previous2 === void 0) {
-      const armedAt = yield* Clock17.currentTimeMillis;
+      const armedAt = yield* Clock19.currentTimeMillis;
       yield* ports.save(
         newCheckpoint(
           {
@@ -90212,16 +90760,16 @@ var watchEngine = (ports) => {
     return { watchId, state: "armed" };
   });
   const stop2 = (caller, state3) => owned(caller).pipe(
-    Effect88.flatMap((record) => {
+    Effect90.flatMap((record) => {
       const stopped = transitionWatch(record, { state: state3, type: "stop" });
-      return ports.save(stopped).pipe(Effect88.as({ state: stopped.watch.state }));
+      return ports.save(stopped).pipe(Effect90.as({ state: stopped.watch.state }));
     })
   );
   return {
     alarm,
     arm,
     inspect: (caller) => owned(caller).pipe(
-      Effect88.map(
+      Effect90.map(
         ({
           watch: watch2,
           lastCheck,
@@ -90244,8 +90792,8 @@ var watchEngine = (ports) => {
     ),
     stop: stop2,
     summary: ports.load.pipe(
-      Effect88.map(
-        (record) => record === void 0 ? null : Schema123.decodeSync(WatchSummary)(record.watch)
+      Effect90.map(
+        (record) => record === void 0 ? null : Schema126.decodeSync(WatchSummary)(record.watch)
       )
     )
   };
@@ -90255,37 +90803,37 @@ var watchEngine = (ports) => {
 var WATCH_DIRECTORY = "watch-directory";
 var watchBudgetName = (name) => `budget/${name}`;
 var RECORD = "watch";
-var wakeKeys = Schema124.decodeUnknownSync(Schema124.Array(Schema124.String));
-var readRecorded = Schema124.decodeUnknownSync(WatchCheckpoint);
-var writeRecorded = Schema124.encodeSync(WatchCheckpoint);
-var readRefusal = Schema124.encodeSync(WatchRefused);
-var reply = async (effect) => await Effect89.runPromise(
+var wakeKeys = Schema127.decodeUnknownSync(Schema127.Array(Schema127.String));
+var readRecorded = Schema127.decodeUnknownSync(WatchCheckpoint);
+var writeRecorded = Schema127.encodeSync(WatchCheckpoint);
+var readRefusal = Schema127.encodeSync(WatchRefused);
+var reply = async (effect) => await Effect91.runPromise(
   effect.pipe(
-    Effect89.result,
-    Effect89.map(
+    Effect91.result,
+    Effect91.map(
       (result) => Result14.isSuccess(result) ? { value: result.success } : { refusal: readRefusal(result.failure) }
     )
   )
 );
-var postboxCall = (call) => Effect89.tryPromise({
+var postboxCall = (call) => Effect91.tryPromise({
   try: call,
   catch: () => new PostboxFailed({
     reason: "The Postbox did not answer. The watch retains its delivery for the next alarm."
   })
 }).pipe(
-  Effect89.flatMap(
-    (result) => result.ok ? Effect89.succeed(result) : Effect89.fail(new PostboxFailed({ reason: result.reason }))
+  Effect91.flatMap(
+    (result) => result.ok ? Effect91.succeed(result) : Effect91.fail(new PostboxFailed({ reason: result.reason }))
   )
 );
 var WatchObject = class extends DurableObject9 {
   lock = Semaphore7.makeUnsafe(1);
   storage = this.ctx.storage;
   engine = watchEngine({
-    load: Effect89.promise(async () => {
+    load: Effect91.promise(async () => {
       const raw = await this.storage.get(RECORD);
       return raw === void 0 ? void 0 : readRecorded(raw);
     }),
-    save: (checkpoint) => Effect89.promise(async () => {
+    save: (checkpoint) => Effect91.promise(async () => {
       await this.storage.transaction(async (transaction) => {
         await transaction.put(RECORD, writeRecorded(checkpoint));
         if (checkpoint.pending !== null) {
@@ -90297,7 +90845,7 @@ var WatchObject = class extends DurableObject9 {
         await (checkpoint.nextAt === null ? transaction.deleteAlarm() : transaction.setAlarm(checkpoint.nextAt));
       });
     }),
-    seen: (cursor) => Effect89.promise(
+    seen: (cursor) => Effect91.promise(
       async () => await this.storage.get(`cursor:${cursor}`) !== void 0
     ),
     check: (watch2) => {
@@ -90305,7 +90853,7 @@ var WatchObject = class extends DurableObject9 {
       if (condition.type === "http") {
         return checkHttp(condition, this.env.MISCHIEF_WATCH_HTTP_HOSTS, fetch);
       }
-      return Effect89.tryPromise({
+      return Effect91.tryPromise({
         catch: () => null,
         try: async () => {
           const entry3 = await this.env.PEON_TEMPLATES.getByName(
@@ -90322,11 +90870,11 @@ var WatchObject = class extends DurableObject9 {
           );
         }
       }).pipe(
-        Effect89.orElseSucceed(() => null),
-        Effect89.flatMap((observation) => checkPeon(condition, observation))
+        Effect91.orElseSucceed(() => null),
+        Effect91.flatMap((observation) => checkPeon(condition, observation))
       );
     },
-    reserve: (name, at, key) => Effect89.promise(async () => {
+    reserve: (name, at, key) => Effect91.promise(async () => {
       const binding = this.env.WATCH;
       if (binding === void 0) {
         throw new Error("Bind WATCH before retrying this alarm.");
@@ -90336,7 +90884,7 @@ var WatchObject = class extends DurableObject9 {
     }),
     seal: (mail) => postboxCall(
       async () => await this.env.POSTBOX.getByName(POSTBOX_NAME).sealWatch(mail)
-    ).pipe(Effect89.map(({ envelope }) => envelope)),
+    ).pipe(Effect91.map(({ envelope }) => envelope)),
     send: (delivery, envelope, deadline) => postboxCall(
       async () => await this.env.POSTBOX.getByName(POSTBOX_NAME).sendWatch(
         delivery.name,
@@ -90344,7 +90892,7 @@ var WatchObject = class extends DurableObject9 {
         delivery.wake,
         deadline
       )
-    ).pipe(Effect89.map(({ verdict }) => verdict))
+    ).pipe(Effect91.map(({ verdict }) => verdict))
   });
   async arm(watchId, owner, definition) {
     return await reply(
@@ -90352,7 +90900,7 @@ var WatchObject = class extends DurableObject9 {
         this.engine.arm(
           watchId,
           owner,
-          Schema124.decodeSync(WatchDefinition)(definition)
+          Schema127.decodeSync(WatchDefinition)(definition)
         )
       )
     );
@@ -90364,7 +90912,7 @@ var WatchObject = class extends DurableObject9 {
     return await reply(this.lock.withPermit(this.engine.stop(owner, state3)));
   }
   async summary() {
-    return await Effect89.runPromise(this.engine.summary);
+    return await Effect91.runPromise(this.engine.summary);
   }
   async register(watchId) {
     await this.storage.put(`id:${watchId}`, true);
@@ -90392,7 +90940,7 @@ var WatchObject = class extends DurableObject9 {
     });
   }
   async alarm() {
-    await Effect89.runPromise(this.lock.withPermit(this.engine.alarm));
+    await Effect91.runPromise(this.lock.withPermit(this.engine.alarm));
   }
 };
 var watchUnavailable = () => watchRefusal(
@@ -90401,21 +90949,21 @@ var watchUnavailable = () => watchRefusal(
 );
 
 // src/worker-handler.ts
-import { Effect as Effect99, Layer as Layer41, Option as Option76, Result as Result15, Schema as Schema134 } from "effect";
+import { Effect as Effect103, Layer as Layer43, Option as Option78, Result as Result16, Schema as Schema138 } from "effect";
 
 // src/desk-waker-http.ts
-import { Effect as Effect90, Layer as Layer36, Option as Option69, Schema as Schema125 } from "effect";
+import { Effect as Effect93, Layer as Layer36, Option as Option71, Schema as Schema128 } from "effect";
 import { HttpRouter as HttpRouter3, HttpServer as HttpServer3 } from "effect/http";
 import { HttpApiBuilder as HttpApiBuilder4 } from "effect/http-api";
-var InspectFailed = class extends Schema125.TaggedError()("InspectDeskWakeFailed", {
-  reason: Schema125.String
+var InspectFailed = class extends Schema128.TaggedError()("InspectDeskWakeFailed", {
+  reason: Schema128.String
 }) {
 };
 var inspectDeskWake = defineContract("inspectDeskWake", {
   annotations: { idempotent: true, readOnly: true },
   description: "Read the desk wake state, last message, attempts and next alarm",
   failure: InspectFailed,
-  input: Schema125.Struct({ name: DeskName }),
+  input: Schema128.Struct({ name: DeskName }),
   output: DeskInspection
 });
 var serveDeskWake = async (request2, env, issuer, fleetName) => {
@@ -90429,10 +90977,10 @@ var serveDeskWake = async (request2, env, issuer, fleetName) => {
     );
   }
   if (fleetName !== void 0) {
-    const input = Schema125.decodeUnknownOption(
-      Schema125.fromJsonString(inspectDeskWake.input)
+    const input = Schema128.decodeUnknownOption(
+      Schema128.fromJsonString(inspectDeskWake.input)
     )(await request2.clone().text());
-    if (Option69.isNone(input) || input.value.name !== fleetName) {
+    if (Option71.isNone(input) || input.value.name !== fleetName) {
       return Response.json(
         {
           error: "Fleet callers can inspect only their own desk wake state. Pass your own Rat King desk name and retry."
@@ -90451,7 +90999,7 @@ var serveDeskWake = async (request2, env, issuer, fleetName) => {
   const http5 = toHttpApi("Mischief desk wakes", [
     implement(
       inspectDeskWake,
-      ({ name }) => Effect90.tryPromise({
+      ({ name }) => Effect93.tryPromise({
         catch: () => new InspectFailed({
           reason: "DeskWaker did not answer. Check the celld journal and retry inspectDeskWake."
         }),
@@ -90474,11 +91022,11 @@ var serveDeskWake = async (request2, env, issuer, fleetName) => {
 };
 
 // src/fleet-defaults.ts
-import { Option as Option71, Schema as Schema127 } from "effect";
+import { Option as Option73, Schema as Schema130 } from "effect";
 
 // src/schedule-address.ts
-import { Option as Option70, Schema as Schema126 } from "effect";
-var ScheduleCapability = Schema126.Literals([
+import { Option as Option72, Schema as Schema129 } from "effect";
+var ScheduleCapability = Schema129.Literals([
   "createSchedule",
   "inspectSchedule",
   "completeSchedule"
@@ -90486,21 +91034,21 @@ var ScheduleCapability = Schema126.Literals([
 var SCHEDULE_CAPABILITIES = new Set(
   ScheduleCapability.literals
 );
-var decodeAddress = Schema126.decodeUnknownOption(
-  Schema126.fromJsonString(
-    Schema126.Struct({ scheduleId: Schema126.optionalKey(Schema126.String) })
+var decodeAddress = Schema129.decodeUnknownOption(
+  Schema129.fromJsonString(
+    Schema129.Struct({ scheduleId: Schema129.optionalKey(Schema129.String) })
   )
 );
 var scheduleIdOf = (body) => decodeAddress(body).pipe(
-  Option70.flatMap(({ scheduleId: scheduleId2 }) => Option70.fromUndefinedOr(scheduleId2)),
-  Option70.filter((scheduleId2) => scheduleId2 !== "")
+  Option72.flatMap(({ scheduleId: scheduleId2 }) => Option72.fromUndefinedOr(scheduleId2)),
+  Option72.filter((scheduleId2) => scheduleId2 !== "")
 );
 var NO_SCHEDULE_ID = "this request names no schedule. createSchedule, inspectSchedule and completeSchedule each take a JSON body with scheduleId; add it and send the request again. GET /openapi.json lists every capability";
 
 // src/fleet-defaults.ts
-var DocumentCapability = Schema127.Union([
+var DocumentCapability = Schema130.Union([
   ScheduleCapability,
-  Schema127.Literals([
+  Schema130.Literals([
     "submitPlan",
     "inspectRun",
     "answerRun",
@@ -90512,11 +91060,11 @@ var DocumentCapability = Schema127.Union([
     "openApi"
   ])
 ]);
-var FleetDefaults = Schema127.fromJsonString(
-  Schema127.Struct({
-    everyone: Schema127.Array(DocumentCapability),
-    desks: Schema127.Array(
-      Schema127.Literals([
+var FleetDefaults = Schema130.fromJsonString(
+  Schema130.Struct({
+    everyone: Schema130.Array(DocumentCapability),
+    desks: Schema130.Array(
+      Schema130.Literals([
         "armWatch",
         "listWatches",
         "inspectWatch",
@@ -90539,345 +91087,43 @@ var DEFAULT_FLEET_GRANTS = JSON.stringify({
 });
 var DEFAULT_ADMISSION_RESERVED_NAMES = "claude-bridge-owner,cliproxy-owner,joel-iphone,mailbox,operator,pennywise-owner,rubicon-fitness-owner,servo,ship,switchboard,titan";
 var DESK2 = /^[a-z0-9-]+\/(?:[a-z0-9-]+-)?desk[0-9]*$/u;
-var fleetGrants = (config, name) => Schema127.decodeOption(FleetDefaults)(
+var fleetGrants = (config, name) => Schema130.decodeOption(FleetDefaults)(
   config === void 0 || config === "" ? DEFAULT_FLEET_GRANTS : config,
   {
     onExcessProperty: "error"
   }
 ).pipe(
-  Option71.map(
+  Option73.map(
     ({ everyone, desks }) => new Set(DESK2.test(name) ? [...everyone, ...desks] : everyone)
   )
 );
 
-// src/fleet-resolver.ts
-import { Effect as Effect91, Option as Option72 } from "effect";
-
-// src/ephemeral-name.ts
-var PROBE_OR_CANARY = /(?:^|[/_-])(?:probe|canary)(?:$|[/_-])/iu;
-var PI_SESSION = /(?:^|\/)pi-(?:[0-9a-hjkmnp-tv-z]{26}|[0-9a-f]{8,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{5,12})$/iu;
-var ephemeralClass = (name) => {
-  if (PROBE_OR_CANARY.test(name)) {
-    return "probe/canary";
-  }
-  return PI_SESSION.test(name) ? "session" : void 0;
-};
-
-// src/fleet-resolver.ts
-var fleetRefusal = (status, reason, busy2 = false, code, retryAfter) => new ServiceAuthFailure2({
-  error: code ?? (busy2 ? "FleetAdmissionBusy" : refusalCode(status)),
-  message: `${reason}. ${retryGuide(status)}.`,
-  response: retryAfter === void 0 ? {} : { retryAfter },
-  status
-});
-var refusalCode = (status) => status === 503 ? "FleetAdmissionUnavailable" : "FleetAdmissionRefused";
-var retryGuide = (status) => status === 503 ? "Wait, then retry with a fresh signed request" : "Use a registered, non-ephemeral fleet identity and retry with a fresh signed request";
-var refused2 = (name, status, reason, source, code, retryAfter) => Effect91.logInfo("Fleet caller refused").pipe(
-  Effect91.annotateLogs({ name, reason, source }),
-  Effect91.andThen(
-    Effect91.fail(
-      fleetRefusal(status, reason, source === "busy", code, retryAfter)
-    )
-  )
-);
-var needsExplicitEntry = (name, env) => {
-  const canonical3 = reservedAlias(name);
-  return canonical3 === "mischief/worker" || [
-    DEFAULT_ADMISSION_RESERVED_NAMES,
-    env.MISCHIEF_ADMISSION_RESERVED_NAMES,
-    env.MISCHIEF_HOLD_ALARM_TO
-  ].some(
-    (names3) => names3?.split(",").some((target) => reservedAlias(target.trim()) === canonical3) === true
-  );
-};
-var fleetResolver = (env, callers, onResolved, refresh) => documentResolver2(
-  Effect91.fn("FleetAdmission.resolve")(function* resolve2(did2) {
-    const listed = callers.find(({ id }) => id === did2);
-    const name = callerName(did2);
-    if (listed !== void 0 || Option72.isNone(name)) {
-      return listed;
-    }
-    if (ephemeralClass(name.value) !== void 0) {
-      return yield* refused2(
-        name.value,
-        401,
-        "ephemeral names are not admitted",
-        "name"
-      );
-    }
-    if (needsExplicitEntry(name.value, env)) {
-      return yield* refused2(
-        name.value,
-        401,
-        "operator names need an explicit caller entry",
-        "name"
-      );
-    }
-    if (!did2.endsWith(".pi.ratking-fleet.invalid") || !name.value.includes("/")) {
-      return yield* refused2(
-        name.value,
-        401,
-        "fleet admission requires a project and row in the Rat King Pi DID template",
-        "name"
-      );
-    }
-    const directory = env.FLEET_DIRECTORY;
-    if (directory === void 0) {
-      return yield* refused2(
-        name.value,
-        503,
-        "Mischief's fleet directory is not bound",
-        "binding"
-      );
-    }
-    const result = yield* Effect91.tryPromise({
-      catch: () => fleetRefusal(503, "Mischief's fleet directory did not answer"),
-      try: async () => await directory.getByName(FLEET_DIRECTORY).peer(did2, name.value, refresh)
-    }).pipe(
-      Effect91.timeoutOrElse({
-        duration: 7e3,
-        orElse: () => fleetRefusal(503, "Mischief's fleet directory timed out")
-      }),
-      Effect91.tapError(
-        () => Effect91.logInfo("Fleet caller refused").pipe(
-          Effect91.annotateLogs({
-            name: name.value,
-            reason: "directory unavailable",
-            source: "binding"
-          })
-        )
-      )
-    );
-    if ("status" in result.peer) {
-      return yield* refused2(
-        name.value,
-        result.peer.status,
-        result.peer.reason,
-        result.source,
-        result.peer.code,
-        result.peer.retryAfter
-      );
-    }
-    yield* Effect91.logInfo("Fleet caller document resolved").pipe(
-      Effect91.annotateLogs({ name: name.value, source: result.source })
-    );
-    const { confirm } = result;
-    onResolved({
-      name: name.value,
-      cachedFor: result.cachedFor,
-      confirmKey: confirm === void 0 ? void 0 : async () => {
-        await directory.getByName(FLEET_DIRECTORY).authenticated(did2, confirm);
-      }
-    });
-    return result.peer.document;
-  })
-);
-
-// src/peon-http.ts
-import { Clock as Clock18, Effect as Effect93, Layer as Layer37, Schema as Schema128 } from "effect";
+// src/fleet-evidence-http.ts
+import { Effect as Effect96, Layer as Layer38, Result as Result15, Schema as Schema134 } from "effect";
 import { HttpRouter as HttpRouter4, HttpServer as HttpServer4 } from "effect/http";
 import { HttpApiBuilder as HttpApiBuilder5 } from "effect/http-api";
-var peonCommandRpc = (operation) => peonRpc(operation).pipe(
-  Effect93.flatMap(
-    (reply2) => "refusal" in reply2 ? Effect93.fail(new PeonRefused(reply2.refusal)) : Effect93.succeed(reply2)
-  )
-);
-var peonServices = (env, owner) => {
-  const registry = () => env.PEON_TEMPLATES.getByName(PEON_REGISTRY);
-  const entryFor = Effect93.fn("Peon.entryFor")(function* entryFor2(id) {
-    const entry3 = yield* peonRpc(async () => await registry().lookup(id));
-    if (entry3 === null || entry3.owner !== owner) {
-      return yield* new PeonRefused({
-        reason: `Unknown peon ${id} for this caller; returning a foreign workspace would expose private work. Call listPeons, or spawnPeon with a fresh id.`
-      });
-    }
-    return entry3;
-  });
-  const owned = Effect93.fn("Peon.owned")(function* owned2(id) {
-    const entry3 = yield* entryFor(id);
-    if (entry3.state === "destroyed") {
-      return yield* new PeonRefused({
-        reason: `Peon ${id} was destroyed at ${entry3.destroyedAt}; its tombstone names template ${entry3.template.name}@${entry3.template.version}. Call spawnPeon with a new id; destroyed ids cannot be reused.`
-      });
-    }
-    return env.PEON.getByName(id);
-  });
-  const command = Effect93.fn("Peon.command")(function* command2(kind, input) {
-    const object2 = yield* owned(input.peonId);
-    const requestId3 = input.requestId ?? (yield* freshPeonId);
-    return yield* peonCommandRpc(
-      async () => await object2.command(
-        kind,
-        requestId3,
-        input.text,
-        void 0,
-        owner,
-        input
-      )
-    );
-  });
-  return Peons.of({
-    clonePeon: (input) => Effect93.gen(function* clone2() {
-      const object2 = yield* owned(input.peonId);
-      const requestId3 = input.requestId ?? (yield* freshPeonId);
-      const hash = yield* hashPeonText(
-        JSON.stringify([owner, input.peonId, requestId3])
-      );
-      const newPeonId = input.newPeonId ?? `clone-${hash.slice(0, 32)}`;
-      if (newPeonId === input.peonId) {
-        return yield* new PeonRefused({
-          reason: `Peon ${input.peonId} cannot clone into its own id; copying over it would corrupt its workspace. Retry clonePeon with a different newPeonId.`
-        });
-      }
-      return yield* peonCommandRpc(
-        async () => await object2.command("clone", requestId3, void 0, newPeonId)
-      );
-    }),
-    destroyPeon: (input) => Effect93.gen(function* destroy() {
-      const entry3 = yield* entryFor(input.peonId);
-      if (entry3.state === "destroyed") {
-        return yield* Schema128.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
-          Effect93.orDie
-        );
-      }
-      return yield* command("destroy", input);
-    }),
-    hibernatePeon: (input) => command("hibernate", input),
-    inspectPeon: ({ peonId }) => Effect93.gen(function* inspect() {
-      const entry3 = yield* entryFor(peonId);
-      if (entry3.state === "destroyed") {
-        return yield* Schema128.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
-          Effect93.orDie
-        );
-      }
-      return yield* peonRpc(
-        async () => await env.PEON.getByName(peonId).inspect()
-      );
-    }),
-    listPeonTemplates: (input) => peonRpc(async () => await registry().templates(input)),
-    listPeons: (input) => peonRpc(async () => await registry().list(input, owner)),
-    promptPeon: (input) => command("prompt", input),
-    resumePeon: (input) => command("resume", input),
-    savePeonTemplate: (input) => peonRpc(async () => await registry().save(input)),
-    spawnPeon: (input) => Effect93.gen(function* spawn() {
-      const version = yield* peonRpc(
-        async () => await registry().resolve(peonTemplateReference(input.template))
-      );
-      const template = yield* mergePeonTemplate(
-        version.template,
-        input.overrides ?? {}
-      );
-      yield* assertPeonSpawnable(template);
-      const peonId = input.peonId ?? (yield* freshPeonId);
-      const now = yield* Clock18.currentTimeMillis;
-      const entry3 = {
-        creationKey: `spawn/${peonId}`,
-        owner,
-        peonId,
-        state: "spawned",
-        template: { name: version.name, version: version.version },
-        updatedAt: now
-      };
-      yield* peonRpc(async () => await registry().claim(entry3));
-      return yield* peonRpc(
-        async () => await env.PEON.getByName(peonId).initialize(entry3, template)
-      );
-    }),
-    suspendPeon: (input) => command("suspend", input),
-    tailPeon: (input) => Effect93.gen(function* tail() {
-      const { peonId } = input;
-      const entry3 = yield* peonRpc(
-        async () => await registry().lookup(peonId)
-      );
-      if (entry3 === null) {
-        return yield* new PeonTailNotFound({
-          reason: "No peon record exists for this id. Call listPeons and retry tailPeon with an existing id."
-        });
-      }
-      if (entry3.owner !== owner) {
-        return yield* new PeonTailForbidden({
-          reason: "Only the owner can view a peon's session activity. Call listPeons to find a peon you own."
-        });
-      }
-      if (entry3.state === "destroyed") {
-        return {
-          peonId,
-          state: entry3.state,
-          lastTurn: null,
-          reason: "destroyed",
-          status: "not-live"
-        };
-      }
-      const { lastTurn, state: state3 } = yield* peonRpc(
-        async () => await env.PEON.getByName(peonId).tailContext()
-      );
-      if (state3 === "hibernated" || state3 === "destroyed") {
-        return { peonId, state: state3, lastTurn, reason: state3, status: "not-live" };
-      }
-      const page3 = yield* fetchPeonTail(env, input);
-      return { ...page3, peonId, state: state3, lastTurn };
-    })
-  });
-};
-var http2 = toHttpApi("Mischief peons", peonCapabilities);
-var peonHttp = (env, owner) => HttpRouter4.toWebHandler(
-  HttpApiBuilder5.layer(http2.api).pipe(
-    Layer37.provide(http2.layer),
-    Layer37.provide(
-      Layer37.merge(
-        Layer37.succeed(Peons, peonServices(env, owner)),
-        HttpServer4.layerServices
-      )
-    )
-  ),
-  { disableLogger: true }
-);
-var servePeon = async (request2, env, owner, capability) => {
-  if (env.MISCHIEF_PEON_BOXES !== "on" || (env.MISCHIEF_BOX_URL ?? "") === "" || (env.MISCHIEF_BOX_KEY ?? "") === "") {
-    return Response.json(
-      {
-        error: "Peon boxes are off or unwired; starting a box would bypass host authorization. Ask the desk to set MISCHIEF_PEON_BOXES=on, MISCHIEF_BOX_URL and MISCHIEF_BOX_KEY, then retry spawnPeon."
-      },
-      { status: 503 }
-    );
-  }
-  if (!peonGranted(env.MISCHIEF_PEON_GRANTS, owner, capability)) {
-    return Response.json(
-      {
-        error: `Caller ${owner} has no ${capability} grant; full-tool boxes can write workspaces. Ask the desk to add this capability to mischief.peonCapabilities in callers.json, then retry.`
-      },
-      { status: 403 }
-    );
-  }
-  const { handler, dispose } = peonHttp(env, owner);
-  try {
-    return await handler(request2);
-  } finally {
-    await dispose();
-  }
-};
 
 // src/replay-ledger.ts
-import { Effect as Effect95, Layer as Layer38 } from "effect";
+import { Effect as Effect95, Layer as Layer37 } from "effect";
 
 // src/service-auth.ts
-import { Clock as Clock19, Data as Data11, Effect as Effect94, Option as Option73, Schema as Schema130 } from "effect";
+import { Clock as Clock20, Data as Data11, Effect as Effect94, Option as Option74, Schema as Schema133 } from "effect";
 
 // src/auth-refused.ts
-import { Schema as Schema129 } from "effect";
-var FleetRefusalCodeSchema = Schema129.Literals([
+import { Schema as Schema131 } from "effect";
+var FleetRefusalCodeSchema = Schema131.Literals([
   "NotRegistered",
   "FleetDirectoryUnconfirmed",
   "FleetKeyRefreshCoolingDown"
 ]);
-var RetryAfterSeconds = Schema129.Int.check(Schema129.isGreaterThan(0));
-var AuthRefused = class extends Schema129.TaggedError()(
+var RetryAfterSeconds = Schema131.Int.check(Schema131.isGreaterThan(0));
+var AuthRefused = class extends Schema131.TaggedError()(
   "AuthRefused",
   {
-    reason: Schema129.String,
-    code: Schema129.optionalKey(FleetRefusalCodeSchema),
-    unavailable: Schema129.optionalKey(Schema129.Boolean),
-    retryAfter: Schema129.optional(RetryAfterSeconds)
+    reason: Schema131.String,
+    code: Schema131.optionalKey(FleetRefusalCodeSchema),
+    unavailable: Schema131.optionalKey(Schema131.Boolean),
+    retryAfter: Schema131.optional(RetryAfterSeconds)
   }
 ) {
 };
@@ -90888,15 +91134,15 @@ var CachedKeyRejected = class extends Data11.TaggedError("CachedKeyRejected") {
 var NSID_PREFIX = "sh.mschf.mischief.";
 var SKEW_SECONDS = 5;
 var MINT = `Mint a fresh Rat King service token with serviceToken from @rat-king/mailbox-client/auth (ES256, signed with your DID's #atproto key): iss your DID, aud the host's audience, lxm ${NSID_PREFIX}<capability>, a unique jti of at least 16 characters, iat now and exp at most 60 seconds later. Send it as Authorization: Bearer <token>. If your DID is not on the host's allowlist, ask the Mischief operator to add your DID document.`;
-var RetryHint = Schema130.Struct({ retryAfter: RetryAfterSeconds });
+var RetryHint = Schema133.Struct({ retryAfter: RetryAfterSeconds });
 var serviceAuthRefusal = (request2, verifying, failure6) => {
-  const fleetCode = Schema130.decodeUnknownOption(FleetRefusalCodeSchema)(
+  const fleetCode = Schema133.decodeUnknownOption(FleetRefusalCodeSchema)(
     failure6.error
   );
-  const retryAfter = failure6.status === 503 ? Option73.getOrUndefined(
-    Schema130.decodeUnknownOption(RetryHint)(failure6.response)
+  const retryAfter = failure6.status === 503 ? Option74.getOrUndefined(
+    Schema133.decodeUnknownOption(RetryHint)(failure6.response)
   )?.retryAfter : void 0;
-  if (Option73.isSome(fleetCode)) {
+  if (Option74.isSome(fleetCode)) {
     return new AuthRefused({
       code: fleetCode.value,
       reason: failure6.message ?? failure6.error,
@@ -90918,7 +91164,7 @@ var serviceAuthRefusal = (request2, verifying, failure6) => {
 };
 var authenticate = Effect94.fn("Mischief.authenticate")(
   function* authenticate2(request2) {
-    const now = yield* Clock19.currentTimeMillis;
+    const now = yield* Clock20.currentTimeMillis;
     let verifying = false;
     return yield* authenticateClaims3({
       audience: request2.audience,
@@ -90964,7 +91210,7 @@ var READ_ONLY = new Set(
     "openApi"
   ].map((name) => `${NSID_PREFIX}${name}`)
 );
-var replayLedger = (ledgerFor, readOnly) => Layer38.succeed(
+var replayLedger = (ledgerFor, readOnly) => Layer37.succeed(
   ReplayAuthority2,
   ReplayAuthority2.of({
     consume: (claims, now) => Effect95.tryPromise({
@@ -90995,48 +91241,569 @@ var replayLedger = (ledgerFor, readOnly) => Layer38.succeed(
   })
 );
 
+// src/fleet-evidence-http.ts
+var LookupEvidenceConflict = class extends Schema134.TaggedError()(
+  "LookupEvidenceConflict",
+  {
+    code: Schema134.Literals([
+      "LookupEvidenceWindowActive",
+      "LookupEvidenceNotPrepared",
+      "LookupArmRefused",
+      "LookupEvidenceAdmissionOff"
+    ]),
+    reason: Schema134.String
+  },
+  { httpApiStatus: 409 }
+) {
+};
+var LookupEvidenceNotFound = Schema134.TaggedStruct("LookupEvidenceNotFound", {
+  reason: Schema134.String
+}).annotate({ httpApiStatus: 404 });
+var LookupEvidenceUnavailable = Schema134.TaggedStruct(
+  "LookupEvidenceUnavailable",
+  { reason: Schema134.String }
+).annotate({ httpApiStatus: 503 });
+var controlConflict = Schema134.Union([
+  LookupEvidenceConflict,
+  LookupEvidenceUnavailable
+]);
+var controlMissing = Schema134.Union([
+  LookupEvidenceNotFound,
+  LookupEvidenceUnavailable
+]);
+var exactWindow = Schema134.Struct({ correlationId: LookupCorrelationId });
+var prepareFleetLookupEvidence = defineContract(
+  "prepareFleetLookupEvidence",
+  {
+    description: "Generate the opaque ID for one private lookup evidence window",
+    failure: controlConflict,
+    input: Schema134.Struct({}),
+    output: Schema134.Struct({
+      correlationId: LookupCorrelationId,
+      serviceDid: Schema134.String
+    })
+  }
+);
+var activateFleetLookupEvidence = defineContract(
+  "activateFleetLookupEvidence",
+  {
+    description: "Activate a privately prepared lookup window from a Rat King arm grant",
+    failure: controlConflict,
+    input: Schema134.Struct({ arm: SignedLookupArm, fixture: ArmedFixtureSchema }),
+    output: Schema134.Struct({ active: Schema134.Literal(true) })
+  }
+);
+var inspectFleetLookupEvidence = defineContract(
+  "inspectFleetLookupEvidence",
+  {
+    annotations: { idempotent: true, readOnly: true },
+    description: "Read up to two completed lookup records for one private in-memory window. Eviction or restart loses the window; a missing read is inconclusive.",
+    failure: controlMissing,
+    input: exactWindow,
+    output: LookupEvidenceInspection
+  }
+);
+var closeFleetLookupEvidence = defineContract("closeFleetLookupEvidence", {
+  annotations: { idempotent: true },
+  description: "Stop capturing lookup evidence for one exact window",
+  failure: controlMissing,
+  input: exactWindow,
+  output: Schema134.Struct({ closed: Schema134.Literal(true) })
+});
+var fleetEvidenceNames = /* @__PURE__ */ new Set([
+  prepareFleetLookupEvidence.name,
+  activateFleetLookupEvidence.name,
+  inspectFleetLookupEvidence.name,
+  closeFleetLookupEvidence.name
+]);
+var privateRefusal = (error, reason) => Response.json(
+  { error, reason },
+  { headers: { "Cache-Control": "no-store" }, status: 403 }
+);
+var runControl = (task) => Effect96.tryPromise({
+  catch: () => LookupEvidenceUnavailable.make({
+    reason: "Fleet Directory did not answer. Check its binding, then retry with a fresh signed request."
+  }),
+  try: task
+});
+var notFound = () => LookupEvidenceNotFound.make({
+  reason: "No evidence window matches this ID. Check the exact ID; if Fleet Directory restarted, prepare a fresh window instead."
+});
+var activationRefusal = {
+  LookupArmRefused: "Install a valid matching Rat King arm for the prepared ID, signing DID, operator key and pinned Issuer, with at most 30 minutes left, then retry.",
+  LookupEvidenceAdmissionOff: "Fleet admission is off. Ask the Mischief desk to enable it before activating evidence.",
+  LookupEvidenceNotPrepared: "No window is prepared for this activation, or it was already activated. Close any active window before preparing another ID."
+};
+var serveControls = async (request2, stub, serviceDid) => {
+  const http5 = toHttpApi("Private fleet lookup evidence", [
+    implement(
+      prepareFleetLookupEvidence,
+      () => runControl(async () => await stub.prepareLookupEvidence()).pipe(
+        Effect96.flatMap(
+          (correlationId) => correlationId === null ? new LookupEvidenceConflict({
+            code: "LookupEvidenceWindowActive",
+            reason: "A lookup evidence window is active. Close it by ID or wait for expiry before preparing another."
+          }) : Effect96.succeed({ correlationId, serviceDid })
+        )
+      )
+    ),
+    implement(
+      activateFleetLookupEvidence,
+      ({ arm, fixture }) => runControl(
+        async () => await stub.activateLookupEvidence(arm, fixture)
+      ).pipe(
+        Effect96.flatMap(
+          (outcome) => outcome === "active" ? Effect96.succeed({ active: true }) : new LookupEvidenceConflict({
+            code: outcome,
+            reason: activationRefusal[outcome]
+          })
+        )
+      )
+    ),
+    implement(
+      inspectFleetLookupEvidence,
+      ({ correlationId }) => runControl(
+        async () => await stub.inspectLookupEvidence(correlationId)
+      ).pipe(Effect96.filterOrFail((result) => result !== null, notFound))
+    ),
+    implement(
+      closeFleetLookupEvidence,
+      ({ correlationId }) => runControl(
+        async () => await stub.closeFleetLookupEvidence(correlationId)
+      ).pipe(
+        Effect96.filterOrFail((closed) => closed, notFound),
+        Effect96.as({ closed: true })
+      )
+    )
+  ]);
+  const { dispose, handler } = HttpRouter4.toWebHandler(
+    HttpApiBuilder5.layer(http5.api).pipe(
+      Layer38.provide(http5.layer),
+      Layer38.provide(HttpServer4.layerServices)
+    ),
+    { disableLogger: true }
+  );
+  try {
+    const response = await handler(request2);
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  } finally {
+    await dispose();
+  }
+};
+var serveFleetEvidence = async (request2, env, capability) => {
+  if ((env.MISCHIEF_ARM_OPERATOR?.trim() ?? "") === "" || (env.MISCHIEF_LOOKUP_ISSUER_COMMIT?.trim() ?? "") === "") {
+    return null;
+  }
+  const verified2 = await Effect96.runPromise(
+    authenticate({
+      audience: `${env.MISCHIEF_DID ?? ""}#mischief`,
+      authorization: request2.headers.get("authorization"),
+      lxm: `${NSID_PREFIX}${capability}`
+    }).pipe(
+      Effect96.provide(
+        Layer38.merge(
+          staticResolver2(lookupOperatorDocuments(env)),
+          replayLedger(
+            (issuer) => env.SERVICE_TOKENS.getByName(issuer),
+            /* @__PURE__ */ new Set()
+          )
+        )
+      ),
+      Effect96.result
+    )
+  );
+  if (Result15.isFailure(verified2) || verified2.success.iss !== LOOKUP_OPERATOR_DID || env.MISCHIEF_DID === void 0 || env.MISCHIEF_DID === "") {
+    return null;
+  }
+  const operator = lookupOperatorConfig(env);
+  const directory = env.FLEET_DIRECTORY;
+  if ("error" in operator && operator.error === "LookupEvidenceWrongOperator") {
+    return privateRefusal(
+      operator.error,
+      "Set MISCHIEF_ARM_OPERATOR to the existing Rat King fleet operator DID and retry."
+    );
+  }
+  if ("error" in operator || directory === void 0) {
+    return privateRefusal(
+      "LookupEvidenceNotConfigured",
+      "Configure the lookup operator, pin the Issuer commit, and bind Fleet Directory before retrying."
+    );
+  }
+  return await serveControls(
+    request2,
+    directory.getByName(FLEET_DIRECTORY),
+    operator.serviceDid
+  );
+};
+
+// src/fleet-resolver.ts
+import { Clock as Clock21, Effect as Effect97, Function as Function2, Option as Option75 } from "effect";
+
+// src/ephemeral-name.ts
+var PROBE_OR_CANARY = /(?:^|[/_-])(?:probe|canary)(?:$|[/_-])/iu;
+var PI_SESSION = /(?:^|\/)pi-(?:[0-9a-hjkmnp-tv-z]{26}|[0-9a-f]{8,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{5,12})$/iu;
+var ephemeralClass = (name) => {
+  if (PROBE_OR_CANARY.test(name)) {
+    return "probe/canary";
+  }
+  return PI_SESSION.test(name) ? "session" : void 0;
+};
+
+// src/fleet-resolver.ts
+var fleetRefusal = (status, reason, busy2 = false, code, retryAfter) => new ServiceAuthFailure2({
+  error: code ?? (busy2 ? "FleetAdmissionBusy" : refusalCode(status)),
+  message: `${reason}. ${retryGuide(status)}.`,
+  response: retryAfter === void 0 ? {} : { retryAfter },
+  status
+});
+var refusalCode = (status) => status === 503 ? "FleetAdmissionUnavailable" : "FleetAdmissionRefused";
+var retryGuide = (status) => status === 503 ? "Wait, then retry with a fresh signed request" : "Use a registered, non-ephemeral fleet identity and retry with a fresh signed request";
+var refused2 = (name, status, reason, source, code, retryAfter) => Effect97.logInfo("Fleet caller refused").pipe(
+  Effect97.annotateLogs({ name, reason, source }),
+  Effect97.andThen(
+    Effect97.fail(
+      fleetRefusal(status, reason, source === "busy", code, retryAfter)
+    )
+  )
+);
+var needsExplicitEntry = (name, env) => {
+  const canonical3 = reservedAlias(name);
+  return canonical3 === "mischief/worker" || [
+    DEFAULT_ADMISSION_RESERVED_NAMES,
+    env.MISCHIEF_ADMISSION_RESERVED_NAMES,
+    env.MISCHIEF_HOLD_ALARM_TO
+  ].some(
+    (names3) => names3?.split(",").some((target) => reservedAlias(target.trim()) === canonical3) === true
+  );
+};
+var fleetResolver = (env, callers, onResolved, digest, background, refresh) => documentResolver2(
+  Effect97.fn("FleetAdmission.resolve")(function* resolve2(did2) {
+    const listed = callers.find(({ id }) => id === did2);
+    const name = callerName(did2);
+    if (listed !== void 0 || Option75.isNone(name)) {
+      return listed;
+    }
+    if (ephemeralClass(name.value) !== void 0) {
+      return yield* refused2(
+        name.value,
+        401,
+        "ephemeral names are not admitted",
+        "name"
+      );
+    }
+    if (needsExplicitEntry(name.value, env)) {
+      return yield* refused2(
+        name.value,
+        401,
+        "operator names need an explicit caller entry",
+        "name"
+      );
+    }
+    if (!did2.endsWith(".pi.ratking-fleet.invalid") || !name.value.includes("/")) {
+      return yield* refused2(
+        name.value,
+        401,
+        "fleet admission requires a project and row in the Rat King Pi DID template",
+        "name"
+      );
+    }
+    const directory = env.FLEET_DIRECTORY;
+    if (directory === void 0) {
+      return yield* refused2(
+        name.value,
+        503,
+        "Mischief's fleet directory is not bound",
+        "binding"
+      );
+    }
+    const clock = yield* Clock21.Clock;
+    const result = yield* fixtureLookupBeforeDeadline(
+      async (signal) => await peerWithFixtureBinding(
+        directory.getByName(FLEET_DIRECTORY),
+        did2,
+        name.value,
+        refresh,
+        digest,
+        () => clock.currentTimeMillisUnsafe(),
+        signal
+      ),
+      () => fleetRefusal(503, "Mischief's fleet directory did not answer"),
+      () => fleetRefusal(503, "Mischief's fleet directory timed out")
+    ).pipe(
+      Effect97.tapError(
+        () => Effect97.logInfo("Fleet caller refused").pipe(
+          Effect97.annotateLogs({
+            name: name.value,
+            reason: "directory unavailable",
+            source: "binding"
+          })
+        )
+      )
+    );
+    if (result.confirmEvidence !== void 0) {
+      const confirmation = result.confirmEvidence().catch(Function2.constVoid);
+      yield* Effect97.tryPromise(async () => {
+        await background(confirmation);
+      }).pipe(
+        Effect97.catch(
+          () => Effect97.logWarning(
+            "Lookup evidence confirmation could not be scheduled"
+          )
+        )
+      );
+    }
+    if ("status" in result.peer) {
+      return yield* refused2(
+        name.value,
+        result.peer.status,
+        result.peer.reason,
+        result.source,
+        result.peer.code,
+        result.peer.retryAfter
+      );
+    }
+    yield* Effect97.logInfo("Fleet caller document resolved").pipe(
+      Effect97.annotateLogs({ name: name.value, source: result.source })
+    );
+    const { confirm } = result;
+    onResolved({
+      name: name.value,
+      cachedFor: result.cachedFor,
+      confirmKey: confirm === void 0 ? void 0 : async () => {
+        await directory.getByName(FLEET_DIRECTORY).authenticated(did2, confirm);
+      }
+    });
+    return result.peer.document;
+  })
+);
+
+// src/peon-http.ts
+import { Clock as Clock23, Effect as Effect98, Layer as Layer39, Schema as Schema135 } from "effect";
+import { HttpRouter as HttpRouter5, HttpServer as HttpServer5 } from "effect/http";
+import { HttpApiBuilder as HttpApiBuilder6 } from "effect/http-api";
+var peonCommandRpc = (operation) => peonRpc(operation).pipe(
+  Effect98.flatMap(
+    (reply2) => "refusal" in reply2 ? Effect98.fail(new PeonRefused(reply2.refusal)) : Effect98.succeed(reply2)
+  )
+);
+var peonServices = (env, owner) => {
+  const registry = () => env.PEON_TEMPLATES.getByName(PEON_REGISTRY);
+  const entryFor = Effect98.fn("Peon.entryFor")(function* entryFor2(id) {
+    const entry3 = yield* peonRpc(async () => await registry().lookup(id));
+    if (entry3 === null || entry3.owner !== owner) {
+      return yield* new PeonRefused({
+        reason: `Unknown peon ${id} for this caller; returning a foreign workspace would expose private work. Call listPeons, or spawnPeon with a fresh id.`
+      });
+    }
+    return entry3;
+  });
+  const owned = Effect98.fn("Peon.owned")(function* owned2(id) {
+    const entry3 = yield* entryFor(id);
+    if (entry3.state === "destroyed") {
+      return yield* new PeonRefused({
+        reason: `Peon ${id} was destroyed at ${entry3.destroyedAt}; its tombstone names template ${entry3.template.name}@${entry3.template.version}. Call spawnPeon with a new id; destroyed ids cannot be reused.`
+      });
+    }
+    return env.PEON.getByName(id);
+  });
+  const command = Effect98.fn("Peon.command")(function* command2(kind, input) {
+    const object2 = yield* owned(input.peonId);
+    const requestId3 = input.requestId ?? (yield* freshPeonId);
+    return yield* peonCommandRpc(
+      async () => await object2.command(
+        kind,
+        requestId3,
+        input.text,
+        void 0,
+        owner,
+        input
+      )
+    );
+  });
+  return Peons.of({
+    clonePeon: (input) => Effect98.gen(function* clone2() {
+      const object2 = yield* owned(input.peonId);
+      const requestId3 = input.requestId ?? (yield* freshPeonId);
+      const hash = yield* hashPeonText(
+        JSON.stringify([owner, input.peonId, requestId3])
+      );
+      const newPeonId = input.newPeonId ?? `clone-${hash.slice(0, 32)}`;
+      if (newPeonId === input.peonId) {
+        return yield* new PeonRefused({
+          reason: `Peon ${input.peonId} cannot clone into its own id; copying over it would corrupt its workspace. Retry clonePeon with a different newPeonId.`
+        });
+      }
+      return yield* peonCommandRpc(
+        async () => await object2.command("clone", requestId3, void 0, newPeonId)
+      );
+    }),
+    destroyPeon: (input) => Effect98.gen(function* destroy() {
+      const entry3 = yield* entryFor(input.peonId);
+      if (entry3.state === "destroyed") {
+        return yield* Schema135.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
+          Effect98.orDie
+        );
+      }
+      return yield* command("destroy", input);
+    }),
+    hibernatePeon: (input) => command("hibernate", input),
+    inspectPeon: ({ peonId }) => Effect98.gen(function* inspect() {
+      const entry3 = yield* entryFor(peonId);
+      if (entry3.state === "destroyed") {
+        return yield* Schema135.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
+          Effect98.orDie
+        );
+      }
+      return yield* peonRpc(
+        async () => await env.PEON.getByName(peonId).inspect()
+      );
+    }),
+    listPeonTemplates: (input) => peonRpc(async () => await registry().templates(input)),
+    listPeons: (input) => peonRpc(async () => await registry().list(input, owner)),
+    promptPeon: (input) => command("prompt", input),
+    resumePeon: (input) => command("resume", input),
+    savePeonTemplate: (input) => peonRpc(async () => await registry().save(input)),
+    spawnPeon: (input) => Effect98.gen(function* spawn() {
+      const version = yield* peonRpc(
+        async () => await registry().resolve(peonTemplateReference(input.template))
+      );
+      const template = yield* mergePeonTemplate(
+        version.template,
+        input.overrides ?? {}
+      );
+      yield* assertPeonSpawnable(template);
+      const peonId = input.peonId ?? (yield* freshPeonId);
+      const now = yield* Clock23.currentTimeMillis;
+      const entry3 = {
+        creationKey: `spawn/${peonId}`,
+        owner,
+        peonId,
+        state: "spawned",
+        template: { name: version.name, version: version.version },
+        updatedAt: now
+      };
+      yield* peonRpc(async () => await registry().claim(entry3));
+      return yield* peonRpc(
+        async () => await env.PEON.getByName(peonId).initialize(entry3, template)
+      );
+    }),
+    suspendPeon: (input) => command("suspend", input),
+    tailPeon: (input) => Effect98.gen(function* tail() {
+      const { peonId } = input;
+      const entry3 = yield* peonRpc(
+        async () => await registry().lookup(peonId)
+      );
+      if (entry3 === null) {
+        return yield* new PeonTailNotFound({
+          reason: "No peon record exists for this id. Call listPeons and retry tailPeon with an existing id."
+        });
+      }
+      if (entry3.owner !== owner) {
+        return yield* new PeonTailForbidden({
+          reason: "Only the owner can view a peon's session activity. Call listPeons to find a peon you own."
+        });
+      }
+      if (entry3.state === "destroyed") {
+        return {
+          peonId,
+          state: entry3.state,
+          lastTurn: null,
+          reason: "destroyed",
+          status: "not-live"
+        };
+      }
+      const { lastTurn, state: state3 } = yield* peonRpc(
+        async () => await env.PEON.getByName(peonId).tailContext()
+      );
+      if (state3 === "hibernated" || state3 === "destroyed") {
+        return { peonId, state: state3, lastTurn, reason: state3, status: "not-live" };
+      }
+      const page3 = yield* fetchPeonTail(env, input);
+      return { ...page3, peonId, state: state3, lastTurn };
+    })
+  });
+};
+var http2 = toHttpApi("Mischief peons", peonCapabilities);
+var peonHttp = (env, owner) => HttpRouter5.toWebHandler(
+  HttpApiBuilder6.layer(http2.api).pipe(
+    Layer39.provide(http2.layer),
+    Layer39.provide(
+      Layer39.merge(
+        Layer39.succeed(Peons, peonServices(env, owner)),
+        HttpServer5.layerServices
+      )
+    )
+  ),
+  { disableLogger: true }
+);
+var servePeon = async (request2, env, owner, capability) => {
+  if (env.MISCHIEF_PEON_BOXES !== "on" || (env.MISCHIEF_BOX_URL ?? "") === "" || (env.MISCHIEF_BOX_KEY ?? "") === "") {
+    return Response.json(
+      {
+        error: "Peon boxes are off or unwired; starting a box would bypass host authorization. Ask the desk to set MISCHIEF_PEON_BOXES=on, MISCHIEF_BOX_URL and MISCHIEF_BOX_KEY, then retry spawnPeon."
+      },
+      { status: 503 }
+    );
+  }
+  if (!peonGranted(env.MISCHIEF_PEON_GRANTS, owner, capability)) {
+    return Response.json(
+      {
+        error: `Caller ${owner} has no ${capability} grant; full-tool boxes can write workspaces. Ask the desk to add this capability to mischief.peonCapabilities in callers.json, then retry.`
+      },
+      { status: 403 }
+    );
+  }
+  const { handler, dispose } = peonHttp(env, owner);
+  try {
+    return await handler(request2);
+  } finally {
+    await dispose();
+  }
+};
+
 // src/reply-sender.ts
-import { DateTime as DateTime8, Effect as Effect96, Option as Option75, Schema as Schema133 } from "effect";
+import { DateTime as DateTime8, Effect as Effect99, Option as Option77, Schema as Schema137 } from "effect";
 
 // src/run-address.ts
-import { Option as Option74, Schema as Schema131 } from "effect";
-var decodeAddress2 = Schema131.decodeUnknownOption(
-  Schema131.fromJsonString(
-    Schema131.Struct({
-      replyTo: Schema131.optionalKey(Schema131.String),
-      runId: Schema131.optionalKey(Schema131.String)
+import { Option as Option76, Schema as Schema136 } from "effect";
+var decodeAddress2 = Schema136.decodeUnknownOption(
+  Schema136.fromJsonString(
+    Schema136.Struct({
+      replyTo: Schema136.optionalKey(Schema136.String),
+      runId: Schema136.optionalKey(Schema136.String)
     })
   )
 );
 var runIdOf = (body) => decodeAddress2(body).pipe(
-  Option74.flatMap(
-    ({ replyTo, runId: runId2 }) => Option74.orElse(
-      Option74.fromUndefinedOr(runId2),
-      () => Option74.fromUndefinedOr(
+  Option76.flatMap(
+    ({ replyTo, runId: runId2 }) => Option76.orElse(
+      Option76.fromUndefinedOr(runId2),
+      () => Option76.fromUndefinedOr(
         replyTo?.includes("/") === true ? replyTo.split("/")[0] : void 0
       )
     )
   ),
-  Option74.filter((runId2) => runId2 !== "")
+  Option76.filter((runId2) => runId2 !== "")
 );
 var NO_RUN_ID = "this request names no run. Every run capability takes a JSON body with runId. deliverReply can find its run from replyTo only when replyTo is <runId>/<step>#<visit>; a Rat King message id (an ask sent as real mail, like 3mxoabjvtfwka) has no run in it, so add the run's runId (inspectRun shows the ask under awaiting). Add runId to the body and send it again; GET /openapi.json lists every capability";
 
 // src/reply-sender.ts
-var decodeLine2 = Schema133.decodeUnknownOption(
-  Schema133.fromJsonString(
-    Schema133.Struct({
-      from: Schema133.optionalKey(Schema133.String),
-      replyTo: Schema133.optionalKey(Schema133.String)
+var decodeLine2 = Schema137.decodeUnknownOption(
+  Schema137.fromJsonString(
+    Schema137.Struct({
+      from: Schema137.optionalKey(Schema137.String),
+      replyTo: Schema137.optionalKey(Schema137.String)
     })
   )
 );
-var ownName = (did2) => Option75.map(
-  Option75.orElse(nameFor(did2), () => fleetNameOf(did2)),
+var ownName = (did2) => Option77.map(
+  Option77.orElse(nameFor(did2), () => fleetNameOf(did2)),
   canonicalSender
 );
 var senderComparison = (did2, from4) => {
   const own = ownName(did2);
-  if (Option75.isNone(own)) {
+  if (Option77.isNone(own)) {
     return "no-fleet-name";
   }
   if (from4 === void 0) {
@@ -91056,7 +91823,7 @@ var reasonFor = (comparison, who, from4) => {
   }
   return `this reply says it is from ${from4}, but the authenticated caller is ${who}. Over the Worker a caller can answer only as itself. ${from4} answers by mailing Mischief's Postbox, or by calling deliverReply itself with from set to ${from4}. Nothing changed.`;
 };
-var comparisonOf = (did2, line) => Option75.match(line, {
+var comparisonOf = (did2, line) => Option77.match(line, {
   onNone: () => "undecodable",
   onSome: ({ from: from4 }) => senderComparison(did2, from4)
 });
@@ -91064,34 +91831,34 @@ var replySenderRefusal = (did2, body) => {
   const line = decodeLine2(body);
   const comparison = comparisonOf(did2, line);
   if (comparison === "match") {
-    return Option75.none();
+    return Option77.none();
   }
-  const { from: from4, replyTo = "" } = Option75.getOrElse(line, () => ({
+  const { from: from4, replyTo = "" } = Option77.getOrElse(line, () => ({
     from: void 0,
     replyTo: ""
   }));
-  const who = Option75.getOrElse(ownName(did2), () => did2);
-  return Option75.some(
+  const who = Option77.getOrElse(ownName(did2), () => did2);
+  return Option77.some(
     new ReplyRefused({
       reason: reasonFor(comparison, who, from4),
       replyTo
     })
   );
 };
-var replyRefusedResponse = (refusal3) => Response.json(Schema133.encodeSync(ReplyRefused)(refusal3), { status: 422 });
+var replyRefusedResponse = (refusal3) => Response.json(Schema137.encodeSync(ReplyRefused)(refusal3), { status: 422 });
 var bodyRefusal = (capability, iss, body, env) => {
   if (capability === "submitPlan" || capability === "createSchedule") {
-    return Option75.map(
-      Option75.fromUndefinedOr(
+    return Option77.map(
+      Option77.fromUndefinedOr(
         submitMailReachReason(iss, body, env.MISCHIEF_MAIL_REACH)
       ),
       (reason) => Response.json({ error: reason }, { status: 403 })
     );
   }
   if (capability === "deliverReply") {
-    return Option75.map(replySenderRefusal(iss, body), replyRefusedResponse);
+    return Option77.map(replySenderRefusal(iss, body), replyRefusedResponse);
   }
-  return Option75.none();
+  return Option77.none();
 };
 var replyAuditLine = (entry3) => `deliverReply ${JSON.stringify({
   at: entry3.at,
@@ -91103,21 +91870,21 @@ var replyAuditLine = (entry3) => `deliverReply ${JSON.stringify({
   route: "public",
   runId: entry3.runId ?? null
 })}`;
-var decodeTag = Schema133.decodeUnknownOption(
-  Schema133.fromJsonString(Schema133.Struct({ _tag: Schema133.String }))
+var decodeTag = Schema137.decodeUnknownOption(
+  Schema137.fromJsonString(Schema137.Struct({ _tag: Schema137.String }))
 );
 var resultOf2 = async (response) => {
   if (response.ok) {
     return "accepted";
   }
   const tag = decodeTag(await response.clone().text());
-  return Option75.exists(tag, ({ _tag }) => _tag === "AlreadyJournaled") ? "already-journaled" : "refused";
+  return Option77.exists(tag, ({ _tag }) => _tag === "AlreadyJournaled") ? "already-journaled" : "refused";
 };
-var logReply = Effect96.fn("reply.audit")(function* logReply2(entry3) {
+var logReply = Effect99.fn("reply.audit")(function* logReply2(entry3) {
   const now = yield* DateTime8.now;
   const line = decodeLine2(entry3.body);
-  const from4 = Option75.getOrUndefined(line)?.from;
-  yield* Effect96.logInfo(
+  const from4 = Option77.getOrUndefined(line)?.from;
+  yield* Effect99.logInfo(
     replyAuditLine({
       at: DateTime8.formatIso(now),
       comparison: comparisonOf(entry3.issuer, line),
@@ -91125,13 +91892,13 @@ var logReply = Effect96.fn("reply.audit")(function* logReply2(entry3) {
       issuer: entry3.issuer,
       reason: entry3.reason,
       result: entry3.result,
-      runId: Option75.getOrUndefined(runIdOf(entry3.body))
+      runId: Option77.getOrUndefined(runIdOf(entry3.body))
     })
   );
 });
 var auditPublicReply = async (capability, issuer, body, response, reason) => {
   if (capability === "deliverReply") {
-    await Effect96.runPromise(
+    await Effect99.runPromise(
       logReply({ body, issuer, reason, result: await resultOf2(response) })
     );
   }
@@ -91139,17 +91906,17 @@ var auditPublicReply = async (capability, issuer, body, response, reason) => {
 };
 
 // src/think-status-http.ts
-import { Layer as Layer39 } from "effect";
-import { HttpRouter as HttpRouter5, HttpServer as HttpServer5 } from "effect/http";
-import { HttpApiBuilder as HttpApiBuilder6 } from "effect/http-api";
+import { Layer as Layer40 } from "effect";
+import { HttpRouter as HttpRouter6, HttpServer as HttpServer6 } from "effect/http";
+import { HttpApiBuilder as HttpApiBuilder7 } from "effect/http-api";
 var http3 = toHttpApi("Mischief thinking", thinkingCapabilities);
-var thinkStatusHttp = (telemetry) => HttpRouter5.toWebHandler(
-  HttpApiBuilder6.layer(http3.api).pipe(
-    Layer39.provide(http3.layer),
-    Layer39.provide(
-      Layer39.merge(
-        Layer39.succeed(ThinkTelemetry, telemetry),
-        HttpServer5.layerServices
+var thinkStatusHttp = (telemetry) => HttpRouter6.toWebHandler(
+  HttpApiBuilder7.layer(http3.api).pipe(
+    Layer40.provide(http3.layer),
+    Layer40.provide(
+      Layer40.merge(
+        Layer40.succeed(ThinkTelemetry, telemetry),
+        HttpServer6.layerServices
       )
     )
   ),
@@ -91157,7 +91924,7 @@ var thinkStatusHttp = (telemetry) => HttpRouter5.toWebHandler(
 );
 
 // src/think-telemetry.ts
-import { Clock as Clock20, Effect as Effect97 } from "effect";
+import { Clock as Clock24, Effect as Effect100 } from "effect";
 var thinkTelemetry = ({
   cliproxyKey,
   cliproxyUrl,
@@ -91165,8 +91932,8 @@ var thinkTelemetry = ({
   readDay,
   redactHost = false
 }) => ThinkTelemetry.of({
-  read: Effect97.gen(function* readThinkTelemetry() {
-    const day = utcDay(yield* Clock20.currentTimeMillis);
+  read: Effect100.gen(function* readThinkTelemetry() {
+    const day = utcDay(yield* Clock24.currentTimeMillis);
     const today = yield* readDay(day);
     return {
       default: {
@@ -91192,28 +91959,28 @@ var thinkTelemetry = ({
 });
 
 // src/watch-http.ts
-import { Effect as Effect98, Layer as Layer40 } from "effect";
-import { HttpRouter as HttpRouter6, HttpServer as HttpServer6 } from "effect/http";
-import { HttpApiBuilder as HttpApiBuilder7, OpenApi as OpenApi3 } from "effect/http-api";
+import { Effect as Effect101, Layer as Layer41 } from "effect";
+import { HttpRouter as HttpRouter7, HttpServer as HttpServer7 } from "effect/http";
+import { HttpApiBuilder as HttpApiBuilder8, OpenApi as OpenApi3 } from "effect/http-api";
 var http4 = toHttpApi("Mischief watches", watchCapabilities);
 var watchApiSpec = () => OpenApi3.fromApi(http4.api);
-var rpc = (call) => Effect98.promise(call).pipe(
-  Effect98.flatMap(
-    (result) => "refusal" in result ? Effect98.fail(new WatchRefused(result.refusal)) : Effect98.succeed(result.value)
+var rpc = (call) => Effect101.promise(call).pipe(
+  Effect101.flatMap(
+    (result) => "refusal" in result ? Effect101.fail(new WatchRefused(result.refusal)) : Effect101.succeed(result.value)
   )
 );
-var listWatches = Effect98.fn("Watch.list")(function* listWatchPage(binding, { owner, target }) {
+var listWatches = Effect101.fn("Watch.list")(function* listWatchPage(binding, { owner, target }) {
   const directory = binding.getByName(WATCH_DIRECTORY);
   const watches = [];
   let after;
   for (; ; ) {
     const startAfter = after;
-    const page3 = yield* Effect98.promise(
+    const page3 = yield* Effect101.promise(
       async () => await directory.page(startAfter)
     );
-    const summaries = yield* Effect98.forEach(
+    const summaries = yield* Effect101.forEach(
       page3,
-      (key) => Effect98.promise(
+      (key) => Effect101.promise(
         async () => await binding.getByName(key.slice(3)).summary()
       ),
       { concurrency: 8 }
@@ -91232,19 +91999,19 @@ var listWatches = Effect98.fn("Watch.list")(function* listWatchPage(binding, { o
   }
 });
 var watchServices = (env, owner, fleetName) => {
-  const grant = Effect98.suspend(() => {
+  const grant = Effect101.suspend(() => {
     if (fleetName === void 0 && !peonGranted(env.MISCHIEF_PEON_GRANTS, owner, "armWatch")) {
-      return Effect98.fail(
+      return Effect101.fail(
         watchRefusal(
           "NotGranted",
           "This caller has no armWatch grant. Ask the desk to add armWatch to mischief.peonCapabilities in callers.json and retry with a fresh signed request."
         )
       );
     }
-    return env.WATCH === void 0 ? Effect98.fail(watchUnavailable()) : Effect98.succeed(env.WATCH);
+    return env.WATCH === void 0 ? Effect101.fail(watchUnavailable()) : Effect101.succeed(env.WATCH);
   });
   return Watches.of({
-    armWatch: ({ requestId: requestId3, ...definition }) => Effect98.gen(function* armWatchForCaller() {
+    armWatch: ({ requestId: requestId3, ...definition }) => Effect101.gen(function* armWatchForCaller() {
       const binding = yield* grant;
       if (fleetName !== void 0 && [...definition.notify.to, ...definition.notify.cc].some(
         (name) => name !== fleetName
@@ -91263,7 +92030,7 @@ var watchServices = (env, owner, fleetName) => {
       }
       const id = yield* hashPeonText(JSON.stringify([owner, requestId3]));
       const watchId = `watch-${id}`;
-      yield* Effect98.promise(async () => {
+      yield* Effect101.promise(async () => {
         await binding.getByName(WATCH_DIRECTORY).register(watchId);
       });
       return yield* rpc(
@@ -91271,7 +92038,7 @@ var watchServices = (env, owner, fleetName) => {
       );
     }),
     listWatches: (input) => grant.pipe(
-      Effect98.flatMap(
+      Effect101.flatMap(
         (binding) => listWatches(
           binding,
           fleetName === void 0 ? input : { ...input, owner }
@@ -91279,32 +92046,32 @@ var watchServices = (env, owner, fleetName) => {
       )
     ),
     inspectWatch: ({ watchId }) => grant.pipe(
-      Effect98.flatMap(
+      Effect101.flatMap(
         (binding) => rpc(async () => await binding.getByName(watchId).inspect(owner))
       )
     ),
     cancelWatch: ({ watchId }) => grant.pipe(
-      Effect98.flatMap(
+      Effect101.flatMap(
         (binding) => rpc(
           async () => await binding.getByName(watchId).stop(owner, "cancelled")
         )
       )
     ),
     completeWatch: ({ watchId }) => grant.pipe(
-      Effect98.flatMap(
+      Effect101.flatMap(
         (binding) => rpc(async () => await binding.getByName(watchId).stop(owner, "done"))
       )
     )
   });
 };
 var serveWatch = async (request2, env, owner, fleetName) => {
-  const { handler, dispose } = HttpRouter6.toWebHandler(
-    HttpApiBuilder7.layer(http4.api).pipe(
-      Layer40.provide(http4.layer),
-      Layer40.provide(
-        Layer40.merge(
-          Layer40.succeed(Watches, watchServices(env, owner, fleetName)),
-          HttpServer6.layerServices
+  const { handler, dispose } = HttpRouter7.toWebHandler(
+    HttpApiBuilder8.layer(http4.api).pipe(
+      Layer41.provide(http4.layer),
+      Layer41.provide(
+        Layer41.merge(
+          Layer41.succeed(Watches, watchServices(env, owner, fleetName)),
+          HttpServer7.layerServices
         )
       )
     ),
@@ -91319,9 +92086,9 @@ var serveWatch = async (request2, env, owner, fleetName) => {
 
 // src/worker-handler.ts
 var NOT_CONFIGURED = "this Mischief host has no MISCHIEF_DID or no valid MISCHIEF_CALLERS (a JSON array of the allowed callers' DID documents), so it serves nobody. Ask the Mischief desk (pi-durable/desk) to deploy it with both";
-var CallersFromJson = Schema134.fromJsonString(Documents2);
-var servicesFor = (env, callers, onResolved, refresh) => Layer41.merge(
-  env.MISCHIEF_FLEET_ADMISSION === "on" ? fleetResolver(env, callers, onResolved, refresh) : staticResolver2(callers),
+var CallersFromJson = Schema138.fromJsonString(Documents2);
+var servicesFor = (env, callers, onResolved, digest, background, refresh) => Layer43.merge(
+  env.MISCHIEF_FLEET_ADMISSION === "on" ? fleetResolver(env, callers, onResolved, digest, background, refresh) : staticResolver2(callers),
   replayLedger((issuer) => env.SERVICE_TOKENS.getByName(issuer), READ_ONLY)
 );
 var refused3 = (error) => Response.json(
@@ -91332,11 +92099,11 @@ var refused3 = (error) => Response.json(
   }
 );
 var fleetDecision = (name, reason) => {
-  Effect99.runSync(
-    Effect99.logInfo(
+  Effect103.runSync(
+    Effect103.logInfo(
       reason === void 0 ? "Fleet caller admitted" : "Fleet caller refused"
     ).pipe(
-      Effect99.annotateLogs({ name, reason: reason ?? "verified and granted" })
+      Effect103.annotateLogs({ name, reason: reason ?? "verified and granted" })
     )
   );
 };
@@ -91353,7 +92120,7 @@ var refuseFleetReply = async (request2, issuer) => await auditPublicReply(
 );
 var fleetCapabilityRefusal = (config, name, capability) => {
   const grants = fleetGrants(config, name);
-  if (Option76.isNone(grants)) {
+  if (Option78.isNone(grants)) {
     fleetDecision(name, "invalid defaults");
     return Response.json(
       {
@@ -91375,23 +92142,41 @@ var fleetCapabilityRefusal = (config, name, capability) => {
   fleetDecision(name);
   return null;
 };
-var admit = async (request2, env, did2, callers, capability) => {
+var ordinaryAuthRequired = (did2, capability) => {
+  const failure6 = serviceAuthRefusal(
+    {
+      audience: `${did2}#mischief`,
+      authorization: null,
+      lxm: `${NSID_PREFIX}${capability}`
+    },
+    false,
+    { error: "AuthRequired", status: 401 }
+  );
+  return refused3(
+    failure6 instanceof CachedKeyRejected ? failure6.refusal : failure6
+  );
+};
+var admit = async (request2, env, did2, callers, capability, background) => {
   let resolved;
   const verify5 = () => authenticate({
     audience: `${did2}#mischief`,
     authorization: request2.headers.get("authorization"),
     lxm: `${NSID_PREFIX}${capability}`
   });
-  const attempt = async (refresh) => await Effect99.runPromise(
+  const attempt = async (refresh) => await Effect103.runPromise(
     verify5().pipe(
-      Effect99.result,
-      Effect99.provide(
+      Effect103.result,
+      Effect103.provide(
         servicesFor(
           env,
           callers,
           (peer) => {
             resolved = peer;
           },
+          async () => await tokenDigestOf(
+            request2.headers.get("authorization") ?? void 0
+          ),
+          background,
           refresh
         )
       )
@@ -91399,9 +92184,9 @@ var admit = async (request2, env, did2, callers, capability) => {
   );
   const first = await attempt();
   const cachedFor = resolved?.cachedFor;
-  const caller = Result15.isFailure(first) && first.failure instanceof CachedKeyRejected && cachedFor !== void 0 ? await attempt(cachedFor) : first;
+  const caller = Result16.isFailure(first) && first.failure instanceof CachedKeyRejected && cachedFor !== void 0 ? await attempt(cachedFor) : first;
   const fleetName = resolved?.name;
-  if (Result15.isFailure(caller)) {
+  if (Result16.isFailure(caller)) {
     if (fleetName !== void 0) {
       fleetDecision(fleetName, "service authentication failed");
     }
@@ -91411,11 +92196,14 @@ var admit = async (request2, env, did2, callers, capability) => {
       )
     };
   }
+  if (caller.success.iss === LOOKUP_OPERATOR_DID && lookupEvidenceConfigured(env)) {
+    return { refusal: ordinaryAuthRequired(did2, capability) };
+  }
   if (resolved !== void 0) {
     try {
       await resolved.confirmKey?.();
     } catch {
-      Effect99.runSync(Effect99.logWarning("Verified fleet key was not confirmed"));
+      Effect103.runSync(Effect103.logWarning("Verified fleet key was not confirmed"));
     }
     if (capability === "deliverReply") {
       fleetDecision(resolved.name, FLEET_REPLY_REFUSAL);
@@ -91433,36 +92221,54 @@ var admit = async (request2, env, did2, callers, capability) => {
   return { fleetName, issuer: caller.success.iss };
 };
 var fleetReachChecked = (capability) => capability === "submitPlan" || capability === "createSchedule" || capability === "reviseRun";
-var requestBodyRefusal = (capability, issuer, body, env, fleet) => fleet && fleetReachChecked(capability) ? Option76.map(
-  Option76.fromUndefinedOr(
+var requestBodyRefusal = (capability, issuer, body, env, fleet) => fleet && fleetReachChecked(capability) ? Option78.map(
+  Option78.fromUndefinedOr(
     submissionReachReason(issuer, body, env.MISCHIEF_MAIL_REACH, true)
   ),
   (reason) => Response.json({ error: reason }, { status: 403 })
 ) : bodyRefusal(capability, issuer, body, env);
 var VERSION_PATH = "/.well-known/rat-king/version";
 var isVersionRequest = (request2) => request2.method === "GET" && new URL(request2.url).pathname === VERSION_PATH;
+var privateEvidenceResponse = async (request2, env, did2, capability) => await serveFleetEvidence(request2, env, capability) ?? (lookupEvidenceConfigured(env) ? ordinaryAuthRequired(did2, capability) : null);
 var worker_handler_default = {
-  async fetch(request2, env) {
+  async fetch(request2, env, ctx) {
     if (isVersionRequest(request2)) {
       return Response.json({
         commit: __BUNDLE_COMMIT__,
         version: __BUNDLE_VERSION__
       });
     }
-    const callers = Schema134.decodeUnknownOption(CallersFromJson)(
+    const callers = Schema138.decodeUnknownOption(CallersFromJson)(
       env.MISCHIEF_CALLERS ?? ""
     );
-    if (env.MISCHIEF_DID === void 0 || env.MISCHIEF_DID === "" || Option76.isNone(callers)) {
-      return Response.json({ error: NOT_CONFIGURED }, { status: 503 });
-    }
     const { pathname } = new URL(request2.url);
     const capability = pathname === "/openapi.json" ? "openApi" : pathname.slice(1);
+    if (env.MISCHIEF_DID === void 0 || env.MISCHIEF_DID === "" || Option78.isNone(callers)) {
+      return Response.json({ error: NOT_CONFIGURED }, { status: 503 });
+    }
+    if (fleetEvidenceNames.has(capability)) {
+      const evidence = await privateEvidenceResponse(
+        request2,
+        env,
+        env.MISCHIEF_DID,
+        capability
+      );
+      if (evidence !== null) {
+        return evidence;
+      }
+    }
     const admission = await admit(
       request2,
       env,
       env.MISCHIEF_DID,
       callers.value,
-      capability
+      capability,
+      (task) => {
+        if (ctx === void 0) {
+          return task;
+        }
+        ctx.waitUntil(task);
+      }
     );
     if (admission.refusal !== void 0) {
       return admission.refusal;
@@ -91496,7 +92302,7 @@ var worker_handler_default = {
           cliproxyUrl: env.MISCHIEF_CLIPROXY_URL,
           model: env.MISCHIEF_MODEL,
           redactHost: fleetName !== void 0,
-          readDay: (day) => Effect99.promise(
+          readDay: (day) => Effect103.promise(
             async () => await env.POSTBOX.get(
               env.POSTBOX.idFromName(POSTBOX_NAME)
             ).thinkDay(day)
@@ -91524,12 +92330,12 @@ var worker_handler_default = {
       env,
       fleetMail
     );
-    if (Option76.isSome(refusal3)) {
+    if (Option78.isSome(refusal3)) {
       return await auditPublicReply(capability, issuer, body, refusal3.value);
     }
     if (SCHEDULE_CAPABILITIES.has(capability)) {
       const scheduleId2 = scheduleIdOf(body);
-      if (Option76.isNone(scheduleId2)) {
+      if (Option78.isNone(scheduleId2)) {
         return Response.json({ error: NO_SCHEDULE_ID }, { status: 400 });
       }
       const name = `${issuer}/${scheduleId2.value}`;
@@ -91548,7 +92354,7 @@ var worker_handler_default = {
       );
     }
     const runId2 = runIdOf(body);
-    if (Option76.isNone(runId2)) {
+    if (Option78.isNone(runId2)) {
       return await auditPublicReply(
         capability,
         issuer,

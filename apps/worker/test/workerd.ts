@@ -113,7 +113,9 @@ const configOf = (
   fleetDefaults: string | undefined,
   holdAlarmTo: string | undefined,
   admissionReservedNames: string | undefined,
-  deskWakeSender: string | undefined
+  deskWakeSender: string | undefined,
+  evidenceBindings: string,
+  authBindings: string
 ) => `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
@@ -148,6 +150,7 @@ const worker :Workerd.Worker = (
     (name = "DESK_WAKER", durableObjectNamespace = "DeskWaker"),
     (name = "MISCHIEF_DESK_WAKE", text = "on"),
     ${textBinding("MISCHIEF_DESK_WAKE_SENDER", deskWakeSender)}
+    ${evidenceBindings}
     (name = "POSTBOX", durableObjectNamespace = "Postbox"),
     (name = "SCHEDULE", durableObjectNamespace = "Schedule"),
     (name = "CALLER_THINKS", durableObjectNamespace = "CallerThinks"),
@@ -187,8 +190,7 @@ const worker :Workerd.Worker = (
     (name = "MISCHIEF_MAILBOX_DID", text = "did:web:mail.example.invalid"),
     (name = "MISCHIEF_IDENTITY", text = ${JSON.stringify(watchMail.identity)}),`
     }
-    (name = "MISCHIEF_DID", text = "${MISCHIEF_DID}"),
-    (name = "MISCHIEF_CALLERS", text = ${JSON.stringify(JSON.stringify(callers))}),
+    ${authBindings}
     (name = "MISCHIEF_MAIL_REACH", text = ${JSON.stringify(mailReach)}),
     (name = "MISCHIEF_MODEL", text = "faux"),
     (name = "MISCHIEF_GUARD_MS", text = "${guardMs}"),
@@ -216,7 +218,14 @@ export const prepare = (
   others: readonly Caller[] = [],
   jevKey?: string,
   options: {
-    readonly bundle?: string;
+    readonly bundle?: string | undefined;
+    readonly evidence?:
+      | {
+          readonly operatorDid: string;
+          readonly issuerCommit: string;
+          readonly operatorDocument?: Caller["document"];
+        }
+      | undefined;
     readonly fleetAdmission?: "on" | "off";
     readonly fleetDefaults?: string;
     readonly holdAlarmTo?: string;
@@ -226,6 +235,7 @@ export const prepare = (
     readonly mayMail?: readonly string[];
     readonly mailReach?: string;
     readonly driverName?: string;
+    readonly omitAuthBinding?: "did" | "callers";
     readonly peons?: boolean;
     readonly peonReaders?: readonly string[];
     readonly watchOwners?: readonly string[];
@@ -277,7 +287,28 @@ export const prepare = (
         options.fleetDefaults,
         options.holdAlarmTo,
         options.admissionReservedNames,
-        options.deskWakeSender
+        options.deskWakeSender,
+        textBinding("MISCHIEF_ARM_OPERATOR", options.evidence?.operatorDid) +
+          textBinding(
+            "MISCHIEF_LOOKUP_OPERATOR_DOCUMENT",
+            JSON.stringify(options.evidence?.operatorDocument)
+          ) +
+          textBinding(
+            "MISCHIEF_LOOKUP_ISSUER_COMMIT",
+            options.evidence?.issuerCommit
+          ),
+        textBinding(
+          "MISCHIEF_DID",
+          options.omitAuthBinding === "did" ? undefined : MISCHIEF_DID
+        ) +
+          textBinding(
+            "MISCHIEF_CALLERS",
+            options.omitAuthBinding === "callers"
+              ? undefined
+              : JSON.stringify(
+                  [driver, ...others].map(({ document }) => document)
+                )
+          )
       ) + (boxPort === undefined ? "" : boxConfig)
     );
 

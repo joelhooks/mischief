@@ -1,3 +1,5 @@
+import type { LookupCapture, LookupWindow } from "./fleet-lookup-evidence.js";
+
 const PROBE_TTL_MS = 60_000;
 
 const PROBE_RETRY_MS = 10_000;
@@ -8,10 +10,18 @@ export type FleetDirectoryObservation =
   | "retryable";
 
 export const fleetDirectoryMode = (
-  probe: () => Promise<FleetDirectoryObservation>,
+  probe: (capture?: LookupCapture) => Promise<FleetDirectoryObservation>,
   now: () => number
 ) => {
-  let result: Promise<{ expiresAt: number; projected: boolean }> | undefined;
+  type Evidence = Pick<LookupWindow, "correlationId" | "probe">;
+
+  let sample:
+    | {
+        readonly correlationId: string | undefined;
+        readonly result: Promise<{ expiresAt: number; projected: boolean }>;
+      }
+    | undefined;
+
   let expiresAt = 0;
 
   const observe = (observation: FleetDirectoryObservation) => {
@@ -21,20 +31,37 @@ export const fleetDirectoryMode = (
     return { expiresAt, projected: observation === "projected" };
   };
 
-  // @effect-diagnostics-next-line asyncFunction:off -- The probe shares its in-flight RPC Promise.
-  return async () => {
-    if (result === undefined || now() >= expiresAt) {
+  const current = (evidence?: Evidence) => {
+    if (sample === undefined || now() >= expiresAt) {
       expiresAt = Number.POSITIVE_INFINITY;
-      result = probe()
-        .catch(() => "retryable" as const)
-        .then(observe);
+      sample = {
+        correlationId: evidence?.correlationId,
+        result: probe(evidence?.probe())
+          .catch(() => "retryable" as const)
+          .then(observe),
+      };
     }
 
-    const observed = await result;
+    return sample;
+  };
+
+  const decision = (observed: { expiresAt: number; projected: boolean }) => ({
+    projected: observed.projected,
+    retryAfter: Math.max(1, Math.ceil((observed.expiresAt - now()) / 1000)),
+  });
+
+  // @effect-diagnostics-next-line asyncFunction:off -- Durable Object calls share the pending probe Promise.
+  const read = async () => decision(await current().result);
+
+  // @effect-diagnostics-next-line asyncFunction:off -- Evidence observes the same pending probe Promise.
+  const readWithEvidence = async (window: Evidence) => {
+    const { correlationId, result } = current(window);
 
     return {
-      projected: observed.projected,
-      retryAfter: Math.max(1, Math.ceil((observed.expiresAt - now()) / 1000)),
+      ...decision(await result),
+      cached: correlationId !== window.correlationId,
     };
   };
+
+  return { read, readWithEvidence };
 };

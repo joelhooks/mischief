@@ -1,7 +1,16 @@
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { Cause, ConfigProvider, Effect, Exit, Path, Schema } from "effect";
+import {
+  Cause,
+  ConfigProvider,
+  Effect,
+  Exit,
+  Path,
+  Result,
+  Schema,
+} from "effect";
 
+import armVector from "../../worker/test/fixtures/peer-lookup-arm-v1.json" with { type: "json" };
 import { buildWorker, INSTANCE } from "../celld-build.ts";
 import type { BuildInput } from "../celld-build.ts";
 
@@ -144,6 +153,204 @@ it.effect(
       expect(prepared.bundle).toMatch(/export \{[^}]*\bFleetDirectory\b/u);
     }).pipe(Effect.provide(NodeServices.layer)),
   60_000
+);
+
+const LOOKUP_OPERATOR_DID = "did:web:operator.ratking-fleet.invalid";
+
+const operatorKey = `${LOOKUP_OPERATOR_DID}#atproto`;
+
+const operatorDocument = {
+  authentication: [operatorKey],
+  id: LOOKUP_OPERATOR_DID,
+  keyAgreement: [],
+  verificationMethod: [
+    {
+      controller: LOOKUP_OPERATOR_DID,
+      id: operatorKey,
+      publicKeyJwk: armVector.publicKey,
+    },
+  ],
+};
+
+const proofBindings = {
+  MISCHIEF_ARM_OPERATOR: LOOKUP_OPERATOR_DID,
+  MISCHIEF_LOOKUP_ISSUER_COMMIT: "7fa9fd36e50c4f7a69a91f848535ce9d4244e313",
+  MISCHIEF_LOOKUP_OPERATOR_DOCUMENT: JSON.stringify(operatorDocument),
+};
+
+const renderWith = (config: Record<string, string>, input = buildInput) =>
+  buildWorker(input).pipe(
+    Effect.provide([
+      ConfigProvider.layer(ConfigProvider.fromEnvRecord(config)),
+      NodeServices.layer,
+    ])
+  );
+
+it.effect(
+  "the proof adds only the dedicated evidence bindings and preserves an off render byte for byte when unset",
+  () =>
+    Effect.gen(function* proof() {
+      const ordinary = yield* renderWith({});
+
+      const schemaDefaults = yield* renderWith({
+        MISCHIEF_ARM_OPERATOR: "",
+        MISCHIEF_LOOKUP_ISSUER_COMMIT: "",
+        MISCHIEF_LOOKUP_OPERATOR_DOCUMENT: "",
+      });
+
+      expect(schemaDefaults.configuration).toBe(ordinary.configuration);
+      expect(schemaDefaults.bundle).toBe(ordinary.bundle);
+
+      const proofRender = yield* renderWith(proofBindings);
+      const baseline = yield* decodeConfiguration(ordinary.configuration);
+      const actual = yield* decodeConfiguration(proofRender.configuration);
+      expect(proofRender.bundle).toBe(ordinary.bundle);
+      const renderedDocument = actual.vars.MISCHIEF_LOOKUP_OPERATOR_DOCUMENT;
+      expect(
+        yield* Schema.decodeUnknownEffect(
+          Schema.fromJsonString(Schema.Unknown)
+        )(renderedDocument)
+      ).toEqual(operatorDocument);
+      expect(actual).toEqual({
+        ...baseline,
+        vars: {
+          ...baseline.vars,
+          ...proofBindings,
+          MISCHIEF_LOOKUP_OPERATOR_DOCUMENT: renderedDocument,
+        },
+      });
+      expect(actual.vars.MISCHIEF_FLEET_ADMISSION).toBe("off");
+      expect(actual.vars.MISCHIEF_CALLERS).toBe("[]");
+      expect(actual.vars.MISCHIEF_MAIL_REACH).toBe("{}");
+      expect(actual.vars.MISCHIEF_PEON_GRANTS).toBe("{}");
+    }),
+  60_000
+);
+
+const proofKeys = Object.keys(proofBindings);
+
+const bindingPairs = Object.entries(proofBindings);
+
+it.effect.each(proofKeys)("refuses a partial proof without %s", (missing) =>
+  Effect.gen(function* partial() {
+    const result = yield* renderWith(
+      Object.fromEntries(bindingPairs.filter(([key]) => key !== missing))
+    ).pipe(Effect.result);
+
+    expect(Result.isFailure(result)).toBe(true);
+
+    if (Result.isFailure(result)) {
+      expect(result.failure._tag).toBe("LookupEvidenceConfigRefused");
+      expect(result.failure).toHaveProperty(
+        "reason",
+        "Set all three lookup evidence bindings together, or leave all three unset."
+      );
+    }
+  })
+);
+
+const invalidBindings: readonly (readonly [
+  string,
+  Partial<typeof proofBindings>,
+])[] = [
+  ["short commit", { MISCHIEF_LOOKUP_ISSUER_COMMIT: "7fa9fd3" }],
+  [
+    "other operator",
+    { MISCHIEF_ARM_OPERATOR: "did:web:unrelated.example.invalid" },
+  ],
+  [
+    "wrong document",
+    {
+      MISCHIEF_LOOKUP_OPERATOR_DOCUMENT: JSON.stringify({
+        ...operatorDocument,
+        id: "did:web:unrelated.example.invalid",
+      }),
+    },
+  ],
+  [
+    "private document",
+    {
+      MISCHIEF_LOOKUP_OPERATOR_DOCUMENT: JSON.stringify({
+        ...operatorDocument,
+        verificationMethod: operatorDocument.verificationMethod.map(
+          (method) => ({
+            ...method,
+            publicKeyJwk: {
+              ...method.publicKeyJwk,
+              d: "synthetic-must-not-leak",
+            },
+          })
+        ),
+      }),
+    },
+  ],
+  [
+    "unusable key",
+    {
+      MISCHIEF_LOOKUP_OPERATOR_DOCUMENT: JSON.stringify({
+        ...operatorDocument,
+        verificationMethod: operatorDocument.verificationMethod.map(
+          (method) => ({
+            ...method,
+            publicKeyJwk: { ...method.publicKeyJwk, x: "not-a-point" },
+          })
+        ),
+      }),
+    },
+  ],
+];
+
+it.effect.each(invalidBindings)(
+  "refuses %s without echoing document bytes",
+  ([, overrides]) =>
+    Effect.gen(function* refusedBinding() {
+      const result = yield* renderWith({ ...proofBindings, ...overrides }).pipe(
+        Effect.result
+      );
+
+      expect(Result.isFailure(result)).toBe(true);
+
+      if (Result.isFailure(result)) {
+        expect(result.failure._tag).toBe("LookupEvidenceConfigRefused");
+        expect(JSON.stringify(result.failure)).not.toContain(
+          "synthetic-must-not-leak"
+        );
+      }
+    })
+);
+
+const overlaps: readonly (readonly [string, Partial<BuildInput>])[] = [
+  ["callers", { callers: JSON.stringify([operatorDocument]) }],
+  [
+    "peon grants",
+    { peonGrants: JSON.stringify({ [LOOKUP_OPERATOR_DID]: ["armWatch"] }) },
+  ],
+  [
+    "mail grants",
+    { mailReach: JSON.stringify({ [LOOKUP_OPERATOR_DID]: ["example/desk"] }) },
+  ],
+  ["desk wake", { deskWakeSender: LOOKUP_OPERATOR_DID }],
+];
+
+it.effect.each(overlaps)(
+  "refuses proof bindings when the operator is in %s",
+  ([, input]) =>
+    Effect.gen(function* overlap() {
+      const result = yield* renderWith(proofBindings, {
+        ...buildInput,
+        ...input,
+      }).pipe(Effect.result);
+
+      expect(Result.isFailure(result)).toBe(true);
+
+      if (Result.isFailure(result)) {
+        expect(result.failure._tag).toBe("LookupEvidenceConfigRefused");
+        expect(result.failure).toHaveProperty(
+          "reason",
+          "Keep the lookup operator out of ordinary callers, peon grants, mail grants and desk-wake authority."
+        );
+      }
+    })
 );
 
 it.effect(

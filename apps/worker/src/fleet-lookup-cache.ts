@@ -2,6 +2,7 @@
 import type { Document } from "@rat-king/mailbox-client/auth";
 
 import type { FleetRefusalCode } from "./auth-refused.js";
+import type { LookupCaptureAtSend } from "./fleet-lookup-evidence.js";
 
 interface PublicPeer {
   readonly document: typeof Document.Type;
@@ -103,7 +104,11 @@ const coolingDown = (remainingMs: number) =>
   }) as const;
 
 export const fleetLookupCache = (
-  lookup: (did: string, name: string) => Promise<FleetPeer>,
+  lookup: (
+    did: string,
+    name: string,
+    capture?: LookupCaptureAtSend
+  ) => Promise<FleetPeer>,
   now: () => number
 ) => {
   const verified = new Map<string, CachedPeer>();
@@ -194,7 +199,8 @@ export const fleetLookupCache = (
   const peer = async (
     did: string,
     name: string,
-    refresh?: number
+    refresh?: number,
+    captureAtSend?: LookupCaptureAtSend
   ): Promise<FleetLookupResult> => {
     const at = now();
     const proven = verified.get(did);
@@ -234,7 +240,7 @@ export const fleetLookupCache = (
       coldInFlight += 1;
     }
 
-    const settled = lookup(did, name)
+    const settled = lookup(did, name, captureAtSend)
       .then((result) => {
         if ("status" in result) {
           if (result.status === 401) {

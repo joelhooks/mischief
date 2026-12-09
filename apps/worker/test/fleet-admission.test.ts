@@ -8,11 +8,14 @@ import { expect, it } from "@effect/vitest";
 import { UnknownRun } from "@mischief/core";
 import {
   authenticateClaims,
+  base64url,
+  sign,
   ReplayAuthority,
   staticResolver,
 } from "@rat-king/mailbox-client/auth";
 import {
   Clock,
+  Console,
   Effect,
   Fiber,
   FileSystem,
@@ -25,6 +28,11 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { build } from "esbuild";
 
 import { DEFAULT_FLEET_GRANTS, FleetDefaults } from "../src/fleet-defaults.js";
+import {
+  LookupCorrelationId,
+  LookupEvidenceInspection,
+  tokenDigestOf,
+} from "../src/fleet-lookup-evidence.js";
 import { GET_PEER, RESOLVE_NAME } from "../src/fleet-peer.js";
 import { OBJECT_HEADER } from "../src/postbox-mail.js";
 import cutover from "./fixtures/rat-king-cutover.json" with { type: "json" };
@@ -32,7 +40,9 @@ import {
   bearer,
   freshCaller,
   getJson,
+  MISCHIEF_DID,
   post,
+  postAs,
   postStored,
   prepare,
   start,
@@ -125,6 +135,14 @@ const mailboxFixture = (documents: readonly Caller[]) =>
     const queries: string[] = [];
     const probe = fixtureProbe();
     const mailboxWakes: string[] = [];
+
+    const traces: {
+      did: string;
+      nsid: string;
+      correlationId: string | string[] | undefined;
+      kind: string | string[] | undefined;
+    }[] = [];
+
     const hangingPeers = new Set<string>();
     const sent: string[] = [];
     const retiredNames = new Set(["example/retired"]);
@@ -149,6 +167,12 @@ const mailboxFixture = (documents: readonly Caller[]) =>
       const did = url.searchParams.get("did") ?? "";
 
       if (nsid === GET_PEER || nsid === RESOLVE_NAME) {
+        traces.push({
+          correlationId: request.headers["x-ratking-lookup-correlation"],
+          did,
+          kind: request.headers["x-ratking-lookup-kind"],
+          nsid,
+        });
         authorizations.push({
           authorization: request.headers.authorization ?? null,
           nsid,
@@ -320,6 +344,8 @@ const mailboxFixture = (documents: readonly Caller[]) =>
 
     return {
       identity,
+      serviceDid: own.did,
+      traces,
       port,
       queries,
       probe,
@@ -810,7 +836,9 @@ it.live(
   30_000
 );
 
-const mailPolicyBundle = Effect.gen(function* buildMailFixture() {
+const fleetFixtureBundle = Effect.fnUntraced(function* buildMailFixture(
+  fixtureFile: string
+) {
   const path = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* fs.makeTempDirectoryScoped();
@@ -823,7 +851,7 @@ const mailPolicyBundle = Effect.gen(function* buildMailFixture() {
         conditions: ["workerd", "worker", "browser", "import"],
         define: { __BUNDLE_COMMIT__: '"test"', __BUNDLE_VERSION__: '"test"' },
         entryPoints: [
-          path.resolve(import.meta.dirname, "fixtures/fleet-mail-worker.ts"),
+          path.resolve(import.meta.dirname, "fixtures", fixtureFile),
         ],
         external: ["cloudflare:*", "node:*"],
         format: "esm",
@@ -836,6 +864,8 @@ const mailPolicyBundle = Effect.gen(function* buildMailFixture() {
 
   return outfile;
 });
+
+const mailPolicyBundle = fleetFixtureBundle("fleet-mail-worker.ts");
 
 it.live(
   "fleet-created runs and schedules keep self-only mail inside their objects without an admission header",
@@ -1110,6 +1140,977 @@ it.live(
   30_000
 );
 
+const ConflictTag = Schema.TaggedStruct("LookupEvidenceConflict", {
+  code: Schema.String,
+});
+
+const missingEvidenceBody = Schema.TaggedStruct(
+  "LookupEvidenceNotFound",
+  {}
+).make({});
+
+const PrepareEvidence = Schema.Struct({
+  correlationId: LookupCorrelationId,
+  serviceDid: Schema.String,
+});
+
+const issuerCommit = "5".repeat(40);
+
+const signedArm = (
+  operator: Caller,
+  grant: {
+    readonly correlationId: string;
+    readonly expiresAt: number;
+    readonly issuerCommit: string;
+    readonly serviceDid: string;
+  },
+  keyId = `${operator.did}#atproto`
+) =>
+  sign(
+    operator.key,
+    new TextEncoder().encode(
+      `ratking.peer-lookup-arm.v1\n${JSON.stringify([
+        operator.did,
+        keyId,
+        grant.correlationId,
+        grant.serviceDid,
+        grant.expiresAt,
+        grant.issuerCommit,
+      ])}`
+    )
+  ).pipe(
+    Effect.map((signature) => ({
+      grant,
+      keyId,
+      operatorDid: operator.did,
+      signature: base64url(signature),
+    }))
+  );
+
+const evidenceControl = (
+  world: Workerd,
+  caller: Caller,
+  verb: string,
+  input: Schema.Json
+) => {
+  const capability = `${verb}FleetLookupEvidence`;
+
+  return bearer(caller, capability).pipe(
+    Effect.flatMap((authorization) =>
+      postAs(world, capability, input, authorization)
+    )
+  );
+};
+
+it.live.each(["workerd", "noContext"] as const)(
+  "an installed signed arm tags exactly the selected probe and fixture (%s)",
+  (handler) =>
+    Effect.gen(function* evidenceWire() {
+      const operator = yield* freshCaller("operator");
+      const fixture = yield* freshCaller("example.unregistered.pi");
+
+      const other = yield* Effect.forEach(
+        ["example.second.pi", "example.third.pi"],
+        freshCaller
+      );
+
+      const mail = yield* mailboxFixture(other);
+
+      const binding =
+        handler === "noContext"
+          ? { bundle: yield* fleetFixtureBundle("fleet-directory-rpc.ts") }
+          : {};
+
+      const world = yield* prepare(30_000, [], undefined, {
+        ...binding,
+        evidence: {
+          issuerCommit,
+          operatorDid: operator.did,
+          operatorDocument: operator.document,
+        },
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+
+      const superseded = yield* openEvidence(world, operator);
+
+      const prepareResult = yield* evidenceControl(
+        world,
+        operator,
+        "prepare",
+        {}
+      );
+
+      expect(prepareResult.status).toBe(200);
+
+      const prepared = yield* Schema.decodeUnknownEffect(PrepareEvidence)(
+        prepareResult.body
+      );
+
+      expect(prepared.correlationId).not.toBe(superseded.correlationId);
+      expect(prepared.serviceDid).toBe(mail.serviceDid);
+      expect(prepared.serviceDid).not.toBe(MISCHIEF_DID);
+      expect(yield* spec(world, operator)).toMatchObject({ status: 401 });
+      const peonToken = yield* bearer(operator, "inspectPeon");
+      expect(yield* postAs(world, "inspectPeon", {}, peonToken)).toMatchObject({
+        status: 401,
+      });
+      expect(
+        yield* evidenceControl(world, operator, "inspect", {
+          correlationId: "00000000-0000-4000-8000-000000000002",
+        })
+      ).toMatchObject({
+        status: 404,
+        body: missingEvidenceBody,
+      });
+      expect(mail.traces).toEqual([]);
+
+      const fixtureToken = yield* bearer(fixture, "openApi");
+
+      const tokenDigest = yield* Effect.promise(
+        // @effect-diagnostics-next-line asyncFunction:off -- WebCrypto digest returns a Promise.
+        async () => await tokenDigestOf(fixtureToken)
+      ).pipe(
+        Effect.filterOrFail(
+          (digest) => digest !== null,
+          () => "Could not hash the fixture token"
+        )
+      );
+
+      const now = yield* Clock.currentTimeMillis;
+      const grant = { ...prepared, expiresAt: now + 30_000, issuerCommit };
+      const arm = yield* signedArm(operator, grant);
+      const fixtureBinding = { candidateDid: fixture.did, tokenDigest };
+
+      const staleArm = yield* signedArm(operator, {
+        ...grant,
+        correlationId: superseded.correlationId,
+      });
+
+      expect(
+        yield* evidenceControl(world, operator, "activate", {
+          arm: staleArm,
+          fixture: fixtureBinding,
+        })
+      ).toMatchObject({
+        status: 409,
+        body: ConflictTag.make({ code: "LookupArmRefused" }),
+      });
+
+      const invalidArms = [
+        { ...arm, signature: "A".repeat(86) },
+        yield* signedArm(operator, { ...grant, serviceDid: operator.did }),
+        yield* signedArm(operator, { ...grant, expiresAt: now - 1 }),
+        yield* signedArm(operator, { ...grant, issuerCommit: "6".repeat(40) }),
+        yield* signedArm(operator, grant, `${operator.did}#other`),
+        yield* signedArm(operator, { ...grant, expiresAt: now + 31 * 60_000 }),
+      ];
+
+      for (const invalid of invalidArms) {
+        const activation = yield* evidenceControl(world, operator, "activate", {
+          arm: invalid,
+          fixture: fixtureBinding,
+        });
+
+        expect(activation).toMatchObject({
+          status: 409,
+          body: ConflictTag.make({ code: "LookupArmRefused" }),
+        });
+      }
+
+      const activate = evidenceControl(world, operator, "activate", {
+        arm,
+        fixture: fixtureBinding,
+      });
+
+      const activations = yield* Effect.all([activate, activate], {
+        concurrency: 2,
+      });
+
+      expect(activations.find(({ status }) => status === 200)).toEqual({
+        body: { active: true },
+        status: 200,
+      });
+      expect(activations.find(({ status }) => status === 409)).toMatchObject({
+        body: ConflictTag.make({ code: "LookupEvidenceNotPrepared" }),
+      });
+      expect(
+        yield* evidenceControl(world, operator, "prepare", {})
+      ).toMatchObject({
+        status: 409,
+        body: ConflictTag.make({ code: "LookupEvidenceWindowActive" }),
+      });
+      const { correlationId } = prepared;
+
+      const admitted = yield* Effect.forEach(
+        other,
+        (caller) => spec(world, caller),
+        { concurrency: 2 }
+      );
+
+      expect(admitted.map(({ status }) => status)).toEqual([200, 200]);
+      expect(mail.probe.calls).toHaveLength(1);
+      expect(mail.traces[0]).toMatchObject({
+        correlationId,
+        kind: "freshProbe",
+        nsid: GET_PEER,
+      });
+
+      const fixtureStarted = yield* Clock.currentTimeMillis;
+
+      const result = yield* HttpClientRequest.get(
+        `http://127.0.0.1:${world.port}/openapi.json?correlationId=caller-input${handler === "noContext" ? "&noContext" : ""}`
+      ).pipe(
+        HttpClientRequest.setHeaders({
+          authorization: fixtureToken,
+          "x-ratking-lookup-correlation": "caller-input",
+          "x-ratking-lookup-kind": "caller-input",
+        }),
+        HttpClient.execute
+      );
+
+      expect(result.status).toBe(401);
+      const body = yield* result.json;
+      const fixtureFinished = yield* Clock.currentTimeMillis;
+
+      if (handler === "workerd") {
+        yield* Console.log(
+          `Armed fixture Workerd RTT: ${fixtureFinished - fixtureStarted} ms`
+        );
+      }
+
+      expect(body).toMatchObject({ code: "NotRegistered" });
+      expect(JSON.stringify(body)).not.toContain(correlationId);
+      expect(JSON.stringify(body)).not.toContain(fixture.did);
+
+      const inspected = yield* evidenceControl(world, operator, "inspect", {
+        correlationId,
+      });
+
+      const receipt = yield* Schema.decodeUnknownEffect(
+        LookupEvidenceInspection
+      )(inspected.body);
+
+      expect(receipt.status).toBe("completed");
+      const [probeRecord, fixtureRecord] = receipt.records;
+      expect(receipt.records).toHaveLength(2);
+      expect(probeRecord?.candidateDid).toMatch(probePattern);
+
+      for (const { t0, t1 } of receipt.records) {
+        expect(t0).not.toBeNull();
+        expect(t1).not.toBeNull();
+        expect(t1 ?? -1).toBeGreaterThanOrEqual(t0 ?? 0);
+      }
+
+      expect(probeRecord).toMatchObject({
+        cached: false,
+        correlationId,
+        kind: "freshProbe",
+        upstreamStatus: 404,
+        upstreamTag: "NotRegistered",
+      });
+      expect(fixtureRecord).toMatchObject({
+        cached: false,
+        candidateDid: fixture.did,
+        correlationId,
+        kind: "fixedFixture",
+        upstreamStatus: 404,
+        upstreamTag: "NotRegistered",
+      });
+      expect(
+        mail.traces.filter((trace) => trace.correlationId !== undefined)
+      ).toEqual([
+        {
+          correlationId,
+          did: receipt.records[0]?.candidateDid,
+          kind: "freshProbe",
+          nsid: GET_PEER,
+        },
+        {
+          correlationId,
+          did: fixture.did,
+          kind: "fixedFixture",
+          nsid: GET_PEER,
+        },
+      ]);
+      expect(
+        mail.traces
+          .filter(({ nsid }) => nsid === RESOLVE_NAME)
+          .every((trace) => trace.kind === undefined)
+      ).toBe(true);
+      expect(JSON.stringify(inspected.body)).not.toContain(tokenDigest);
+      expect(JSON.stringify(receipt)).not.toContain(fixtureToken.slice(7));
+      expect(
+        yield* evidenceControl(world, operator, "close", { correlationId })
+      ).toEqual({ body: { closed: true }, status: 200 });
+      expect(
+        (yield* evidenceControl(world, operator, "prepare", {})).status
+      ).toBe(200);
+      yield* mail.verifyTokens;
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+const openEvidence = (world: Workerd, operator: Caller) =>
+  evidenceControl(world, operator, "prepare", {}).pipe(
+    Effect.flatMap(({ body }) =>
+      Schema.decodeUnknownEffect(PrepareEvidence)(body)
+    )
+  );
+
+const fixtureArmBinding = (fixture: Caller, authorization: string) =>
+  Effect.promise(
+    // @effect-diagnostics-next-line asyncFunction:off -- WebCrypto digest returns a Promise.
+    async () => await tokenDigestOf(authorization)
+  ).pipe(
+    Effect.filterOrFail(
+      (digest) => digest !== null,
+      () => "Could not hash the fixture token"
+    ),
+    Effect.map((tokenDigest) => ({ candidateDid: fixture.did, tokenDigest }))
+  );
+
+it.live(
+  "invalidates an existing window when fleet admission switches off",
+  () =>
+    Effect.gen(function* disabledWhileActive() {
+      const operator = yield* freshCaller("operator");
+      const fixture = yield* freshCaller("example.unregistered.pi");
+      const mail = yield* mailboxFixture([]);
+      const bundle = yield* fleetFixtureBundle("fleet-directory-rpc.ts");
+
+      const world = yield* prepare(30_000, [], undefined, {
+        bundle,
+        evidence: {
+          issuerCommit,
+          operatorDid: operator.did,
+          operatorDocument: operator.document,
+        },
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+      const prepared = yield* openEvidence(world, operator);
+      const now = yield* Clock.currentTimeMillis;
+
+      const arm = yield* signedArm(operator, {
+        ...prepared,
+        issuerCommit,
+        expiresAt: now + 30_000,
+      });
+
+      const fixtureToken = yield* bearer(fixture, "openApi");
+      const expectedFixture = yield* fixtureArmBinding(fixture, fixtureToken);
+
+      const inspect = evidenceControl(world, operator, "inspect", {
+        correlationId: prepared.correlationId,
+      });
+
+      expect(
+        yield* evidenceControl(world, operator, "activate", {
+          arm,
+          fixture: expectedFixture,
+        })
+      ).toMatchObject({ status: 200 });
+      expect(yield* inspect).toMatchObject({
+        status: 200,
+        body: { status: "incomplete", reason: null, records: [] },
+      });
+      expect(yield* getJson(world, "/test/admission-off")).toMatchObject({
+        status: 200,
+        body: { off: true },
+      });
+      expect(yield* inspect).toMatchObject({
+        status: 200,
+        body: {
+          status: "invalid",
+          reason: "LookupEvidenceAdmissionOff",
+          records: [],
+        },
+      });
+      expect(mail.traces).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+const evidenceRoutes = [
+  "prepareFleetLookupEvidence",
+  "activateFleetLookupEvidence",
+  "inspectFleetLookupEvidence",
+  "closeFleetLookupEvidence",
+] as const;
+
+const assertUnknownRefusal = Effect.fnUntraced(function* unknownRefusal(
+  actual: { readonly status: number; readonly body: Schema.Json },
+  unknown: { readonly status: number; readonly body: Schema.Json },
+  route: (typeof evidenceRoutes)[number]
+) {
+  const decode = Schema.decodeUnknownEffect(
+    Schema.Struct({ error: Schema.String })
+  );
+
+  const original = yield* decode(unknown.body);
+  const seen = yield* decode(actual.body);
+
+  expect(actual.status).toBe(unknown.status);
+  expect(seen.error).toBe(original.error.replace("unknownRoute", route));
+});
+
+it.live(
+  "unauthenticated and ordinary signed requests see evidence controls as unknown routes",
+  () =>
+    Effect.gen(function* hiddenControls() {
+      const world = yield* prepare(30_000);
+      yield* start(world);
+      const unknownToken = yield* bearer(world.driver, "unknownRoute");
+      const unknown = yield* postAs(world, "unknownRoute", {}, unknownToken);
+      const unsigned = yield* postAs(world, "unknownRoute", {}, "");
+
+      for (const route of evidenceRoutes) {
+        const token = yield* bearer(world.driver, route);
+        expect(yield* postAs(world, route, {}, token)).toEqual(unknown);
+        yield* assertUnknownRefusal(
+          yield* postAs(world, route, {}, ""),
+          unsigned,
+          route
+        );
+      }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "configured controls give ordinary and admitted callers the generic refusal and consume operator tokens",
+  () =>
+    Effect.gen(function* privateControls() {
+      const operator = yield* freshCaller("operator");
+      const fleet = yield* freshCaller("example.allowed.pi");
+      const mail = yield* mailboxFixture([fleet]);
+
+      const world = yield* prepare(30_000, [], undefined, {
+        evidence: {
+          issuerCommit,
+          operatorDid: operator.did,
+          operatorDocument: operator.document,
+        },
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+      expect(yield* spec(world, fleet)).toMatchObject({ status: 200 });
+      const unsigned = yield* postAs(world, "unknownRoute", {}, "");
+
+      for (const route of evidenceRoutes) {
+        for (const caller of [world.driver, fleet]) {
+          const token = yield* bearer(caller, route);
+          yield* assertUnknownRefusal(
+            yield* postAs(world, route, {}, token),
+            unsigned,
+            route
+          );
+        }
+      }
+
+      const route = "prepareFleetLookupEvidence";
+      const token = yield* bearer(operator, route);
+      expect(yield* postAs(world, route, {}, token)).toMatchObject({
+        status: 200,
+      });
+      yield* assertUnknownRefusal(
+        yield* postAs(world, route, {}, token),
+        unsigned,
+        route
+      );
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live.each([false, true])(
+  "forged operator issuer does not disclose evidence (configured: %s)",
+  (configured) =>
+    Effect.gen(function* checkForgedOperator() {
+      const operator = yield* freshCaller("operator");
+      const unrelated = yield* freshCaller("ordinary");
+      const mail = yield* mailboxFixture([]);
+
+      const evidence = configured
+        ? {
+            issuerCommit,
+            operatorDid: operator.did,
+            operatorDocument: operator.document,
+          }
+        : undefined;
+
+      const world = yield* prepare(30_000, [operator, unrelated], undefined, {
+        evidence,
+        watchMail: mail,
+      });
+
+      yield* start(world);
+
+      const forgedOperator = yield* spec(world, {
+        ...operator,
+        key: world.driver.key,
+      });
+
+      const forgedOrdinary = yield* spec(world, {
+        ...unrelated,
+        key: world.driver.key,
+      });
+
+      expect(forgedOperator).toEqual(forgedOrdinary);
+      expect(forgedOperator.status).toBe(401);
+
+      const route = "prepareFleetLookupEvidence";
+
+      const forgedControl = yield* bearer(
+        { ...operator, key: world.driver.key },
+        route
+      );
+
+      expect(yield* postAs(world, route, {}, forgedControl)).toEqual(
+        yield* postAs(world, route, {}, "")
+      );
+
+      const authentic = yield* spec(world, operator);
+
+      if (configured) {
+        expect(authentic).toEqual(yield* getJson(world, "/openapi.json", ""));
+      } else {
+        expect(authentic.status).toBe(200);
+      }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live.each(["did", "callers"] as const)(
+  "private evidence routes keep the host's original 503 when %s is missing",
+  (omitAuthBinding) =>
+    Effect.gen(function* missingBinding() {
+      const world = yield* prepare(30_000, [], undefined, { omitAuthBinding });
+      yield* start(world);
+      const original = yield* postAs(world, "inspectRun", {}, "");
+      expect(original.status).toBe(503);
+
+      const body = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ error: Schema.String })
+      )(original.body);
+
+      expect(body.error).toContain(
+        "no MISCHIEF_DID or no valid MISCHIEF_CALLERS"
+      );
+
+      for (const route of evidenceRoutes) {
+        expect(yield* postAs(world, route, {}, "")).toEqual(original);
+      }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "an authenticated operator cannot activate evidence while fleet admission is off, and the controls are absent from public OpenAPI",
+  () =>
+    Effect.gen(function* admissionOff() {
+      const operator = yield* freshCaller("operator");
+      const fixture = yield* freshCaller("example.unregistered.pi");
+      const mail = yield* mailboxFixture([]);
+
+      const world = yield* prepare(30_000, [], undefined, {
+        evidence: {
+          issuerCommit,
+          operatorDid: operator.did,
+          operatorDocument: operator.document,
+        },
+        fleetAdmission: "off",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+      const publicSpec = yield* spec(world, world.driver);
+      expect(publicSpec.status).toBe(200);
+
+      const specBody = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ paths: Schema.JsonObject })
+      )(publicSpec.body);
+
+      expect(Object.keys(specBody.paths)).toContain("/inspectRun");
+
+      for (const name of evidenceRoutes) {
+        expect(Object.keys(specBody.paths)).not.toContain(`/${name}`);
+      }
+
+      const prepared = yield* openEvidence(world, operator);
+      const now = yield* Clock.currentTimeMillis;
+
+      const arm = yield* signedArm(operator, {
+        ...prepared,
+        expiresAt: now + 30_000,
+        issuerCommit,
+      });
+
+      const token = yield* bearer(fixture, "openApi");
+      const bound = yield* fixtureArmBinding(fixture, token);
+      expect(
+        yield* evidenceControl(world, operator, "activate", {
+          arm,
+          fixture: bound,
+        })
+      ).toMatchObject({
+        status: 409,
+        body: ConflictTag.make({ code: "LookupEvidenceAdmissionOff" }),
+      });
+      expect(
+        yield* evidenceControl(world, operator, "inspect", {
+          correlationId: prepared.correlationId,
+        })
+      ).toMatchObject({ status: 404, body: missingEvidenceBody });
+      expect(mail.traces).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "unarmed Directory RPC preserves d24552e probe timeout, peer timeout and lookup failure",
+  () =>
+    Effect.gen(function* originalDirectory() {
+      const mail = yield* mailboxFixture([]);
+      const fixture = yield* freshCaller("example.unregistered.pi");
+      const bundle = yield* fleetFixtureBundle("fleet-directory-rpc.ts");
+
+      const options = {
+        bundle,
+        fleetAdmission: "on",
+        watchMail: mail,
+      } as const;
+
+      const route = `/test/peer?did=${encodeURIComponent(fixture.did)}&name=example%2Funregistered`;
+
+      const stalledProbe = yield* prepare(30_000, [], undefined, options);
+      yield* start(stalledProbe);
+      mail.probe.set(null);
+
+      expect(yield* getJson(stalledProbe, route)).toMatchObject({
+        status: 200,
+        body: {
+          source: "directory",
+          peer: {
+            code: "FleetDirectoryUnconfirmed",
+            reason:
+              "Rat King's projected directory is unconfirmed; ask the Mischief desk to check directory mode",
+            status: 503,
+            retryAfter: 10,
+          },
+        },
+      });
+
+      const workingProbe = yield* prepare(30_000, [], undefined, options);
+      yield* start(workingProbe);
+      mail.probe.set({ status: 404, body: cutover.unregistered });
+      mail.hangingPeers.add(fixture.did);
+      expect(yield* getJson(workingProbe, route)).toMatchObject({
+        status: 200,
+        body: {
+          source: "lookup",
+          peer: { reason: "Rat King lookup timed out", status: 503 },
+        },
+      });
+
+      mail.hangingPeers.delete(fixture.did);
+      mail.peerFailures.set(fixture.did, {
+        status: 502,
+        body: { error: "Unavailable" },
+      });
+      expect(yield* getJson(workingProbe, route)).toMatchObject({
+        status: 200,
+        body: {
+          source: "lookup",
+          peer: { reason: "Rat King lookup failed", status: 503 },
+        },
+      });
+      expect(
+        mail.traces.every(
+          ({ kind, correlationId }) =>
+            kind === undefined && correlationId === undefined
+        )
+      ).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+const evidenceScenarios = [
+  "wrong service",
+  "expired grant",
+  "prepared only",
+  "closed",
+  "digest mismatch",
+  "probe timeout",
+  "writer rejection",
+] as const;
+
+const assertScenarioRead = Effect.fnUntraced(function* assertRead(
+  scenario: (typeof evidenceScenarios)[number],
+  read: { readonly status: number; readonly body: Schema.Json }
+) {
+  if (
+    scenario === "wrong service" ||
+    scenario === "expired grant" ||
+    scenario === "prepared only"
+  ) {
+    expect(read).toMatchObject({ status: 404, body: missingEvidenceBody });
+
+    return;
+  }
+
+  const expected = {
+    closed: { reason: "WindowClosed", status: "invalid" },
+    "digest mismatch": {
+      digestMismatch: 1,
+      reason: null,
+      status: "incomplete",
+    },
+    "probe timeout": { reason: "sendFailed:freshProbe", status: "invalid" },
+    "writer rejection": { reason: "EvidenceWriteFailed", status: "invalid" },
+  };
+
+  expect(read).toMatchObject({ status: 200, body: expected[scenario] });
+
+  const evidence = yield* Schema.decodeUnknownEffect(LookupEvidenceInspection)(
+    read.body
+  );
+
+  expect(evidence.records.map(({ kind }) => kind)).toEqual(
+    scenario === "digest mismatch" || scenario === "writer rejection"
+      ? ["freshProbe"]
+      : []
+  );
+});
+
+it.live.each(evidenceScenarios)(
+  "lookup evidence window: %s preserves the typed admission path",
+  (scenario) =>
+    Effect.gen(function* evidenceScenario() {
+      const operator = yield* freshCaller("operator");
+      const fixture = yield* freshCaller("example.unregistered.pi");
+      const mail = yield* mailboxFixture([]);
+
+      const bundle =
+        scenario === "writer rejection"
+          ? yield* fleetFixtureBundle("fleet-evidence-write-fault.ts")
+          : undefined;
+
+      const world = yield* prepare(30_000, [], undefined, {
+        bundle,
+        evidence: {
+          issuerCommit,
+          operatorDid: operator.did,
+          operatorDocument: operator.document,
+        },
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+
+      const fixtureToken = yield* bearer(fixture, "openApi");
+      const bound = yield* fixtureArmBinding(fixture, fixtureToken);
+      const now = yield* Clock.currentTimeMillis;
+
+      const unknown = yield* signedArm(operator, {
+        correlationId: "00000000-0000-4000-8000-000000000009",
+        expiresAt: now + 30_000,
+        issuerCommit,
+        serviceDid: mail.serviceDid,
+      });
+
+      expect(
+        yield* evidenceControl(world, operator, "activate", {
+          arm: unknown,
+          fixture: bound,
+        })
+      ).toMatchObject({
+        status: 409,
+        body: ConflictTag.make({ code: "LookupEvidenceNotPrepared" }),
+      });
+      const prepared = yield* openEvidence(world, operator);
+      const { correlationId } = prepared;
+
+      const rejected =
+        scenario === "wrong service" || scenario === "expired grant";
+
+      const expiresAt = scenario === "expired grant" ? now - 1 : now + 30_000;
+
+      const arm = yield* signedArm(operator, {
+        ...prepared,
+        expiresAt,
+        issuerCommit,
+        serviceDid:
+          scenario === "wrong service" ? MISCHIEF_DID : prepared.serviceDid,
+      });
+
+      const activated =
+        scenario === "prepared only"
+          ? null
+          : yield* evidenceControl(world, operator, "activate", {
+              arm,
+              fixture: bound,
+            });
+
+      if (rejected) {
+        expect(activated).toMatchObject({
+          status: 409,
+          body: ConflictTag.make({ code: "LookupArmRefused" }),
+        });
+      } else if (activated !== null) {
+        expect(activated).toEqual({ status: 200, body: { active: true } });
+      }
+
+      if (scenario === "closed") {
+        expect(
+          yield* evidenceControl(world, operator, "close", { correlationId })
+        ).toEqual({ status: 200, body: { closed: true } });
+      }
+
+      if (scenario === "probe timeout") {
+        mail.probe.set(null);
+      }
+
+      const authorization =
+        scenario === "digest mismatch"
+          ? yield* bearer(fixture, "openApi")
+          : fixtureToken;
+
+      const response = yield* getJson(world, "/openapi.json", authorization);
+      const stalled = scenario === "probe timeout";
+      expect(response).toMatchObject({
+        status: stalled ? 503 : 401,
+        body: { code: stalled ? "FleetDirectoryUnconfirmed" : "NotRegistered" },
+      });
+
+      const read = yield* evidenceControl(world, operator, "inspect", {
+        correlationId,
+      });
+
+      yield* assertScenarioRead(scenario, read);
+
+      expect(mail.traces.map(({ nsid }) => nsid)).toEqual(
+        stalled ? [GET_PEER] : [GET_PEER, RESOLVE_NAME, GET_PEER]
+      );
+
+      const tags = mail.traces.flatMap(({ kind }) =>
+        kind === undefined ? [] : [kind]
+      );
+
+      const failedWriteTags = {
+        "writer rejection": ["freshProbe", "fixedFixture"],
+        "probe timeout": ["freshProbe"],
+        "digest mismatch": ["freshProbe"],
+        "wrong service": [],
+        "expired grant": [],
+        "prepared only": [],
+        closed: [],
+      };
+
+      expect(tags).toEqual(failedWriteTags[scenario]);
+      yield* mail.verifyTokens;
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "only an authenticated pinned operator can see configuration refusals; invalid static key documents cannot authenticate",
+  () =>
+    Effect.gen(function* missingOperator() {
+      const operator = yield* freshCaller("operator");
+      const mail = yield* mailboxFixture([]);
+
+      const noAuthKey = {
+        ...operator,
+        document: { ...operator.document, authentication: [] },
+      };
+
+      const wrongController = {
+        ...operator,
+        document: {
+          ...operator.document,
+          verificationMethod: operator.document.verificationMethod.map(
+            (key) => ({ ...key, controller: MISCHIEF_DID })
+          ),
+        },
+      };
+
+      const enabled = {
+        issuerCommit,
+        operatorDid: operator.did,
+        operatorDocument: operator.document,
+      };
+
+      const missingAuth = null;
+
+      for (const options of [
+        {
+          evidence: { issuerCommit, operatorDid: operator.did },
+          error: missingAuth,
+        },
+        {
+          evidence: { ...enabled, operatorDocument: noAuthKey.document },
+          error: missingAuth,
+        },
+        {
+          evidence: { ...enabled, operatorDocument: wrongController.document },
+          error: missingAuth,
+        },
+        { evidence: undefined, error: missingAuth },
+        { evidence: { ...enabled, operatorDid: "" }, error: missingAuth },
+        { evidence: { ...enabled, issuerCommit: "" }, error: missingAuth },
+        {
+          evidence: { ...enabled, operatorDid: MISCHIEF_DID },
+          error: "LookupEvidenceWrongOperator",
+        },
+        {
+          evidence: { ...enabled, issuerCommit: issuerCommit.slice(0, 12) },
+          error: "LookupEvidenceNotConfigured",
+        },
+      ]) {
+        const world = yield* prepare(30_000, [], undefined, {
+          evidence: options.evidence,
+          fleetAdmission: "on",
+          watchMail: mail,
+        });
+
+        yield* start(world);
+
+        const prepareResult = yield* evidenceControl(
+          world,
+          operator,
+          "prepare",
+          {}
+        );
+
+        if (options.error === null) {
+          const unknown = yield* bearer(operator, "unknownRoute");
+          const original = yield* postAs(world, "unknownRoute", {}, unknown);
+          yield* assertUnknownRefusal(
+            prepareResult,
+            original,
+            "prepareFleetLookupEvidence"
+          );
+        } else {
+          expect(prepareResult).toMatchObject({
+            body: { error: options.error },
+            status: 403,
+          });
+        }
+      }
+
+      expect(mail.traces).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
 it.live(
   "the cutover template route yields typed NotRegistered without waking or caching the miss",
   () =>
@@ -1130,6 +2131,12 @@ it.live(
       expect(mail.mailboxWakes).toEqual([]);
 
       expect(mail.queries).toEqual([cutover.templateRoute.name, first.did]);
+      expect(
+        mail.traces.every(
+          ({ correlationId, kind }) =>
+            correlationId === undefined && kind === undefined
+        )
+      ).toBe(true);
       mail.peers.set(first.did, first.document);
       expect((yield* spec(world, first)).status).toBe(200);
       expect((yield* spec(world, next)).status).toBe(200);

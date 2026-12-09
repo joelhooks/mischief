@@ -32,8 +32,8 @@ it.effect.prop(
         () => now
       );
 
-      const read = () => Effect.promise(projected);
-      const wave = Array.from({ length: concurrent }, projected);
+      const read = () => Effect.promise(projected.read);
+      const wave = Array.from({ length: concurrent }, projected.read);
       expect(probes).toBe(1);
       now = 100;
       first.resolve("projected");
@@ -72,7 +72,7 @@ it.effect(
         () => now
       );
 
-      const read = () => Effect.promise(mode);
+      const read = () => Effect.promise(mode.read);
       expect(yield* read()).toEqual({ projected: false, retryAfter: 10 });
       now = 9999;
       expect(yield* read()).toEqual({ projected: false, retryAfter: 1 });

@@ -2,6 +2,7 @@ import { NodeHttpServer, NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { DeskLease, DeskWakeResult } from "@mischief/core/desk-wake";
 import {
+  Console,
   Effect,
   Fiber,
   FileSystem,
@@ -19,6 +20,7 @@ import {
   HttpServer,
 } from "effect/http";
 import { TestClock } from "effect/testing";
+import { vi } from "vitest";
 
 import { deskHostClient } from "../../worker/src/desk-host-client.js";
 import {
@@ -708,6 +710,16 @@ it.effect(
         fs.makeTempDirectoryScoped()
       );
 
+      const output = yield* Console.Console;
+
+      const log = yield* Effect.acquireRelease(
+        Effect.sync(() => vi.spyOn(output, "log").mockImplementation(() => {})),
+        (mock) =>
+          Effect.sync(() => {
+            mock.mockRestore();
+          })
+      );
+
       yield* serve("false", "wake-probe", dir);
 
       for (const [versions, permanent] of [
@@ -727,14 +739,21 @@ it.effect(
 
         const reason = "Muster refused this desk (Muster permanent=false)";
 
+        log.mockClear();
+        const line = `desk_wake_protocol=${permanent ? "legacy" : "v2"}`;
+
         const lease = yield* HttpClient.get(`${base}/lease`, {
           headers: requestHeaders,
         });
+
+        expect(log.mock.calls).toEqual([[line]]);
 
         const wake = yield* HttpClient.post(`${base}/wake`, {
           headers: requestHeaders,
           body: HttpBody.jsonUnsafe({ messageId: "legacy" }),
         });
+
+        expect(log.mock.calls).toEqual([[line], [line]]);
 
         expect(lease.status).toBe(200);
         expect(wake.status).toBe(200);

@@ -91961,6 +91961,10 @@ var StaticCallerDocuments = Schema139.fromJsonString(
                   (lxm) => staticLxms.has(lxm) ? void 0 : `Unknown static caller lxm ${JSON.stringify(lxm)}. Use the exact lxm of a routed Mischief capability, then retry the plan.`
                 )
               )
+            ).check(
+              Schema139.isMinLength(1, {
+                message: "An empty static caller lxm grant would refuse every route. List at least one routed Mischief lxm, then retry the plan."
+              })
             )
           )
         })

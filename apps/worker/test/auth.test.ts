@@ -117,7 +117,7 @@ const countedPost = (world: Workerd, route: string, caller: Caller) =>
   });
 
 it.live(
-  "a static operator grant admits only inspectDeskWake and never reaches PlanRun on refusal",
+  "static caller grants admit exactly their listed routes without calling PlanRun on refusal",
   () =>
     Effect.gen(function* scope() {
       const operator = yield* freshCaller("operator");
@@ -130,9 +130,21 @@ it.live(
         },
       };
 
+      const reader = yield* freshCaller("scoped-reader");
+
+      const scopedReader = {
+        ...reader,
+        document: {
+          ...reader.document,
+          mischief: {
+            lxms: ["sh.mschf.mischief.submitPlan", "sh.mschf.mischief.openApi"],
+          },
+        },
+      };
+
       const bundle = yield* staticScopeBundle;
 
-      const world = yield* prepare(30_000, [scoped], undefined, {
+      const world = yield* prepare(30_000, [scoped, scopedReader], undefined, {
         bundle,
         deskWakeSender: operator.did,
         fleetAdmission: "off",
@@ -140,14 +152,14 @@ it.live(
 
       yield* start(world);
 
-      expect(
-        (yield* postStored(
-          world,
-          "inspectDeskWake",
-          { name: "sample/desk" },
-          operator
-        )).status
-      ).toBe(200);
+      const wake = yield* postStored(
+        world,
+        "inspectDeskWake",
+        { name: "sample/desk" },
+        operator
+      );
+
+      expect(wake.status, JSON.stringify(wake.body)).toBe(200);
 
       for (const route of [
         "planRun",
@@ -161,6 +173,36 @@ it.live(
         expect(response.status).toBe(403);
         expect(yield* response.json).toMatchObject({ error: "NotGranted" });
       }
+
+      const operatorOpenApi = yield* bearer(operator, "openApi");
+
+      expect(
+        yield* getJson(world, "/openapi.json", operatorOpenApi)
+      ).toMatchObject({
+        body: { error: "NotGranted" },
+        status: 403,
+      });
+
+      const readerOpenApi = yield* bearer(reader, "openApi");
+
+      expect(
+        (yield* getJson(world, "/openapi.json", readerOpenApi)).status
+      ).toBe(200);
+
+      const submitted = yield* postStored(
+        world,
+        "submitPlan",
+        { plan: thinkPlan, runId: "scoped" },
+        reader
+      );
+
+      expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+
+      const denied = yield* countedPost(world, "inspectRun", reader);
+
+      expect(denied.headers["x-test-plan-run-calls"]).toBe("0");
+      expect(denied.status).toBe(403);
+      expect(yield* denied.json).toMatchObject({ error: "NotGranted" });
 
       const openApi = yield* bearer(world.driver, "openApi");
 

@@ -13,7 +13,7 @@ Run from the Mischief checkout with the existing celld settings loaded. `MISCHIE
 
 ## Scoped static callers
 
-Put `mischief.lxms` in the trusted seed entry, not a snapshot, reserved, or extras file. Generated additions do not carry authority metadata. An omitted `lxms` leaves existing access unchanged. An empty list grants no Worker capability. An explicit list accepts only exact methods from the Worker's static route table; an unknown name fails config decoding. A grant does not replace a route's own policy checks.
+Put `mischief.lxms` in the trusted seed entry, not a snapshot, reserved, or extras file. Generated additions do not carry authority metadata. An omitted `lxms` leaves existing access unchanged. An empty list grants no Worker capability. An explicit list must include at least one method and accepts only exact methods from the Worker's static route table. An empty list would refuse every route, so the config decoder rejects it, just as it rejects an unknown name. A grant does not replace a route's own policy checks.
 
 The Rat King wake operator's public document must carry `"mischief":{"lxms":["sh.mschf.mischief.inspectDeskWake"]}`. The config decoder deliberately refuses a missing or broader grant for the privileged operator DID: it must never enter the static caller set unscoped. Keep the public key provenance with the private caller review inputs, and verify the current signing key before deployment. Lookup-evidence mode remains mutually exclusive with listing the operator as a desk-wake caller.
 

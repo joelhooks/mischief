@@ -193,6 +193,18 @@ it.effect(
     })
 );
 
+it.effect("rejects an empty lxm grant before locking a caller out", () =>
+  Effect.gen(function* emptyGrant() {
+    const result = yield* callersFrom([
+      { ...documentWith(PUBLIC_JWK), mischief: { lxms: [] } },
+    ]);
+
+    expect(Exit.isFailure(result) ? String(result.cause) : "").toContain(
+      "An empty static caller lxm grant would refuse every route"
+    );
+  })
+);
+
 const fleetEntry = (name: string, status?: "live" | "idle" | "retired") => {
   const did = `did:web:${name.replace("/", ".")}.pi.ratking-fleet.invalid`;
 

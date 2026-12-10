@@ -23,6 +23,11 @@ export const StaticCallerDocuments = Schema.fromJsonString(
                     : `Unknown static caller lxm ${JSON.stringify(lxm)}. Use the exact lxm of a routed Mischief capability, then retry the plan.`
                 )
               )
+            ).check(
+              Schema.isMinLength(1, {
+                message:
+                  "An empty static caller lxm grant would refuse every route. List at least one routed Mischief lxm, then retry the plan.",
+              })
             )
           ),
         })

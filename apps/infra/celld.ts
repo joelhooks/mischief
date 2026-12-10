@@ -84,6 +84,13 @@ export const celldStack = (hostServices: Layer.Layer<HostShell>) =>
         Config.String("MISCHIEF_BINDINGS_FILE")
       );
 
+      const goUrl = yield* Config.String("MISCHIEF_OPENCODE_GO_URL").pipe(
+        Config.withDefault("")
+      );
+
+      const deepseekGoUrl =
+        Option.isSome(bindingsFile) && goUrl.trim() !== "" ? goUrl : undefined;
+
       const deskWake = yield* deskWakeFromConfig;
 
       if (deskWake !== null) {
@@ -156,6 +163,7 @@ export const celldStack = (hostServices: Layer.Layer<HostShell>) =>
       const prepared = yield* buildWorker({
         callers,
         commit,
+        deepseekGoUrl,
         deskWakeSender: deskWake?.sender,
         did,
         judge,
@@ -237,6 +245,9 @@ export const celldStack = (hostServices: Layer.Layer<HostShell>) =>
                       "MISCHIEF_JEV_KEY",
                       ...(peonBoxes === "on" ? ["MISCHIEF_BOX_KEY"] : []),
                       ...(deskWake === null ? [] : ["MISCHIEF_DESK_WAKE_KEY"]),
+                      ...(deepseekGoUrl === undefined
+                        ? []
+                        : ["MISCHIEF_OPENCODE_GO_KEY"]),
                       ...(opusBridgeUrl === ""
                         ? []
                         : ["MISCHIEF_OPUS_BRIDGE_KEY"]),

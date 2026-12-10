@@ -2233,10 +2233,10 @@ function ReadableStreamFrom(iterable) {
     }
   });
 }
-function ReadableStreamToAsyncIterable(stream2) {
-  if (stream2[Symbol.asyncIterator])
-    return stream2;
-  const reader = stream2.getReader();
+function ReadableStreamToAsyncIterable(stream3) {
+  if (stream3[Symbol.asyncIterator])
+    return stream3;
+  const reader = stream3.getReader();
   return {
     async next() {
       try {
@@ -2260,14 +2260,14 @@ function ReadableStreamToAsyncIterable(stream2) {
     }
   };
 }
-async function CancelReadableStream(stream2) {
-  if (stream2 === null || typeof stream2 !== "object")
+async function CancelReadableStream(stream3) {
+  if (stream3 === null || typeof stream3 !== "object")
     return;
-  if (stream2[Symbol.asyncIterator]) {
-    await stream2[Symbol.asyncIterator]().return?.();
+  if (stream3[Symbol.asyncIterator]) {
+    await stream3[Symbol.asyncIterator]().return?.();
     return;
   }
-  const reader = stream2.getReader();
+  const reader = stream3.getReader();
   const cancelPromise = reader.cancel();
   reader.releaseLock();
   await cancelPromise;
@@ -3085,9 +3085,9 @@ var init_streaming = __esm({
           }
         });
         const branch = (queue) => {
-          const stream2 = new _Stream(() => teeIterator(queue), controller, __classPrivateFieldGet2(this, _Stream_client, "f"));
-          __classPrivateFieldSet(stream2, _Stream_isTeeBranch, true, "f");
-          return stream2;
+          const stream3 = new _Stream(() => teeIterator(queue), controller, __classPrivateFieldGet2(this, _Stream_client, "f"));
+          __classPrivateFieldSet(stream3, _Stream_isTeeBranch, true, "f");
+          return stream3;
         };
         return [branch(left), branch(right)];
       }
@@ -7763,7 +7763,7 @@ var init_AbstractChatCompletionRunner = __esm({
       }
       async _runTools(client, params2, runner, options2) {
         const role = "tool";
-        const { tool_choice = "auto", stream: stream2, toolContext: inputToolContext, ...restParams } = params2;
+        const { tool_choice = "auto", stream: stream3, toolContext: inputToolContext, ...restParams } = params2;
         const toolContext = inputToolContext;
         const singleFunctionToCall = (
           // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Chat history and tool-choice inputs can contain runtime variants that select different runner behavior.
@@ -9179,9 +9179,9 @@ var init_ChatCompletionStream = __esm({
        * Original input messages are not included in the serialized stream. Tool-result
        * messages explicitly serialized by a streaming tool runner are replayed.
        */
-      static fromReadableStream(stream2) {
+      static fromReadableStream(stream3) {
         const runner = new _ChatCompletionStream(null);
-        runner._run(() => runner._fromReadableStream(stream2));
+        runner._run(() => runner._fromReadableStream(stream3));
         return runner;
       }
       /** Starts a streaming chat completion request and returns its event-driven helper. */
@@ -9207,15 +9207,15 @@ var init_ChatCompletionStream = __esm({
           __classPrivateFieldSet(this, _ChatCompletionStream_params, serialized, "f");
           __classPrivateFieldSet(this, _ChatCompletionStream_hasAutoParseableTool, serialized.tools?.some((tool) => isChatCompletionFunctionTool(tool) && (isAutoParsableTool(tool) || tool.function.strict === true)) ?? false, "f");
         }) : void 0;
-        const stream2 = await client.chat.completions.create(requestParams, {
+        const stream3 = await client.chat.completions.create(requestParams, {
           ...options2,
           signal: this.controller.signal
         }).finally(stopObserving);
         this._connected();
-        for await (const chunk of stream2) {
+        for await (const chunk of stream3) {
           __classPrivateFieldGet2(this, _ChatCompletionStream_instances, "m", _ChatCompletionStream_addChunk).call(this, chunk);
         }
-        if (stream2.controller.signal?.aborted) {
+        if (stream3.controller.signal?.aborted) {
           throw this._userAbortError();
         }
         return this._addChatCompletion(__classPrivateFieldGet2(this, _ChatCompletionStream_instances, "m", _ChatCompletionStream_endRequest).call(this));
@@ -9224,9 +9224,9 @@ var init_ChatCompletionStream = __esm({
         this._listenForAbort(options2?.signal);
         __classPrivateFieldGet2(this, _ChatCompletionStream_instances, "m", _ChatCompletionStream_beginRequest).call(this);
         this._connected();
-        const stream2 = Stream.fromReadableStream(readableStream, this.controller);
+        const stream3 = Stream.fromReadableStream(readableStream, this.controller);
         let chatId;
-        for await (const item of stream2) {
+        for await (const item of stream3) {
           if ("error" in item && hasOwn(item, "error") && typeof item.error === "object" && item.error !== null) {
             throw new APIError(void 0, item.error, void 0, void 0);
           }
@@ -9255,7 +9255,7 @@ var init_ChatCompletionStream = __esm({
             chatId = chunk.id;
           }
         }
-        if (stream2.controller.signal?.aborted) {
+        if (stream3.controller.signal?.aborted) {
           throw this._userAbortError();
         }
         if (__classPrivateFieldGet2(this, _ChatCompletionStream_currentChatCompletionSnapshot, "f")) {
@@ -9803,8 +9803,8 @@ var init_ChatCompletionStream = __esm({
       }
       /** Serializes raw completion chunks into a readable stream for transfer to another runtime. */
       toReadableStream() {
-        const stream2 = new Stream(this[Symbol.asyncIterator].bind(this), this.controller);
-        return stream2.toReadableStream();
+        const stream3 = new Stream(this[Symbol.asyncIterator].bind(this), this.controller);
+        return stream3.toReadableStream();
       }
     };
   }
@@ -9820,9 +9820,9 @@ var init_ChatCompletionStreamingRunner = __esm({
     init_chatCompletionUtils();
     ChatCompletionStreamingRunner = class _ChatCompletionStreamingRunner extends ChatCompletionStream {
       /** Restores a serialized tool run, including intermediate completions and tool-result messages. */
-      static fromReadableStream(stream2) {
+      static fromReadableStream(stream3) {
         const runner = new _ChatCompletionStreamingRunner(null);
-        runner._run(() => runner._fromReadableStream(stream2));
+        runner._run(() => runner._fromReadableStream(stream3));
         return runner;
       }
       /** Serializes completion chunks and tool-result messages for replay in another runtime. */
@@ -9854,8 +9854,8 @@ var init_ChatCompletionStreamingRunner = __esm({
             this.off("message", onMessage);
           };
         }, { onReturn: () => this.abort() });
-        const stream2 = new Stream(() => iterator, this.controller);
-        return stream2.toReadableStream();
+        const stream3 = new Stream(() => iterator, this.controller);
+        return stream3.toReadableStream();
       }
       /** Starts a streaming tool loop and returns its event-driven conversation runner. */
       static runTools(client, params2, options2) {
@@ -15407,27 +15407,27 @@ var init_AssistantStream = __esm({
         }, { onReturn: () => this.abort() });
       }
       /** Restores an assistant stream from events serialized by `toReadableStream()`. */
-      static fromReadableStream(stream2) {
+      static fromReadableStream(stream3) {
         const runner = new _AssistantStream();
-        runner._run(() => runner._fromReadableStream(stream2));
+        runner._run(() => runner._fromReadableStream(stream3));
         return runner;
       }
       async _fromReadableStream(readableStream, options2) {
         this._listenForAbort(options2?.signal);
         this._connected();
-        const stream2 = Stream.fromReadableStream(readableStream, this.controller);
-        for await (const event of stream2) {
+        const stream3 = Stream.fromReadableStream(readableStream, this.controller);
+        for await (const event of stream3) {
           __classPrivateFieldGet2(this, _AssistantStream_instances, "m", _AssistantStream_addEvent).call(this, event);
         }
-        if (stream2.controller.signal?.aborted) {
+        if (stream3.controller.signal?.aborted) {
           throw this._userAbortError();
         }
         return this._addRun(__classPrivateFieldGet2(this, _AssistantStream_instances, "m", _AssistantStream_endRequest).call(this));
       }
       /** Serializes assistant events into a readable stream for transfer to another runtime. */
       toReadableStream() {
-        const stream2 = new Stream(this[Symbol.asyncIterator].bind(this), this.controller);
-        return stream2.toReadableStream();
+        const stream3 = new Stream(this[Symbol.asyncIterator].bind(this), this.controller);
+        return stream3.toReadableStream();
       }
       /** Submits tool outputs and starts streaming the continuation of an existing assistant run. */
       static createToolAssistantStream(runId2, runs, params2, options2) {
@@ -15441,15 +15441,15 @@ var init_AssistantStream = __esm({
       async _createToolAssistantStream(run2, runId2, params2, options2) {
         this._listenForAbort(options2?.signal);
         const body = { ...params2, stream: true };
-        const stream2 = await run2.submitToolOutputs(runId2, body, {
+        const stream3 = await run2.submitToolOutputs(runId2, body, {
           ...options2,
           signal: this.controller.signal
         });
         this._connected();
-        for await (const event of stream2) {
+        for await (const event of stream3) {
           __classPrivateFieldGet2(this, _AssistantStream_instances, "m", _AssistantStream_addEvent).call(this, event);
         }
-        if (stream2.controller.signal?.aborted) {
+        if (stream3.controller.signal?.aborted) {
           throw this._userAbortError();
         }
         return this._addRun(__classPrivateFieldGet2(this, _AssistantStream_instances, "m", _AssistantStream_endRequest).call(this));
@@ -15516,12 +15516,12 @@ var init_AssistantStream = __esm({
       async _createThreadAssistantStream(thread, params2, options2) {
         this._listenForAbort(options2?.signal);
         const body = { ...params2, stream: true };
-        const stream2 = await thread.createAndRun(body, { ...options2, signal: this.controller.signal });
+        const stream3 = await thread.createAndRun(body, { ...options2, signal: this.controller.signal });
         this._connected();
-        for await (const event of stream2) {
+        for await (const event of stream3) {
           __classPrivateFieldGet2(this, _AssistantStream_instances, "m", _AssistantStream_addEvent).call(this, event);
         }
-        if (stream2.controller.signal?.aborted) {
+        if (stream3.controller.signal?.aborted) {
           throw this._userAbortError();
         }
         return this._addRun(__classPrivateFieldGet2(this, _AssistantStream_instances, "m", _AssistantStream_endRequest).call(this));
@@ -15529,12 +15529,12 @@ var init_AssistantStream = __esm({
       async _createAssistantStream(run2, threadId, params2, options2) {
         this._listenForAbort(options2?.signal);
         const body = { ...params2, stream: true };
-        const stream2 = await run2.create(threadId, body, { ...options2, signal: this.controller.signal });
+        const stream3 = await run2.create(threadId, body, { ...options2, signal: this.controller.signal });
         this._connected();
-        for await (const event of stream2) {
+        for await (const event of stream3) {
           __classPrivateFieldGet2(this, _AssistantStream_instances, "m", _AssistantStream_addEvent).call(this, event);
         }
-        if (stream2.controller.signal?.aborted) {
+        if (stream3.controller.signal?.aborted) {
           throw this._userAbortError();
         }
         return this._addRun(__classPrivateFieldGet2(this, _AssistantStream_instances, "m", _AssistantStream_endRequest).call(this));
@@ -19195,27 +19195,27 @@ var init_ResponseStream = __esm({
         return runner;
       }
       /** Consumes serialized response events from a readable stream in another runtime. */
-      static fromReadableStream(stream2) {
+      static fromReadableStream(stream3) {
         const runner = new _ResponseStream(null);
-        runner._run(() => runner._fromReadableStream(stream2));
+        runner._run(() => runner._fromReadableStream(stream3));
         return runner;
       }
       async _createOrRetrieveResponse(client, params2, options2) {
         this._listenForAbort(options2?.signal);
         __classPrivateFieldGet2(this, _ResponseStream_instances, "m", _ResponseStream_beginRequest).call(this);
-        let stream2;
+        let stream3;
         let starting_after = null;
         if ("response_id" in params2) {
-          stream2 = await client.responses.retrieve(params2.response_id, { stream: true }, { ...options2, signal: this.controller.signal, stream: true });
+          stream3 = await client.responses.retrieve(params2.response_id, { stream: true }, { ...options2, signal: this.controller.signal, stream: true });
           starting_after = params2.starting_after ?? null;
         } else {
-          stream2 = await client.responses.create({ ...params2, stream: true }, { ...options2, signal: this.controller.signal });
+          stream3 = await client.responses.create({ ...params2, stream: true }, { ...options2, signal: this.controller.signal });
         }
         this._connected();
-        for await (const event of stream2) {
+        for await (const event of stream3) {
           __classPrivateFieldGet2(this, _ResponseStream_instances, "m", _ResponseStream_addEvent).call(this, event, starting_after);
         }
-        if (stream2.controller.signal?.aborted) {
+        if (stream3.controller.signal?.aborted) {
           throw this._userAbortError();
         }
         return __classPrivateFieldGet2(this, _ResponseStream_instances, "m", _ResponseStream_endRequest).call(this);
@@ -19224,11 +19224,11 @@ var init_ResponseStream = __esm({
         this._listenForAbort(options2?.signal);
         __classPrivateFieldGet2(this, _ResponseStream_instances, "m", _ResponseStream_beginRequest).call(this);
         this._connected();
-        const stream2 = Stream.fromReadableStream(readableStream, this.controller);
-        for await (const event of stream2) {
+        const stream3 = Stream.fromReadableStream(readableStream, this.controller);
+        for await (const event of stream3) {
           __classPrivateFieldGet2(this, _ResponseStream_instances, "m", _ResponseStream_addEvent).call(this, event, null);
         }
-        if (stream2.controller.signal?.aborted) {
+        if (stream3.controller.signal?.aborted) {
           throw this._userAbortError();
         }
         return __classPrivateFieldGet2(this, _ResponseStream_instances, "m", _ResponseStream_endRequest).call(this);
@@ -21991,430 +21991,6 @@ var init_error_body = __esm({
   }
 });
 
-// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/headers.js
-function headersToRecord(headers) {
-  const result = {};
-  for (const [key, value] of headers.entries()) {
-    result[key] = value;
-  }
-  return result;
-}
-var init_headers2 = __esm({
-  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/headers.js"() {
-  }
-});
-
-// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/pi-user-agent.js
-function loadNodeOs() {
-  if (typeof process === "undefined" || !(process.versions?.node || process.versions?.bun)) {
-    return null;
-  }
-  return process.getBuiltinModule?.("node:os") ?? null;
-}
-function getPiUserAgent() {
-  return nodeOs ? `pi (${nodeOs.platform()} ${nodeOs.release()}; ${nodeOs.arch()})` : "pi (browser)";
-}
-var nodeOs;
-var init_pi_user_agent = __esm({
-  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/pi-user-agent.js"() {
-    nodeOs = loadNodeOs();
-  }
-});
-
-// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/provider-env.js
-function getBunSandboxEnvValue(name) {
-  if (typeof process === "undefined" || !process.versions?.bun || Object.keys(process.env).length > 0) {
-    return void 0;
-  }
-  if (procEnvCache === null) {
-    procEnvCache = /* @__PURE__ */ new Map();
-    try {
-      const { readFileSync } = __require("node:fs");
-      const data = readFileSync("/proc/self/environ", "utf-8");
-      for (const entry3 of data.split("\0")) {
-        const idx = entry3.indexOf("=");
-        if (idx > 0) {
-          procEnvCache.set(entry3.slice(0, idx), entry3.slice(idx + 1));
-        }
-      }
-    } catch {
-    }
-  }
-  return procEnvCache.get(name);
-}
-function getProviderEnvValue(name, env) {
-  return env?.[name] || (typeof process !== "undefined" ? process.env[name] : void 0) || getBunSandboxEnvValue(name) || void 0;
-}
-var procEnvCache;
-var init_provider_env = __esm({
-  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/provider-env.js"() {
-    procEnvCache = null;
-  }
-});
-
-// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/provider-retry.js
-function isProviderError(error) {
-  if (!(error instanceof Error) || !("status" in error) || !("headers" in error))
-    return false;
-  return (error.status === void 0 || typeof error.status === "number") && (error.headers === void 0 || error.headers instanceof Headers);
-}
-function isRetryableProviderError(error) {
-  const shouldRetry = error.headers?.get("x-should-retry");
-  if (shouldRetry === "true")
-    return true;
-  if (shouldRetry === "false")
-    return false;
-  if (error.status === void 0)
-    return true;
-  return error.status === 408 || error.status === 409 || error.status === 429 || typeof error.status === "number" && error.status >= 500;
-}
-function validateServerRetryDelayMs(delayMs, maxRetryDelayMs, providerErrorMessage) {
-  const maxDelayMs = maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
-  if (maxDelayMs > 0 && delayMs > maxDelayMs) {
-    throw new Error(`Server requested ${Math.ceil(delayMs / 1e3)}s retry delay (max: ${Math.ceil(maxDelayMs / 1e3)}s). ${providerErrorMessage}`);
-  }
-  return delayMs;
-}
-function getRetryDelayMs(error, retryIndex, maxRetryDelayMs) {
-  const retryAfterMs = error.headers?.get("retry-after-ms");
-  if (retryAfterMs) {
-    const value = Number.parseFloat(retryAfterMs);
-    if (Number.isFinite(value))
-      return validateServerRetryDelayMs(value, maxRetryDelayMs, error.message);
-  }
-  const retryAfter = error.headers?.get("retry-after");
-  if (retryAfter) {
-    const seconds = Number.parseFloat(retryAfter);
-    const delayMs = Number.isNaN(seconds) ? Date.parse(retryAfter) - Date.now() : seconds * 1e3;
-    if (Number.isFinite(delayMs))
-      return validateServerRetryDelayMs(delayMs, maxRetryDelayMs, error.message);
-  }
-  const exponentialDelay = Math.min(0.5 * 2 ** retryIndex, 8) * 1e3;
-  return exponentialDelay * (1 - Math.random() * 0.25);
-}
-function createAbortError() {
-  const error = new Error("Request aborted");
-  error.name = "AbortError";
-  return error;
-}
-function abortableSleep(ms, signal) {
-  return new Promise((resolve2, reject) => {
-    if (signal?.aborted) {
-      reject(createAbortError());
-      return;
-    }
-    const onAbort = () => {
-      clearTimeout(timeout2);
-      reject(createAbortError());
-    };
-    const timeout2 = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve2();
-    }, Math.max(0, ms));
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
-}
-async function retryProviderRequest(request2, options2 = {}) {
-  const maxRetries = options2.maxRetries ?? 0;
-  let retriesRemaining = maxRetries;
-  for (; ; ) {
-    try {
-      return await request2();
-    } catch (error) {
-      if (options2.signal?.aborted)
-        throw createAbortError();
-      if (retriesRemaining <= 0 || !isProviderError(error) || !isRetryableProviderError(error))
-        throw error;
-      if (error.status !== void 0 && options2.noRetryStatuses?.includes(error.status))
-        throw error;
-      const retryIndex = maxRetries - retriesRemaining;
-      retriesRemaining--;
-      await abortableSleep(getRetryDelayMs(error, retryIndex, options2.maxRetryDelayMs), options2.signal);
-    }
-  }
-}
-var DEFAULT_MAX_RETRY_DELAY_MS;
-var init_provider_retry = __esm({
-  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/provider-retry.js"() {
-    DEFAULT_MAX_RETRY_DELAY_MS = 6e4;
-  }
-});
-
-// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/constrained-sampling.js
-function isJsonSchemaObject(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function isStructuredSchema(schema2) {
-  if (!isJsonSchemaObject(schema2))
-    return false;
-  const types2 = typeof schema2.type === "string" ? [schema2.type] : Array.isArray(schema2.type) ? schema2.type : [];
-  return types2.includes("object") || types2.includes("array") || schema2.properties !== void 0 || schema2.items !== void 0;
-}
-function schemaAllowsNull(schema2) {
-  if (!isJsonSchemaObject(schema2))
-    return false;
-  if (schema2.type === "null" || Array.isArray(schema2.type) && schema2.type.includes("null"))
-    return true;
-  if (schema2.const === null || Array.isArray(schema2.enum) && schema2.enum.includes(null))
-    return true;
-  return Array.isArray(schema2.anyOf) && schema2.anyOf.some((variant) => schemaAllowsNull(variant));
-}
-function makeJsonSchemaNodeStrict(schema2, isUnsupportedKeyword) {
-  if (!isJsonSchemaObject(schema2)) {
-    throw new UnsupportedStrictJsonSchemaError("boolean schemas are unsupported");
-  }
-  for (const key of UNSUPPORTED_STRICT_SCHEMA_KEYS) {
-    if (schema2[key] !== void 0) {
-      throw new UnsupportedStrictJsonSchemaError(`${key} schemas are unsupported`);
-    }
-  }
-  if (isUnsupportedKeyword) {
-    for (const [key, value] of Object.entries(schema2)) {
-      if (isUnsupportedKeyword(key, value)) {
-        throw new UnsupportedStrictJsonSchemaError(`${key}: ${JSON.stringify(value)} is unsupported`);
-      }
-    }
-  }
-  if (schema2.anyOf !== void 0) {
-    if (!Array.isArray(schema2.anyOf) || schema2.anyOf.length === 0) {
-      throw new UnsupportedStrictJsonSchemaError("anyOf must contain at least one schema");
-    }
-    for (const variant of schema2.anyOf) {
-      if (isStructuredSchema(variant)) {
-        throw new UnsupportedStrictJsonSchemaError("object and array unions are unsupported");
-      }
-      makeJsonSchemaNodeStrict(variant, isUnsupportedKeyword);
-    }
-  }
-  if (schema2.items !== void 0) {
-    if (Array.isArray(schema2.items)) {
-      throw new UnsupportedStrictJsonSchemaError("tuple schemas are unsupported");
-    }
-    makeJsonSchemaNodeStrict(schema2.items, isUnsupportedKeyword);
-  }
-  const isObjectSchema = schema2.type === "object";
-  if (schema2.properties !== void 0 && !isObjectSchema) {
-    throw new UnsupportedStrictJsonSchemaError("properties require type object");
-  }
-  if (!isObjectSchema)
-    return;
-  if (schema2.additionalProperties !== void 0 && schema2.additionalProperties !== false) {
-    throw new UnsupportedStrictJsonSchemaError("schema-valued or true additionalProperties is unsupported");
-  }
-  if (schema2.properties !== void 0 && !isJsonSchemaObject(schema2.properties)) {
-    throw new UnsupportedStrictJsonSchemaError("object properties must be a schema map");
-  }
-  if (schema2.required !== void 0 && (!Array.isArray(schema2.required) || schema2.required.some((key) => typeof key !== "string"))) {
-    throw new UnsupportedStrictJsonSchemaError("object required must be a string array");
-  }
-  const properties = schema2.properties ?? {};
-  const propertyNames = Object.keys(properties);
-  const required = new Set(Array.isArray(schema2.required) ? schema2.required : []);
-  if ([...required].some((key) => !propertyNames.includes(key))) {
-    throw new UnsupportedStrictJsonSchemaError("required contains an unknown property");
-  }
-  for (const [key, property] of Object.entries(properties)) {
-    makeJsonSchemaNodeStrict(property, isUnsupportedKeyword);
-    if (!required.has(key) && !schemaAllowsNull(property)) {
-      properties[key] = { anyOf: [property, { type: "null" }] };
-    }
-  }
-  schema2.required = propertyNames;
-  schema2.additionalProperties = false;
-}
-function makeStrictJsonSchema(schema2, isUnsupportedKeyword) {
-  const cloned = structuredClone(schema2);
-  if (!isJsonSchemaObject(cloned)) {
-    throw new UnsupportedStrictJsonSchemaError("root schema must have type object");
-  }
-  makeJsonSchemaNodeStrict(cloned, isUnsupportedKeyword);
-  if (cloned.type !== "object") {
-    throw new UnsupportedStrictJsonSchemaError("root schema must have type object");
-  }
-  return cloned;
-}
-function getJsonSchemaToolParameters(tool, strict2) {
-  return strict2 === true ? makeStrictJsonSchema(tool.parameters) : tool.parameters;
-}
-function getGrammarToolInput(toolName, arguments_, inputProperty) {
-  const input = arguments_[inputProperty];
-  if (typeof input !== "string") {
-    throw new Error(`Grammar tool call "${toolName}" requires argument "${inputProperty}" to be a string.`);
-  }
-  return input;
-}
-function appendGrammarToolInputJsonDelta(buffer2, inputProperty, nextInput, close) {
-  if (buffer2.closed) {
-    if (close && nextInput === buffer2.input)
-      return void 0;
-    throw new Error(`grammar tool input for property "${inputProperty}" changed after it was closed`);
-  }
-  if (!nextInput.startsWith(buffer2.input)) {
-    throw new Error(`grammar tool input for property "${inputProperty}" changed non-monotonically`);
-  }
-  const inputDelta = nextInput.slice(buffer2.input.length);
-  if (!close && inputDelta.length === 0)
-    return void 0;
-  let delta = "";
-  if (!buffer2.started) {
-    delta += `{${JSON.stringify(inputProperty)}:"`;
-    buffer2.started = true;
-  }
-  delta += JSON.stringify(inputDelta).slice(1, -1);
-  buffer2.input = nextInput;
-  if (close) {
-    delta += '"}';
-    buffer2.closed = true;
-  }
-  return delta;
-}
-function inferGrammarInputProperty(tool) {
-  const schema2 = tool.parameters;
-  if (schema2.type !== "object") {
-    throw new Error("grammar constrained sampling requires an object parameter schema");
-  }
-  if (!Array.isArray(schema2.required) || schema2.required.length !== 1 || typeof schema2.required[0] !== "string") {
-    throw new Error("grammar constrained sampling requires exactly one required string property");
-  }
-  const inputProperty = schema2.required[0];
-  if (!schema2.properties?.[inputProperty]) {
-    throw new Error(`grammar constrained sampling requires a properties entry for ${inputProperty}`);
-  }
-  if (schema2.properties[inputProperty]?.type !== "string") {
-    throw new Error(`grammar constrained sampling property ${inputProperty} must have type string`);
-  }
-  return inputProperty;
-}
-function resolveJsonSchemaStrictSampling(tool, supportsStrictMode, isUnsupportedKeyword) {
-  const config = tool.constrainedSampling;
-  if (!config || config.type !== "json_schema")
-    return void 0;
-  if (supportsStrictMode) {
-    try {
-      makeStrictJsonSchema(tool.parameters, isUnsupportedKeyword);
-      return true;
-    } catch (error) {
-      if (!(error instanceof UnsupportedStrictJsonSchemaError))
-        throw error;
-      if (config.strict !== "require")
-        return void 0;
-      throw new Error(`Tool "${tool.name}" requires JSON-schema constrained sampling, but ${error.message}.`);
-    }
-  }
-  if (config.strict === "require") {
-    throw new Error(`Tool "${tool.name}" requires JSON-schema constrained sampling, but strict tools are unsupported.`);
-  }
-  return void 0;
-}
-function resolveGrammarConstrainedSampling(tool, supportsOpenAIGrammarTools) {
-  const config = tool.constrainedSampling;
-  if (!config || config.type !== "grammar") {
-    return void 0;
-  }
-  if (!supportsOpenAIGrammarTools) {
-    return void 0;
-  }
-  const larkDefinition = config.variants.openai_lark;
-  const regexDefinition = config.variants.openai_regex;
-  const hasLarkDefinition = typeof larkDefinition === "string" && larkDefinition.trim().length > 0;
-  const hasRegexDefinition = typeof regexDefinition === "string" && regexDefinition.trim().length > 0;
-  if (!hasLarkDefinition && !hasRegexDefinition) {
-    throw new Error(`Tool "${tool.name}" cannot use grammar constrained sampling: no supported grammar variant was provided.`);
-  }
-  try {
-    return {
-      format: hasLarkDefinition ? "lark" : "regex",
-      definition: hasLarkDefinition ? larkDefinition : regexDefinition,
-      inputProperty: inferGrammarInputProperty(tool)
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Tool "${tool.name}" cannot use grammar constrained sampling: ${message}.`);
-  }
-}
-function createGrammarToolInputProperties(tools, supportsOpenAIGrammarTools) {
-  const properties = /* @__PURE__ */ new Map();
-  for (const tool of tools ?? []) {
-    const grammar = resolveGrammarConstrainedSampling(tool, supportsOpenAIGrammarTools);
-    if (grammar) {
-      properties.set(tool.name, grammar.inputProperty);
-    }
-  }
-  return properties;
-}
-var UnsupportedStrictJsonSchemaError, UNSUPPORTED_STRICT_SCHEMA_KEYS;
-var init_constrained_sampling = __esm({
-  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/constrained-sampling.js"() {
-    UnsupportedStrictJsonSchemaError = class extends Error {
-    };
-    UNSUPPORTED_STRICT_SCHEMA_KEYS = [
-      "$ref",
-      "$defs",
-      "definitions",
-      "allOf",
-      "oneOf",
-      "patternProperties",
-      "dependentSchemas",
-      "dependencies",
-      "unevaluatedProperties",
-      "propertyNames",
-      "contains",
-      "prefixItems",
-      "not",
-      "if",
-      "then",
-      "else"
-    ];
-  }
-});
-
-// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/github-copilot-headers.js
-function inferCopilotInitiator(messages) {
-  const last = messages[messages.length - 1];
-  return last && last.role !== "user" ? "agent" : "user";
-}
-function hasCopilotVisionInput(messages) {
-  return messages.some((msg) => {
-    if (msg.role === "user" && Array.isArray(msg.content)) {
-      return msg.content.some((c) => c.type === "image");
-    }
-    if (msg.role === "toolResult" && Array.isArray(msg.content)) {
-      return msg.content.some((c) => c.type === "image");
-    }
-    return false;
-  });
-}
-function buildCopilotDynamicHeaders(params2) {
-  const headers = {
-    "X-Initiator": inferCopilotInitiator(params2.messages),
-    "Openai-Intent": "conversation-edits"
-  };
-  if (params2.hasImages) {
-    headers["Copilot-Vision-Request"] = "true";
-  }
-  return headers;
-}
-var init_github_copilot_headers = __esm({
-  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/github-copilot-headers.js"() {
-  }
-});
-
-// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/openai-prompt-cache.js
-function clampOpenAIPromptCacheKey(key) {
-  if (key === void 0)
-    return void 0;
-  const chars = Array.from(key);
-  if (chars.length <= OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH)
-    return key;
-  return chars.slice(0, OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH).join("");
-}
-var OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH;
-var init_openai_prompt_cache = __esm({
-  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/openai-prompt-cache.js"() {
-    OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH = 64;
-  }
-});
-
 // ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/hash.js
 function shortHash(str) {
   let h1 = 3735928559;
@@ -22430,6 +22006,19 @@ function shortHash(str) {
 }
 var init_hash = __esm({
   "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/hash.js"() {
+  }
+});
+
+// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/headers.js
+function headersToRecord(headers) {
+  const result = {};
+  for (const [key, value] of headers.entries()) {
+    result[key] = value;
+  }
+  return result;
+}
+var init_headers2 = __esm({
+  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/headers.js"() {
   }
 });
 
@@ -22791,12 +22380,488 @@ var init_json_parse = __esm({
   }
 });
 
+// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/pi-user-agent.js
+function loadNodeOs() {
+  if (typeof process === "undefined" || !(process.versions?.node || process.versions?.bun)) {
+    return null;
+  }
+  return process.getBuiltinModule?.("node:os") ?? null;
+}
+function getPiUserAgent() {
+  return nodeOs ? `pi (${nodeOs.platform()} ${nodeOs.release()}; ${nodeOs.arch()})` : "pi (browser)";
+}
+var nodeOs;
+var init_pi_user_agent = __esm({
+  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/pi-user-agent.js"() {
+    nodeOs = loadNodeOs();
+  }
+});
+
+// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/provider-env.js
+function getBunSandboxEnvValue(name) {
+  if (typeof process === "undefined" || !process.versions?.bun || Object.keys(process.env).length > 0) {
+    return void 0;
+  }
+  if (procEnvCache === null) {
+    procEnvCache = /* @__PURE__ */ new Map();
+    try {
+      const { readFileSync } = __require("node:fs");
+      const data = readFileSync("/proc/self/environ", "utf-8");
+      for (const entry3 of data.split("\0")) {
+        const idx = entry3.indexOf("=");
+        if (idx > 0) {
+          procEnvCache.set(entry3.slice(0, idx), entry3.slice(idx + 1));
+        }
+      }
+    } catch {
+    }
+  }
+  return procEnvCache.get(name);
+}
+function getProviderEnvValue(name, env) {
+  return env?.[name] || (typeof process !== "undefined" ? process.env[name] : void 0) || getBunSandboxEnvValue(name) || void 0;
+}
+var procEnvCache;
+var init_provider_env = __esm({
+  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/provider-env.js"() {
+    procEnvCache = null;
+  }
+});
+
+// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/provider-retry.js
+function isProviderError(error) {
+  if (!(error instanceof Error) || !("status" in error) || !("headers" in error))
+    return false;
+  return (error.status === void 0 || typeof error.status === "number") && (error.headers === void 0 || error.headers instanceof Headers);
+}
+function isRetryableProviderError(error) {
+  const shouldRetry = error.headers?.get("x-should-retry");
+  if (shouldRetry === "true")
+    return true;
+  if (shouldRetry === "false")
+    return false;
+  if (error.status === void 0)
+    return true;
+  return error.status === 408 || error.status === 409 || error.status === 429 || typeof error.status === "number" && error.status >= 500;
+}
+function validateServerRetryDelayMs(delayMs, maxRetryDelayMs, providerErrorMessage) {
+  const maxDelayMs = maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
+  if (maxDelayMs > 0 && delayMs > maxDelayMs) {
+    throw new Error(`Server requested ${Math.ceil(delayMs / 1e3)}s retry delay (max: ${Math.ceil(maxDelayMs / 1e3)}s). ${providerErrorMessage}`);
+  }
+  return delayMs;
+}
+function getRetryDelayMs(error, retryIndex, maxRetryDelayMs) {
+  const retryAfterMs = error.headers?.get("retry-after-ms");
+  if (retryAfterMs) {
+    const value = Number.parseFloat(retryAfterMs);
+    if (Number.isFinite(value))
+      return validateServerRetryDelayMs(value, maxRetryDelayMs, error.message);
+  }
+  const retryAfter = error.headers?.get("retry-after");
+  if (retryAfter) {
+    const seconds = Number.parseFloat(retryAfter);
+    const delayMs = Number.isNaN(seconds) ? Date.parse(retryAfter) - Date.now() : seconds * 1e3;
+    if (Number.isFinite(delayMs))
+      return validateServerRetryDelayMs(delayMs, maxRetryDelayMs, error.message);
+  }
+  const exponentialDelay = Math.min(0.5 * 2 ** retryIndex, 8) * 1e3;
+  return exponentialDelay * (1 - Math.random() * 0.25);
+}
+function createAbortError() {
+  const error = new Error("Request aborted");
+  error.name = "AbortError";
+  return error;
+}
+function abortableSleep(ms, signal) {
+  return new Promise((resolve2, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timeout2);
+      reject(createAbortError());
+    };
+    const timeout2 = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve2();
+    }, Math.max(0, ms));
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+async function retryProviderRequest(request2, options2 = {}) {
+  const maxRetries = options2.maxRetries ?? 0;
+  let retriesRemaining = maxRetries;
+  for (; ; ) {
+    try {
+      return await request2();
+    } catch (error) {
+      if (options2.signal?.aborted)
+        throw createAbortError();
+      if (retriesRemaining <= 0 || !isProviderError(error) || !isRetryableProviderError(error))
+        throw error;
+      if (error.status !== void 0 && options2.noRetryStatuses?.includes(error.status))
+        throw error;
+      const retryIndex = maxRetries - retriesRemaining;
+      retriesRemaining--;
+      await abortableSleep(getRetryDelayMs(error, retryIndex, options2.maxRetryDelayMs), options2.signal);
+    }
+  }
+}
+var DEFAULT_MAX_RETRY_DELAY_MS;
+var init_provider_retry = __esm({
+  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/provider-retry.js"() {
+    DEFAULT_MAX_RETRY_DELAY_MS = 6e4;
+  }
+});
+
 // ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/sanitize-unicode.js
 function sanitizeSurrogates(text) {
   return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "");
 }
 var init_sanitize_unicode = __esm({
   "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/utils/sanitize-unicode.js"() {
+  }
+});
+
+// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/constrained-sampling.js
+function isJsonSchemaObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isStructuredSchema(schema2) {
+  if (!isJsonSchemaObject(schema2))
+    return false;
+  const types2 = typeof schema2.type === "string" ? [schema2.type] : Array.isArray(schema2.type) ? schema2.type : [];
+  return types2.includes("object") || types2.includes("array") || schema2.properties !== void 0 || schema2.items !== void 0;
+}
+function schemaAllowsNull(schema2) {
+  if (!isJsonSchemaObject(schema2))
+    return false;
+  if (schema2.type === "null" || Array.isArray(schema2.type) && schema2.type.includes("null"))
+    return true;
+  if (schema2.const === null || Array.isArray(schema2.enum) && schema2.enum.includes(null))
+    return true;
+  return Array.isArray(schema2.anyOf) && schema2.anyOf.some((variant) => schemaAllowsNull(variant));
+}
+function makeJsonSchemaNodeStrict(schema2, isUnsupportedKeyword) {
+  if (!isJsonSchemaObject(schema2)) {
+    throw new UnsupportedStrictJsonSchemaError("boolean schemas are unsupported");
+  }
+  for (const key of UNSUPPORTED_STRICT_SCHEMA_KEYS) {
+    if (schema2[key] !== void 0) {
+      throw new UnsupportedStrictJsonSchemaError(`${key} schemas are unsupported`);
+    }
+  }
+  if (isUnsupportedKeyword) {
+    for (const [key, value] of Object.entries(schema2)) {
+      if (isUnsupportedKeyword(key, value)) {
+        throw new UnsupportedStrictJsonSchemaError(`${key}: ${JSON.stringify(value)} is unsupported`);
+      }
+    }
+  }
+  if (schema2.anyOf !== void 0) {
+    if (!Array.isArray(schema2.anyOf) || schema2.anyOf.length === 0) {
+      throw new UnsupportedStrictJsonSchemaError("anyOf must contain at least one schema");
+    }
+    for (const variant of schema2.anyOf) {
+      if (isStructuredSchema(variant)) {
+        throw new UnsupportedStrictJsonSchemaError("object and array unions are unsupported");
+      }
+      makeJsonSchemaNodeStrict(variant, isUnsupportedKeyword);
+    }
+  }
+  if (schema2.items !== void 0) {
+    if (Array.isArray(schema2.items)) {
+      throw new UnsupportedStrictJsonSchemaError("tuple schemas are unsupported");
+    }
+    makeJsonSchemaNodeStrict(schema2.items, isUnsupportedKeyword);
+  }
+  const isObjectSchema = schema2.type === "object";
+  if (schema2.properties !== void 0 && !isObjectSchema) {
+    throw new UnsupportedStrictJsonSchemaError("properties require type object");
+  }
+  if (!isObjectSchema)
+    return;
+  if (schema2.additionalProperties !== void 0 && schema2.additionalProperties !== false) {
+    throw new UnsupportedStrictJsonSchemaError("schema-valued or true additionalProperties is unsupported");
+  }
+  if (schema2.properties !== void 0 && !isJsonSchemaObject(schema2.properties)) {
+    throw new UnsupportedStrictJsonSchemaError("object properties must be a schema map");
+  }
+  if (schema2.required !== void 0 && (!Array.isArray(schema2.required) || schema2.required.some((key) => typeof key !== "string"))) {
+    throw new UnsupportedStrictJsonSchemaError("object required must be a string array");
+  }
+  const properties = schema2.properties ?? {};
+  const propertyNames = Object.keys(properties);
+  const required = new Set(Array.isArray(schema2.required) ? schema2.required : []);
+  if ([...required].some((key) => !propertyNames.includes(key))) {
+    throw new UnsupportedStrictJsonSchemaError("required contains an unknown property");
+  }
+  for (const [key, property] of Object.entries(properties)) {
+    makeJsonSchemaNodeStrict(property, isUnsupportedKeyword);
+    if (!required.has(key) && !schemaAllowsNull(property)) {
+      properties[key] = { anyOf: [property, { type: "null" }] };
+    }
+  }
+  schema2.required = propertyNames;
+  schema2.additionalProperties = false;
+}
+function makeStrictJsonSchema(schema2, isUnsupportedKeyword) {
+  const cloned = structuredClone(schema2);
+  if (!isJsonSchemaObject(cloned)) {
+    throw new UnsupportedStrictJsonSchemaError("root schema must have type object");
+  }
+  makeJsonSchemaNodeStrict(cloned, isUnsupportedKeyword);
+  if (cloned.type !== "object") {
+    throw new UnsupportedStrictJsonSchemaError("root schema must have type object");
+  }
+  return cloned;
+}
+function getJsonSchemaToolParameters(tool, strict2) {
+  return strict2 === true ? makeStrictJsonSchema(tool.parameters) : tool.parameters;
+}
+function getGrammarToolInput(toolName, arguments_, inputProperty) {
+  const input = arguments_[inputProperty];
+  if (typeof input !== "string") {
+    throw new Error(`Grammar tool call "${toolName}" requires argument "${inputProperty}" to be a string.`);
+  }
+  return input;
+}
+function appendGrammarToolInputJsonDelta(buffer2, inputProperty, nextInput, close) {
+  if (buffer2.closed) {
+    if (close && nextInput === buffer2.input)
+      return void 0;
+    throw new Error(`grammar tool input for property "${inputProperty}" changed after it was closed`);
+  }
+  if (!nextInput.startsWith(buffer2.input)) {
+    throw new Error(`grammar tool input for property "${inputProperty}" changed non-monotonically`);
+  }
+  const inputDelta = nextInput.slice(buffer2.input.length);
+  if (!close && inputDelta.length === 0)
+    return void 0;
+  let delta = "";
+  if (!buffer2.started) {
+    delta += `{${JSON.stringify(inputProperty)}:"`;
+    buffer2.started = true;
+  }
+  delta += JSON.stringify(inputDelta).slice(1, -1);
+  buffer2.input = nextInput;
+  if (close) {
+    delta += '"}';
+    buffer2.closed = true;
+  }
+  return delta;
+}
+function inferGrammarInputProperty(tool) {
+  const schema2 = tool.parameters;
+  if (schema2.type !== "object") {
+    throw new Error("grammar constrained sampling requires an object parameter schema");
+  }
+  if (!Array.isArray(schema2.required) || schema2.required.length !== 1 || typeof schema2.required[0] !== "string") {
+    throw new Error("grammar constrained sampling requires exactly one required string property");
+  }
+  const inputProperty = schema2.required[0];
+  if (!schema2.properties?.[inputProperty]) {
+    throw new Error(`grammar constrained sampling requires a properties entry for ${inputProperty}`);
+  }
+  if (schema2.properties[inputProperty]?.type !== "string") {
+    throw new Error(`grammar constrained sampling property ${inputProperty} must have type string`);
+  }
+  return inputProperty;
+}
+function resolveJsonSchemaStrictSampling(tool, supportsStrictMode, isUnsupportedKeyword) {
+  const config = tool.constrainedSampling;
+  if (!config || config.type !== "json_schema")
+    return void 0;
+  if (supportsStrictMode) {
+    try {
+      makeStrictJsonSchema(tool.parameters, isUnsupportedKeyword);
+      return true;
+    } catch (error) {
+      if (!(error instanceof UnsupportedStrictJsonSchemaError))
+        throw error;
+      if (config.strict !== "require")
+        return void 0;
+      throw new Error(`Tool "${tool.name}" requires JSON-schema constrained sampling, but ${error.message}.`);
+    }
+  }
+  if (config.strict === "require") {
+    throw new Error(`Tool "${tool.name}" requires JSON-schema constrained sampling, but strict tools are unsupported.`);
+  }
+  return void 0;
+}
+function resolveGrammarConstrainedSampling(tool, supportsOpenAIGrammarTools) {
+  const config = tool.constrainedSampling;
+  if (!config || config.type !== "grammar") {
+    return void 0;
+  }
+  if (!supportsOpenAIGrammarTools) {
+    return void 0;
+  }
+  const larkDefinition = config.variants.openai_lark;
+  const regexDefinition = config.variants.openai_regex;
+  const hasLarkDefinition = typeof larkDefinition === "string" && larkDefinition.trim().length > 0;
+  const hasRegexDefinition = typeof regexDefinition === "string" && regexDefinition.trim().length > 0;
+  if (!hasLarkDefinition && !hasRegexDefinition) {
+    throw new Error(`Tool "${tool.name}" cannot use grammar constrained sampling: no supported grammar variant was provided.`);
+  }
+  try {
+    return {
+      format: hasLarkDefinition ? "lark" : "regex",
+      definition: hasLarkDefinition ? larkDefinition : regexDefinition,
+      inputProperty: inferGrammarInputProperty(tool)
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Tool "${tool.name}" cannot use grammar constrained sampling: ${message}.`);
+  }
+}
+function createGrammarToolInputProperties(tools, supportsOpenAIGrammarTools) {
+  const properties = /* @__PURE__ */ new Map();
+  for (const tool of tools ?? []) {
+    const grammar = resolveGrammarConstrainedSampling(tool, supportsOpenAIGrammarTools);
+    if (grammar) {
+      properties.set(tool.name, grammar.inputProperty);
+    }
+  }
+  return properties;
+}
+var UnsupportedStrictJsonSchemaError, UNSUPPORTED_STRICT_SCHEMA_KEYS;
+var init_constrained_sampling = __esm({
+  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/constrained-sampling.js"() {
+    UnsupportedStrictJsonSchemaError = class extends Error {
+    };
+    UNSUPPORTED_STRICT_SCHEMA_KEYS = [
+      "$ref",
+      "$defs",
+      "definitions",
+      "allOf",
+      "oneOf",
+      "patternProperties",
+      "dependentSchemas",
+      "dependencies",
+      "unevaluatedProperties",
+      "propertyNames",
+      "contains",
+      "prefixItems",
+      "not",
+      "if",
+      "then",
+      "else"
+    ];
+  }
+});
+
+// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/github-copilot-headers.js
+function inferCopilotInitiator(messages) {
+  const last = messages[messages.length - 1];
+  return last && last.role !== "user" ? "agent" : "user";
+}
+function hasCopilotVisionInput(messages) {
+  return messages.some((msg) => {
+    if (msg.role === "user" && Array.isArray(msg.content)) {
+      return msg.content.some((c) => c.type === "image");
+    }
+    if (msg.role === "toolResult" && Array.isArray(msg.content)) {
+      return msg.content.some((c) => c.type === "image");
+    }
+    return false;
+  });
+}
+function buildCopilotDynamicHeaders(params2) {
+  const headers = {
+    "X-Initiator": inferCopilotInitiator(params2.messages),
+    "Openai-Intent": "conversation-edits"
+  };
+  if (params2.hasImages) {
+    headers["Copilot-Vision-Request"] = "true";
+  }
+  return headers;
+}
+var init_github_copilot_headers = __esm({
+  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/github-copilot-headers.js"() {
+  }
+});
+
+// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/openai-prompt-cache.js
+function clampOpenAIPromptCacheKey(key) {
+  if (key === void 0)
+    return void 0;
+  const chars = Array.from(key);
+  if (chars.length <= OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH)
+    return key;
+  return chars.slice(0, OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH).join("");
+}
+var OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH;
+var init_openai_prompt_cache = __esm({
+  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/openai-prompt-cache.js"() {
+    OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH = 64;
+  }
+});
+
+// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/simple-options.js
+function clampMaxTokensToContext(model2, context, maxTokens) {
+  if (model2.contextWindow <= 0)
+    return Math.max(MIN_MAX_TOKENS, maxTokens);
+  const available = model2.contextWindow - estimateContextTokens(context).tokens - CONTEXT_SAFETY_TOKENS;
+  return Math.min(maxTokens, Math.max(MIN_MAX_TOKENS, available));
+}
+function resolveSamplingParams(model2, thinkingLevel, requestParams) {
+  const effectiveThinkingLevel = clampThinkingLevel(model2, thinkingLevel);
+  const thinkingLevelParams = model2.samplingParamsByThinkingLevel?.[effectiveThinkingLevel];
+  return model2.samplingParams || thinkingLevelParams || requestParams ? { ...model2.samplingParams, ...thinkingLevelParams, ...requestParams } : void 0;
+}
+function buildBaseOptions(model2, context, options2, apiKey) {
+  const samplingParams = resolveSamplingParams(model2, options2?.reasoning ?? "off", options2?.samplingParams);
+  return {
+    temperature: options2?.temperature,
+    samplingParams,
+    maxTokens: clampMaxTokensToContext(model2, context, options2?.maxTokens ?? model2.maxTokens),
+    signal: options2?.signal,
+    telemetry: options2?.telemetry,
+    apiKey: apiKey || options2?.apiKey,
+    fetch: options2?.fetch,
+    transport: options2?.transport,
+    cacheRetention: options2?.cacheRetention,
+    sessionId: options2?.sessionId,
+    headers: options2?.headers,
+    onPayload: options2?.onPayload,
+    onResponse: options2?.onResponse,
+    onProviderStreamEvent: options2?.onProviderStreamEvent,
+    timeoutMs: options2?.timeoutMs,
+    websocketConnectTimeoutMs: options2?.websocketConnectTimeoutMs,
+    maxRetries: options2?.maxRetries,
+    maxRetryDelayMs: options2?.maxRetryDelayMs,
+    metadata: options2?.metadata,
+    env: options2?.env
+  };
+}
+function clampReasoning(effort) {
+  return effort === "xhigh" || effort === "max" ? "high" : effort;
+}
+function thinkingBudgetForLevel(reasoningLevel, customBudgets) {
+  const budgets = { ...DEFAULT_THINKING_BUDGETS, ...customBudgets };
+  const level = clampReasoning(reasoningLevel);
+  return budgets[level];
+}
+function clampThinkingBudgetToAnswerRoom(thinkingBudget, ceiling) {
+  return Math.min(thinkingBudget, Math.max(0, ceiling - MIN_ANSWER_TOKENS));
+}
+var CONTEXT_SAFETY_TOKENS, MIN_MAX_TOKENS, MIN_ANSWER_TOKENS, DEFAULT_THINKING_BUDGETS;
+var init_simple_options = __esm({
+  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/simple-options.js"() {
+    init_models();
+    init_estimate();
+    CONTEXT_SAFETY_TOKENS = 4096;
+    MIN_MAX_TOKENS = 1;
+    MIN_ANSWER_TOKENS = 1024;
+    DEFAULT_THINKING_BUDGETS = {
+      minimal: 1024,
+      low: 2048,
+      medium: 8192,
+      high: 16384
+    };
   }
 });
 
@@ -22960,6 +23025,1166 @@ var init_transform_messages = __esm({
   "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/transform-messages.js"() {
     NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
     NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
+  }
+});
+
+// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js
+var openai_completions_exports = {};
+__export(openai_completions_exports, {
+  convertMessages: () => convertMessages,
+  stream: () => stream,
+  streamSimple: () => streamSimple
+});
+function hasHeader(headers, name) {
+  if (!headers)
+    return false;
+  const expected = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === expected && value !== null && value.trim().length > 0)
+      return true;
+  }
+  return false;
+}
+function getClientApiKey(provider2, apiKey, headers) {
+  if (apiKey)
+    return apiKey;
+  if (hasHeader(headers, "authorization") || hasHeader(headers, "cf-aig-authorization"))
+    return "unused";
+  throw new Error(`No API key for provider: ${provider2}`);
+}
+function hasToolHistory(messages) {
+  for (const msg of messages) {
+    if (msg.role === "toolResult") {
+      return true;
+    }
+    if (msg.role === "assistant") {
+      if (msg.content.some((block) => block.type === "toolCall")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+function isTextContentBlock(block) {
+  return block.type === "text";
+}
+function isThinkingContentBlock(block) {
+  return block.type === "thinking";
+}
+function isToolCallBlock(block) {
+  return block.type === "toolCall";
+}
+function isImageContentBlock(block) {
+  return block.type === "image";
+}
+function isReasoningDetailObject(detail) {
+  return typeof detail === "object" && detail !== null && !Array.isArray(detail);
+}
+function hasValidCommonReasoningDetailFields(candidate) {
+  return (candidate.id === void 0 || candidate.id === null || typeof candidate.id === "string") && (candidate.format === void 0 || typeof candidate.format === "string") && (candidate.index === void 0 || typeof candidate.index === "number");
+}
+function isOpenAIReasoningDetail(detail) {
+  if (!isReasoningDetailObject(detail) || !hasValidCommonReasoningDetailFields(detail)) {
+    return false;
+  }
+  switch (detail.type) {
+    case "reasoning.summary":
+      return typeof detail.summary === "string";
+    case "reasoning.encrypted":
+      return typeof detail.data === "string";
+    case "reasoning.text":
+      return typeof detail.text === "string" && (detail.signature === void 0 || detail.signature === null || typeof detail.signature === "string");
+    default:
+      return false;
+  }
+}
+function parseOpenAIReasoningDetails(signature3) {
+  if (!signature3)
+    return void 0;
+  try {
+    const parsed = JSON.parse(signature3);
+    return Array.isArray(parsed) && parsed.length > 0 && parsed.every(isOpenAIReasoningDetail) ? parsed : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function parseLegacyEncryptedReasoningDetail(signature3) {
+  if (!signature3)
+    return void 0;
+  try {
+    const parsed = JSON.parse(signature3);
+    return isOpenAIReasoningDetail(parsed) && parsed.type === "reasoning.encrypted" && typeof parsed.id === "string" && parsed.id.length > 0 && parsed.data.length > 0 ? parsed : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function fillMissingCommonReasoningDetailFields(target, source) {
+  target.id ??= source.id;
+  target.format ||= source.format;
+  target.index ??= source.index;
+}
+function appendOpenAIReasoningDetail(details, detail) {
+  const lastDetail = details[details.length - 1];
+  if (detail.type === "reasoning.text" && lastDetail?.type === "reasoning.text") {
+    lastDetail.text += detail.text;
+    lastDetail.signature ||= detail.signature;
+    fillMissingCommonReasoningDetailFields(lastDetail, detail);
+    return;
+  }
+  if (detail.type === "reasoning.summary" && lastDetail?.type === "reasoning.summary") {
+    lastDetail.summary += detail.summary;
+    fillMissingCommonReasoningDetailFields(lastDetail, detail);
+    return;
+  }
+  details.push({ ...detail });
+}
+function isOpenAICompletionsReasoningField(field) {
+  return OPENAI_COMPLETIONS_REASONING_FIELDS.includes(field);
+}
+function resolveCacheRetention(cacheRetention, env) {
+  if (cacheRetention) {
+    return cacheRetention;
+  }
+  if (getProviderEnvValue("PI_CACHE_RETENTION", env) === "long") {
+    return "long";
+  }
+  return "short";
+}
+function createClient(model2, context, apiKey, optionsHeaders, fetch2, sessionId, compat = getCompat(model2)) {
+  const headers = { "User-Agent": getPiUserAgent(), ...model2.headers };
+  if (model2.provider === "github-copilot") {
+    const hasImages = hasCopilotVisionInput(context.messages);
+    const copilotHeaders = buildCopilotDynamicHeaders({
+      messages: context.messages,
+      hasImages
+    });
+    Object.assign(headers, copilotHeaders);
+  }
+  if (sessionId && compat.sendSessionAffinityHeaders) {
+    if (compat.sessionAffinityFormat === "openrouter") {
+      headers["x-session-id"] = sessionId;
+    } else {
+      if (compat.sessionAffinityFormat === "openai") {
+        headers.session_id = sessionId;
+      }
+      headers["x-client-request-id"] = sessionId;
+      headers["x-session-affinity"] = sessionId;
+    }
+  }
+  if (optionsHeaders) {
+    Object.assign(headers, optionsHeaders);
+  }
+  return new OpenAI({
+    apiKey,
+    baseURL: model2.baseUrl,
+    dangerouslyAllowBrowser: true,
+    fetch: fetch2,
+    defaultHeaders: headers
+  });
+}
+function buildParams(model2, context, options2, compat = getCompat(model2), cacheRetention = resolveCacheRetention(options2?.cacheRetention, options2?.env), grammarToolInputProperties = createGrammarToolInputProperties(getDeclaredTools(context.messages), compat.supportsOpenAIGrammarTools)) {
+  const transcriptTools = resolveTranscriptTools(context.messages, compat.supportsMidConvoSystemMessages === true && compat.supportsMidConvoToolAdditions === true);
+  const messages = convertMessages(model2, context, compat, {
+    grammarToolInputProperties
+  });
+  const cacheControl = getCompatCacheControl(compat, cacheRetention);
+  const params2 = {
+    model: model2.id,
+    messages,
+    stream: true,
+    prompt_cache_key: model2.baseUrl.includes("api.openai.com") && cacheRetention !== "none" || cacheRetention === "long" && compat.supportsLongCacheRetention ? clampOpenAIPromptCacheKey(options2?.sessionId) : void 0,
+    prompt_cache_retention: cacheRetention === "long" && compat.supportsLongCacheRetention ? "24h" : void 0
+  };
+  if (compat.supportsUsageInStreaming !== false) {
+    params2.stream_options = { include_usage: true };
+  }
+  if (compat.supportsStore) {
+    params2.store = false;
+  }
+  if (options2?.maxTokens) {
+    if (compat.maxTokensField === "max_tokens") {
+      params2.max_tokens = options2.maxTokens;
+    } else {
+      params2.max_completion_tokens = options2.maxTokens;
+    }
+  }
+  if (options2?.temperature !== void 0) {
+    params2.temperature = options2.temperature;
+  }
+  if (transcriptTools.requestTools.length > 0) {
+    params2.tools = convertTools(transcriptTools.requestTools, compat);
+    if (compat.zaiToolStream) {
+      params2.tool_stream = true;
+    }
+  } else if (hasToolHistory(context.messages)) {
+    params2.tools = [];
+  }
+  if (cacheControl) {
+    applyAnthropicCacheControl(messages, params2.tools, cacheControl);
+  }
+  if (options2?.toolChoice) {
+    params2.tool_choice = options2.toolChoice;
+  }
+  if (compat.vllmPriority !== void 0) {
+    params2.priority = compat.vllmPriority;
+  }
+  const thinkingTokenBudgetField = resolveThinkingTokenBudgetField(compat);
+  const thinkingBudget = resolveClampedThinkingBudget(model2, options2, params2);
+  if (compat.thinkingFormat === "zai" && model2.reasoning) {
+    const zaiParams = params2;
+    zaiParams.thinking = options2?.reasoningEffort ? { type: "enabled", clear_thinking: false } : { type: "disabled" };
+    if (options2?.reasoningEffort && compat.supportsReasoningEffort) {
+      const mappedEffort = model2.thinkingLevelMap?.[options2.reasoningEffort];
+      const effort = mappedEffort === void 0 ? options2.reasoningEffort : mappedEffort;
+      if (typeof effort === "string") {
+        zaiParams.reasoning_effort = effort;
+      }
+    }
+  } else if (compat.thinkingFormat === "qwen" && model2.reasoning) {
+    params2.enable_thinking = !!options2?.reasoningEffort;
+    if (options2?.reasoningEffort && compat.supportsReasoningEffort) {
+      const effort = model2.thinkingLevelMap?.[options2.reasoningEffort] ?? options2.reasoningEffort;
+      if (typeof effort === "string") {
+        params2.reasoning_effort = effort;
+      }
+    }
+  } else if (compat.thinkingFormat === "qwen-chat-template" && model2.reasoning) {
+    params2.chat_template_kwargs = {
+      enable_thinking: !!options2?.reasoningEffort,
+      preserve_thinking: true
+    };
+  } else if (compat.thinkingFormat === "chat-template" && model2.reasoning) {
+    const chatTemplateKwargs = buildChatTemplateValues(model2, options2, compat.chatTemplateKwargs, thinkingBudget);
+    if (chatTemplateKwargs) {
+      params2.chat_template_kwargs = chatTemplateKwargs;
+    }
+  } else if (compat.thinkingFormat === "baseten" && model2.reasoning) {
+    const basetenParams = params2;
+    const chatTemplateArgs = buildChatTemplateValues(model2, options2, compat.chatTemplateArgs, thinkingBudget);
+    if (chatTemplateArgs) {
+      basetenParams.chat_template_args = chatTemplateArgs;
+    }
+    if (compat.supportsReasoningEffort) {
+      const requestedEffort = options2?.reasoningEffort;
+      const mappedEffort = requestedEffort ? model2.thinkingLevelMap?.[requestedEffort] : model2.thinkingLevelMap?.off;
+      const effort = mappedEffort === void 0 ? requestedEffort : mappedEffort;
+      if (typeof effort === "string") {
+        basetenParams.reasoning_effort = effort;
+      }
+    }
+  } else if (compat.thinkingFormat === "deepseek" && model2.reasoning) {
+    if (options2?.reasoningEffort) {
+      params2.thinking = { type: "enabled" };
+    } else if (model2.thinkingLevelMap?.off !== null) {
+      params2.thinking = { type: "disabled" };
+    }
+    if (options2?.reasoningEffort && compat.supportsReasoningEffort) {
+      params2.reasoning_effort = model2.thinkingLevelMap?.[options2.reasoningEffort] ?? options2.reasoningEffort;
+    }
+  } else if (compat.thinkingFormat === "openrouter" && model2.reasoning) {
+    const openRouterParams = params2;
+    if (options2?.reasoningEffort) {
+      openRouterParams.reasoning = {
+        effort: model2.thinkingLevelMap?.[options2.reasoningEffort] ?? options2.reasoningEffort
+      };
+    } else if (model2.thinkingLevelMap?.off !== null) {
+      openRouterParams.reasoning = { effort: model2.thinkingLevelMap?.off ?? "none" };
+    }
+  } else if (compat.thinkingFormat === "ant-ling" && model2.reasoning && options2?.reasoningEffort) {
+    const effort = model2.thinkingLevelMap?.[options2.reasoningEffort];
+    if (typeof effort === "string") {
+      params2.reasoning = { effort };
+    }
+  } else if (compat.thinkingFormat === "together" && model2.reasoning) {
+    const togetherParams = params2;
+    togetherParams.reasoning = { enabled: !!options2?.reasoningEffort };
+    if (options2?.reasoningEffort && compat.supportsReasoningEffort) {
+      togetherParams.reasoning_effort = model2.thinkingLevelMap?.[options2.reasoningEffort] ?? options2.reasoningEffort;
+    }
+  } else if (compat.thinkingFormat === "string-thinking" && model2.reasoning) {
+    const stringThinkingParams = params2;
+    if (options2?.reasoningEffort) {
+      stringThinkingParams.thinking = model2.thinkingLevelMap?.[options2.reasoningEffort] ?? options2.reasoningEffort;
+    } else if (model2.thinkingLevelMap?.off !== null) {
+      stringThinkingParams.thinking = model2.thinkingLevelMap?.off ?? "none";
+    }
+  } else if (options2?.reasoningEffort && model2.reasoning && compat.supportsReasoningEffort) {
+    params2.reasoning_effort = model2.thinkingLevelMap?.[options2.reasoningEffort] ?? options2.reasoningEffort;
+  } else if (!options2?.reasoningEffort && model2.reasoning && compat.supportsReasoningEffort) {
+    const offValue = model2.thinkingLevelMap?.off;
+    if (typeof offValue === "string") {
+      params2.reasoning_effort = offValue;
+    }
+  }
+  if (thinkingTokenBudgetField && thinkingBudget !== void 0) {
+    Object.assign(params2, { [thinkingTokenBudgetField]: thinkingBudget });
+  }
+  if (model2.compat?.openRouterRouting) {
+    params2.provider = model2.compat.openRouterRouting;
+  }
+  if (model2.compat?.vercelGatewayRouting) {
+    const routing = model2.compat.vercelGatewayRouting;
+    if (routing.only || routing.order) {
+      const gatewayOptions = {};
+      if (routing.only)
+        gatewayOptions.only = routing.only;
+      if (routing.order)
+        gatewayOptions.order = routing.order;
+      params2.providerOptions = { gateway: gatewayOptions };
+    }
+  }
+  const samplingParams = resolveSamplingParams(model2, options2?.reasoningEffort ?? "off", options2?.samplingParams);
+  if (samplingParams) {
+    Object.assign(params2, samplingParams);
+  }
+  return params2;
+}
+function resolveThinkingTokenBudgetField(compat) {
+  if (compat.thinkingTokenBudgetField)
+    return compat.thinkingTokenBudgetField;
+  if (compat.supportsThinkingTokenBudget)
+    return "thinking_token_budget";
+  return void 0;
+}
+function resolveClampedThinkingBudget(model2, options2, params2) {
+  if (!options2?.reasoningEffort || !model2.reasoning)
+    return void 0;
+  const ceiling = params2.max_tokens ?? params2.max_completion_tokens ?? model2.maxTokens;
+  const budget = clampThinkingBudgetToAnswerRoom(thinkingBudgetForLevel(options2.reasoningEffort, options2.thinkingBudgets), ceiling);
+  return budget > 0 ? budget : void 0;
+}
+function buildChatTemplateValues(model2, options2, values, thinkingBudget) {
+  const resolvedValues = {};
+  for (const [key, value] of Object.entries(values)) {
+    const resolved = resolveChatTemplateKwargValue(model2, options2, value, thinkingBudget);
+    if (resolved !== void 0) {
+      resolvedValues[key] = resolved;
+    }
+  }
+  return Object.keys(resolvedValues).length > 0 ? resolvedValues : void 0;
+}
+function resolveChatTemplateKwargValue(model2, options2, value, thinkingBudget) {
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+  const reasoningEffort = options2?.reasoningEffort;
+  if (!reasoningEffort && value.omitWhenOff) {
+    return void 0;
+  }
+  if (value.$var === "thinking.enabled") {
+    return !!reasoningEffort;
+  }
+  if (value.$var === "thinking.budget") {
+    return thinkingBudget;
+  }
+  const mappedValue = reasoningEffort ? model2.thinkingLevelMap?.[reasoningEffort] : model2.thinkingLevelMap?.off;
+  return mappedValue === void 0 ? reasoningEffort : typeof mappedValue === "string" ? mappedValue : void 0;
+}
+function getCompatCacheControl(compat, cacheRetention) {
+  if (compat.cacheControlFormat !== "anthropic" || cacheRetention === "none") {
+    return void 0;
+  }
+  const ttl = cacheRetention === "long" && compat.supportsLongCacheRetention ? "1h" : void 0;
+  return { type: "ephemeral", ...ttl ? { ttl } : {} };
+}
+function applyAnthropicCacheControl(messages, tools, cacheControl) {
+  addCacheControlToSystemPrompt(messages, cacheControl);
+  addCacheControlToLastTool(tools, cacheControl);
+  addCacheControlToLastConversationMessage(messages, cacheControl);
+}
+function addCacheControlToSystemPrompt(messages, cacheControl) {
+  for (const message of messages) {
+    if (message.role === "system" || message.role === "developer") {
+      addCacheControlToInstructionMessage(message, cacheControl);
+      return;
+    }
+  }
+}
+function addCacheControlToLastConversationMessage(messages, cacheControl) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.role === "user" || message.role === "assistant" || message.role === "tool") {
+      if (addCacheControlToMessage(message, cacheControl)) {
+        return;
+      }
+    }
+  }
+}
+function addCacheControlToLastTool(tools, cacheControl) {
+  if (!tools || tools.length === 0) {
+    return;
+  }
+  const lastTool = tools[tools.length - 1];
+  lastTool.cache_control = cacheControl;
+}
+function addCacheControlToInstructionMessage(message, cacheControl) {
+  return addCacheControlToTextContent(message, cacheControl);
+}
+function addCacheControlToMessage(message, cacheControl) {
+  if (message.role === "user" || message.role === "assistant" || message.role === "tool") {
+    return addCacheControlToTextContent(message, cacheControl);
+  }
+  return false;
+}
+function addCacheControlToTextContent(message, cacheControl) {
+  const content = message.content;
+  if (typeof content === "string") {
+    if (content.length === 0) {
+      return false;
+    }
+    message.content = [
+      {
+        type: "text",
+        text: content,
+        cache_control: cacheControl
+      }
+    ];
+    return true;
+  }
+  if (!Array.isArray(content)) {
+    return false;
+  }
+  for (let i = content.length - 1; i >= 0; i--) {
+    const part = content[i];
+    if (part?.type === "text") {
+      const textPart = part;
+      textPart.cache_control = cacheControl;
+      return true;
+    }
+  }
+  return false;
+}
+function convertMessages(model2, context, compat, options2) {
+  const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
+  const params2 = [];
+  const normalizeToolCallId = (id) => {
+    if (id.includes("|")) {
+      const separatorIndex = id.indexOf("|");
+      const callId = id.slice(0, separatorIndex).replace(/[^a-zA-Z0-9_-]/g, "_");
+      const itemId = id.slice(separatorIndex + 1).replace(/[^a-zA-Z0-9_-]/g, "_");
+      const combinedId = itemId.length > 0 ? `${callId}_${itemId}` : callId;
+      if (combinedId.length <= 40) {
+        return combinedId;
+      }
+      const hash = shortHash(id).slice(0, 8);
+      const prefix = callId.slice(0, Math.max(1, 40 - hash.length - 1));
+      return `${prefix}_${hash}`;
+    }
+    if (model2.provider === "openai")
+      return id.length > 40 ? id.slice(0, 40) : id;
+    return id;
+  };
+  const transformedMessages = transformMessages(normalizedContext.messages, model2, (id) => normalizeToolCallId(id));
+  const transcriptTools = resolveTranscriptTools(normalizedContext.messages, compat.supportsMidConvoSystemMessages === true && compat.supportsMidConvoToolAdditions === true);
+  const instructionRole = model2.reasoning && compat.supportsDeveloperRole ? "developer" : "system";
+  let lastRole = null;
+  for (let i = 0; i < transformedMessages.length; i++) {
+    const msg = transformedMessages[i];
+    if (compat.requiresAssistantAfterToolResult && lastRole === "toolResult" && msg.role === "user") {
+      params2.push({
+        role: "assistant",
+        content: "I have processed the tool results."
+      });
+    }
+    if (msg.role === "system") {
+      const addedTools = i > 0 && transcriptTools.anchorsAdditions ? msg.toolsAdded ?? [] : [];
+      if (addedTools.length > 0) {
+        const kimiToolMessage = {
+          role: "system",
+          tools: convertTools(addedTools, compat)
+        };
+        params2.push(kimiToolMessage);
+      }
+      const text = i === 0 ? getSystemMessageText(msg) : renderSystemMessageUpdate(msg);
+      if (text.length > 0) {
+        params2.push({ role: instructionRole, content: sanitizeSurrogates(text) });
+      }
+    } else if (msg.role === "user") {
+      if (typeof msg.content === "string") {
+        params2.push({
+          role: "user",
+          content: sanitizeSurrogates(msg.content)
+        });
+      } else {
+        const content = msg.content.filter((item) => item.type !== "text" || item.text.length > 0).map((item) => {
+          if (item.type === "text") {
+            return {
+              type: "text",
+              text: sanitizeSurrogates(item.text)
+            };
+          } else {
+            return {
+              type: "image_url",
+              image_url: {
+                url: `data:${item.mimeType};base64,${item.data}`
+              }
+            };
+          }
+        });
+        if (content.length === 0)
+          continue;
+        params2.push({
+          role: "user",
+          content
+        });
+      }
+    } else if (msg.role === "assistant") {
+      const assistantMsg = {
+        role: "assistant",
+        content: compat.requiresAssistantAfterToolResult ? "" : null
+      };
+      const assistantTextParts = msg.content.filter(isTextContentBlock).filter((block) => block.text.trim().length > 0).map((block) => ({
+        type: "text",
+        text: sanitizeSurrogates(block.text)
+      }));
+      const assistantText = assistantTextParts.map((part) => part.text).join("");
+      const thinkingBlocks = msg.content.filter(isThinkingContentBlock);
+      const toolCalls = msg.content.filter(isToolCallBlock);
+      const signedReasoningDetails = thinkingBlocks.map((block) => parseOpenAIReasoningDetails(block.thinkingSignature)).find((details) => details !== void 0);
+      const legacyReasoningDetails = toolCalls.map((toolCall) => parseLegacyEncryptedReasoningDetail(toolCall.thoughtSignature)).filter((detail) => detail !== void 0);
+      const preservedReasoningDetails = signedReasoningDetails ?? (legacyReasoningDetails.length > 0 ? legacyReasoningDetails : void 0);
+      const nonEmptyThinkingBlocks = thinkingBlocks.filter((block) => block.thinking.trim().length > 0);
+      if (nonEmptyThinkingBlocks.length > 0) {
+        if (compat.requiresThinkingAsText) {
+          const thinkingText = nonEmptyThinkingBlocks.map((block) => sanitizeSurrogates(block.thinking)).join("\n\n");
+          assistantMsg.content = [{ type: "text", text: thinkingText }, ...assistantTextParts];
+        } else {
+          if (assistantText.length > 0) {
+            assistantMsg.content = assistantText;
+          }
+          if (!preservedReasoningDetails) {
+            let signature3 = nonEmptyThinkingBlocks[0].thinkingSignature;
+            if (model2.provider === "opencode-go" && signature3 === "reasoning") {
+              signature3 = "reasoning_content";
+            }
+            if (signature3 && isOpenAICompletionsReasoningField(signature3)) {
+              assistantMsg[signature3] = nonEmptyThinkingBlocks.map((block) => block.thinking).join("\n");
+            }
+          }
+        }
+      } else if (assistantText.length > 0) {
+        assistantMsg.content = assistantText;
+      }
+      if (toolCalls.length > 0) {
+        assistantMsg.tool_calls = toolCalls.map((tc) => {
+          const customInputProperty = options2?.grammarToolInputProperties?.get(tc.name);
+          if (customInputProperty !== void 0) {
+            return {
+              id: tc.id,
+              type: "custom",
+              custom: {
+                name: tc.name,
+                input: sanitizeSurrogates(getGrammarToolInput(tc.name, tc.arguments, customInputProperty))
+              }
+            };
+          }
+          return {
+            id: tc.id,
+            type: "function",
+            function: {
+              name: tc.name,
+              arguments: JSON.stringify(tc.arguments)
+            }
+          };
+        });
+      }
+      if (preservedReasoningDetails) {
+        assistantMsg.reasoning_details = preservedReasoningDetails;
+      }
+      if (compat.requiresReasoningContentOnAssistantMessages && model2.reasoning && assistantMsg.reasoning_content === void 0) {
+        assistantMsg.reasoning_content = "";
+      }
+      const content = assistantMsg.content;
+      const hasContent = content !== null && content !== void 0 && (typeof content === "string" ? content.length > 0 : content.length > 0);
+      if (!hasContent && !assistantMsg.tool_calls) {
+        continue;
+      }
+      params2.push(assistantMsg);
+    } else if (msg.role === "toolResult") {
+      const imageBlocks = [];
+      let j = i;
+      for (; j < transformedMessages.length && transformedMessages[j].role === "toolResult"; j++) {
+        const toolMsg = transformedMessages[j];
+        const textResult = toolMsg.content.filter(isTextContentBlock).map((block) => block.text).join("\n");
+        const hasImages = toolMsg.content.some((c) => c.type === "image");
+        const hasText = textResult.trim().length > 0;
+        const toolResultText = hasText ? textResult : hasImages ? "(see attached image)" : "(no tool output)";
+        const toolResultMsg = {
+          role: "tool",
+          content: sanitizeSurrogates(toolResultText),
+          tool_call_id: toolMsg.toolCallId
+        };
+        if (compat.requiresToolResultName && toolMsg.toolName) {
+          toolResultMsg.name = toolMsg.toolName;
+        }
+        params2.push(toolResultMsg);
+        if (hasImages && model2.input.includes("image")) {
+          for (const block of toolMsg.content) {
+            if (isImageContentBlock(block)) {
+              imageBlocks.push({
+                type: "image_url",
+                image_url: {
+                  url: `data:${block.mimeType};base64,${block.data}`
+                }
+              });
+            }
+          }
+        }
+      }
+      i = j - 1;
+      if (imageBlocks.length > 0) {
+        if (compat.requiresAssistantAfterToolResult) {
+          params2.push({
+            role: "assistant",
+            content: "I have processed the tool results."
+          });
+        }
+        params2.push({
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "Attached image(s) from tool result:"
+            },
+            ...imageBlocks
+          ]
+        });
+        lastRole = "user";
+      } else {
+        lastRole = "toolResult";
+      }
+      continue;
+    }
+    lastRole = msg.role;
+  }
+  return params2;
+}
+function convertTools(tools, compat) {
+  return tools.map((tool) => {
+    const grammar = resolveGrammarConstrainedSampling(tool, compat.supportsOpenAIGrammarTools);
+    if (grammar) {
+      return {
+        type: "custom",
+        custom: {
+          name: tool.name,
+          description: tool.description,
+          format: {
+            type: "grammar",
+            grammar: {
+              syntax: grammar.format,
+              definition: grammar.definition
+            }
+          }
+        }
+      };
+    }
+    const strict2 = resolveJsonSchemaStrictSampling(tool, compat.supportsStrictMode !== false);
+    return {
+      type: "function",
+      function: {
+        name: tool.name,
+        description: tool.description,
+        parameters: getJsonSchemaToolParameters(tool, strict2),
+        // Only include strict if provider supports it. Some reject unknown fields.
+        ...compat.supportsStrictMode !== false && { strict: strict2 ?? false }
+      }
+    };
+  });
+}
+function parseChunkUsage(rawUsage, model2) {
+  const promptTokens = rawUsage.prompt_tokens || 0;
+  const cacheReadTokens = rawUsage.prompt_tokens_details?.cached_tokens ?? rawUsage.prompt_cache_hit_tokens ?? rawUsage.cached_tokens ?? 0;
+  const cacheWriteTokens = rawUsage.prompt_tokens_details?.cache_write_tokens || 0;
+  const input = Math.max(0, promptTokens - cacheReadTokens - cacheWriteTokens);
+  const outputTokens = rawUsage.completion_tokens || 0;
+  const usage = {
+    input,
+    output: outputTokens,
+    cacheRead: cacheReadTokens,
+    cacheWrite: cacheWriteTokens,
+    reasoning: rawUsage.completion_tokens_details?.reasoning_tokens || 0,
+    totalTokens: input + outputTokens + cacheReadTokens + cacheWriteTokens,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+  };
+  calculateCost(model2, usage);
+  return usage;
+}
+function mapStopReason(reason) {
+  if (reason === null)
+    return { stopReason: "stop" };
+  switch (reason) {
+    case "stop":
+    case "end":
+      return { stopReason: "stop" };
+    case "length":
+      return { stopReason: "length" };
+    case "function_call":
+    case "tool_calls":
+      return { stopReason: "toolUse" };
+    case "content_filter":
+      return { stopReason: "error", errorMessage: "Provider finish_reason: content_filter" };
+    case "network_error":
+      return { stopReason: "error", errorMessage: "Provider finish_reason: network_error" };
+    default:
+      return {
+        stopReason: "error",
+        errorMessage: `Provider finish_reason: ${reason}`
+      };
+  }
+}
+function detectCompat(model2) {
+  const provider2 = model2.provider;
+  const baseUrl = model2.baseUrl;
+  const isZai = provider2 === "zai" || provider2 === "zai-coding-cn" || baseUrl.includes("api.z.ai") || baseUrl.includes("open.bigmodel.cn");
+  const isTogether = provider2 === "together" || baseUrl.includes("api.together.ai") || baseUrl.includes("api.together.xyz");
+  const isMoonshot = provider2 === "moonshotai" || provider2 === "moonshotai-cn" || baseUrl.includes("api.moonshot.");
+  const isOpenRouter = provider2 === "openrouter" || baseUrl.includes("openrouter.ai");
+  const isCloudflareWorkersAI = provider2 === "cloudflare-workers-ai" || baseUrl.includes("api.cloudflare.com");
+  const isCloudflareAiGateway = provider2 === "cloudflare-ai-gateway" || baseUrl.includes("gateway.ai.cloudflare.com");
+  const isNvidia = provider2 === "nvidia" || baseUrl.includes("integrate.api.nvidia.com");
+  const isAntLing = provider2 === "ant-ling" || baseUrl.includes("api.ant-ling.com");
+  const isCerebras = provider2 === "cerebras" || baseUrl.includes("cerebras.ai");
+  const isDeepSeek = provider2 === "deepseek" || baseUrl.toLowerCase().includes("deepseek.com");
+  const isNonStandard = isNvidia || isCerebras || provider2 === "xai" || baseUrl.includes("api.x.ai") || isTogether || baseUrl.includes("chutes.ai") || isDeepSeek || isZai || isMoonshot || provider2 === "opencode" || baseUrl.includes("opencode.ai") || isCloudflareWorkersAI || isCloudflareAiGateway || isAntLing;
+  const useMaxTokens = baseUrl.includes("chutes.ai") || isDeepSeek || isMoonshot || isCloudflareAiGateway || isTogether || isNvidia || isAntLing || isZai;
+  const isGrok = provider2 === "xai" || baseUrl.includes("api.x.ai");
+  const isOpenRouterDeveloperRoleModel = isOpenRouter && (model2.id.startsWith("anthropic/") || model2.id.startsWith("openai/"));
+  const cacheControlFormat = provider2 === "openrouter" && model2.id.startsWith("anthropic/") ? "anthropic" : void 0;
+  return {
+    supportsStore: !isNonStandard,
+    supportsDeveloperRole: isOpenRouterDeveloperRoleModel || !isNonStandard && !isOpenRouter,
+    supportsReasoningEffort: !isGrok && !isZai && !isMoonshot && !isTogether && !isCloudflareAiGateway && !isNvidia && !isAntLing,
+    supportsUsageInStreaming: true,
+    supportsFinishReason: true,
+    maxTokensField: useMaxTokens ? "max_tokens" : "max_completion_tokens",
+    requiresToolResultName: false,
+    requiresAssistantAfterToolResult: false,
+    requiresThinkingAsText: false,
+    requiresReasoningContentOnAssistantMessages: isDeepSeek,
+    thinkingFormat: isDeepSeek ? "deepseek" : isZai ? "zai" : isTogether ? "together" : isAntLing ? "ant-ling" : isOpenRouter ? "openrouter" : "openai",
+    openRouterRouting: {},
+    vercelGatewayRouting: {},
+    chatTemplateKwargs: {},
+    chatTemplateArgs: {},
+    zaiToolStream: false,
+    supportsThinkingTokenBudget: false,
+    thinkingTokenBudgetField: void 0,
+    // OpenAI compatibility alone does not imply strict JSON-schema tool support.
+    supportsStrictMode: false,
+    supportsOpenAIGrammarTools: false,
+    supportsMidConvoSystemMessages: false,
+    supportsMidConvoToolAdditions: false,
+    cacheControlFormat,
+    sendSessionAffinityHeaders: isOpenRouter,
+    sessionAffinityFormat: isOpenRouter ? "openrouter" : "openai",
+    supportsLongCacheRetention: !(isTogether || isCloudflareWorkersAI || isCloudflareAiGateway || isNvidia || isAntLing)
+  };
+}
+function getCompat(model2) {
+  const detected = detectCompat(model2);
+  if (!model2.compat)
+    return detected;
+  return {
+    supportsStore: model2.compat.supportsStore ?? detected.supportsStore,
+    supportsDeveloperRole: model2.compat.supportsDeveloperRole ?? detected.supportsDeveloperRole,
+    supportsReasoningEffort: model2.compat.supportsReasoningEffort ?? detected.supportsReasoningEffort,
+    supportsUsageInStreaming: model2.compat.supportsUsageInStreaming ?? detected.supportsUsageInStreaming,
+    supportsFinishReason: model2.compat.supportsFinishReason ?? detected.supportsFinishReason,
+    maxTokensField: model2.compat.maxTokensField ?? detected.maxTokensField,
+    requiresToolResultName: model2.compat.requiresToolResultName ?? detected.requiresToolResultName,
+    requiresAssistantAfterToolResult: model2.compat.requiresAssistantAfterToolResult ?? detected.requiresAssistantAfterToolResult,
+    requiresThinkingAsText: model2.compat.requiresThinkingAsText ?? detected.requiresThinkingAsText,
+    requiresReasoningContentOnAssistantMessages: model2.compat.requiresReasoningContentOnAssistantMessages ?? detected.requiresReasoningContentOnAssistantMessages,
+    thinkingFormat: model2.compat.thinkingFormat ?? detected.thinkingFormat,
+    openRouterRouting: model2.compat.openRouterRouting ?? {},
+    vercelGatewayRouting: model2.compat.vercelGatewayRouting ?? detected.vercelGatewayRouting,
+    chatTemplateKwargs: model2.compat.chatTemplateKwargs ?? detected.chatTemplateKwargs,
+    chatTemplateArgs: model2.compat.chatTemplateArgs ?? detected.chatTemplateArgs,
+    zaiToolStream: model2.compat.zaiToolStream ?? detected.zaiToolStream,
+    supportsThinkingTokenBudget: model2.compat.supportsThinkingTokenBudget ?? detected.supportsThinkingTokenBudget,
+    thinkingTokenBudgetField: model2.compat.thinkingTokenBudgetField ?? detected.thinkingTokenBudgetField,
+    supportsStrictMode: model2.compat.supportsStrictMode ?? detected.supportsStrictMode,
+    supportsOpenAIGrammarTools: model2.compat.supportsOpenAIGrammarTools ?? detected.supportsOpenAIGrammarTools,
+    supportsMidConvoSystemMessages: model2.compat.supportsMidConvoSystemMessages ?? detected.supportsMidConvoSystemMessages,
+    supportsMidConvoToolAdditions: model2.compat.supportsMidConvoToolAdditions ?? detected.supportsMidConvoToolAdditions,
+    cacheControlFormat: model2.compat.cacheControlFormat ?? detected.cacheControlFormat,
+    sendSessionAffinityHeaders: model2.compat.sendSessionAffinityHeaders ?? detected.sendSessionAffinityHeaders,
+    sessionAffinityFormat: model2.compat.sessionAffinityFormat ?? detected.sessionAffinityFormat,
+    supportsLongCacheRetention: model2.compat.supportsLongCacheRetention ?? detected.supportsLongCacheRetention,
+    vllmPriority: model2.compat.vllmPriority
+  };
+}
+var OPENAI_COMPLETIONS_REASONING_FIELDS, stream, streamSimple;
+var init_openai_completions = __esm({
+  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js"() {
+    init_openai();
+    init_models();
+    init_error_body();
+    init_event_stream();
+    init_hash();
+    init_headers2();
+    init_json_parse();
+    init_pi_user_agent();
+    init_provider_env();
+    init_provider_retry();
+    init_sanitize_unicode();
+    init_text();
+    init_transcript();
+    init_constrained_sampling();
+    init_github_copilot_headers();
+    init_openai_prompt_cache();
+    init_simple_options();
+    init_transform_messages();
+    OPENAI_COMPLETIONS_REASONING_FIELDS = ["reasoning", "reasoning_content", "reasoning_text"];
+    stream = (model2, context, options2) => {
+      const stream3 = new AssistantMessageEventStream();
+      const normalizedContext = resolveTranscript(context, getCompat(model2).supportsMidConvoSystemMessages);
+      (async () => {
+        const output = {
+          role: "assistant",
+          content: [],
+          api: model2.api,
+          provider: model2.provider,
+          model: model2.id,
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+          },
+          stopReason: "pending",
+          timestamp: Date.now()
+        };
+        let streamedReasoningDetails;
+        const applyStreamedReasoningDetails = (block) => {
+          if (streamedReasoningDetails !== void 0) {
+            block.thinkingSignature = JSON.stringify(streamedReasoningDetails);
+          }
+        };
+        try {
+          const apiKey = getClientApiKey(model2.provider, options2?.apiKey, options2?.headers);
+          const compat = getCompat(model2);
+          const grammarToolInputProperties = createGrammarToolInputProperties(getDeclaredTools(normalizedContext.messages), compat.supportsOpenAIGrammarTools);
+          const cacheRetention = resolveCacheRetention(options2?.cacheRetention, options2?.env);
+          const cacheSessionId = cacheRetention === "none" ? void 0 : options2?.sessionId;
+          const client = createClient(model2, normalizedContext, apiKey, options2?.headers, options2?.fetch, cacheSessionId, compat);
+          let params2 = buildParams(model2, normalizedContext, options2, compat, cacheRetention, grammarToolInputProperties);
+          const nextParams = await options2?.onPayload?.(params2, model2);
+          if (nextParams !== void 0) {
+            params2 = nextParams;
+          }
+          const requestOptions = {
+            ...options2?.signal ? { signal: options2.signal } : {},
+            ...options2?.timeoutMs !== void 0 ? { timeout: options2.timeoutMs } : {},
+            maxRetries: 0
+          };
+          const { data: openaiStream, response } = await retryProviderRequest(() => client.chat.completions.create(params2, requestOptions).withResponse(), {
+            maxRetries: options2?.maxRetries,
+            maxRetryDelayMs: options2?.maxRetryDelayMs,
+            signal: options2?.signal
+          });
+          await options2?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model2);
+          stream3.push({ type: "start", partial: output });
+          let textBlock = null;
+          let thinkingBlock = null;
+          let hasFinishReason = false;
+          const toolCallBlocksByIndex = /* @__PURE__ */ new Map();
+          const toolCallBlocksById = /* @__PURE__ */ new Map();
+          const blocks = output.content;
+          const getContentIndex = (block) => blocks.indexOf(block);
+          const getCustomToolCallInput2 = (block) => {
+            const property = block.customInput?.property;
+            if (property === void 0)
+              return "";
+            const value = block.arguments[property];
+            return typeof value === "string" ? value : "";
+          };
+          const appendCustomToolCallInput2 = (block, nextInput, close) => {
+            const customInput = block.customInput;
+            if (!customInput)
+              return void 0;
+            const delta = appendGrammarToolInputJsonDelta(customInput.jsonBuffer, customInput.property, nextInput, close);
+            block.arguments = { [customInput.property]: nextInput };
+            return delta;
+          };
+          const finishBlock = (block) => {
+            const contentIndex = getContentIndex(block);
+            if (contentIndex === -1) {
+              return;
+            }
+            if (block.type === "text") {
+              stream3.push({
+                type: "text_end",
+                contentIndex,
+                content: block.text,
+                partial: output
+              });
+            } else if (block.type === "thinking") {
+              applyStreamedReasoningDetails(block);
+              stream3.push({
+                type: "thinking_end",
+                contentIndex,
+                content: block.thinking,
+                partial: output
+              });
+            } else if (block.type === "toolCall") {
+              if (block.customInput) {
+                const delta = appendCustomToolCallInput2(block, getCustomToolCallInput2(block), true);
+                if (delta !== void 0) {
+                  stream3.push({
+                    type: "toolcall_delta",
+                    contentIndex,
+                    delta,
+                    partial: output
+                  });
+                }
+              } else {
+                Object.assign(block, parseToolCallArguments(block.partialArgs));
+              }
+              delete block.partialArgs;
+              delete block.customInput;
+              delete block.streamIndex;
+              stream3.push({
+                type: "toolcall_end",
+                contentIndex,
+                toolCall: block,
+                partial: output
+              });
+            }
+          };
+          const ensureTextBlock = () => {
+            if (!textBlock) {
+              textBlock = { type: "text", text: "" };
+              blocks.push(textBlock);
+              stream3.push({ type: "text_start", contentIndex: getContentIndex(textBlock), partial: output });
+            }
+            return textBlock;
+          };
+          const ensureThinkingBlock = (thinkingSignature) => {
+            if (!thinkingBlock) {
+              thinkingBlock = {
+                type: "thinking",
+                thinking: "",
+                thinkingSignature
+              };
+              blocks.push(thinkingBlock);
+              stream3.push({ type: "thinking_start", contentIndex: getContentIndex(thinkingBlock), partial: output });
+            }
+            return thinkingBlock;
+          };
+          const ensureToolCallBlock = (toolCall) => {
+            const streamIndex = typeof toolCall.index === "number" ? toolCall.index : void 0;
+            const name = toolCall.function?.name ?? toolCall.custom?.name ?? "";
+            let block = streamIndex !== void 0 ? toolCallBlocksByIndex.get(streamIndex) : void 0;
+            if (!block && toolCall.id) {
+              block = toolCallBlocksById.get(toolCall.id);
+            }
+            if (!block) {
+              const customInputProperty = toolCall.custom && !toolCall.function ? grammarToolInputProperties.get(name) ?? "input" : void 0;
+              const hasCustomInput = customInputProperty !== void 0;
+              block = {
+                type: "toolCall",
+                id: toolCall.id || "",
+                name,
+                arguments: hasCustomInput ? { [customInputProperty]: "" } : {},
+                partialArgs: hasCustomInput ? void 0 : "",
+                customInput: hasCustomInput ? { property: customInputProperty, jsonBuffer: { input: "", started: false, closed: false } } : void 0,
+                streamIndex
+              };
+              if (streamIndex !== void 0) {
+                toolCallBlocksByIndex.set(streamIndex, block);
+              }
+              if (toolCall.id) {
+                toolCallBlocksById.set(toolCall.id, block);
+              }
+              blocks.push(block);
+              stream3.push({
+                type: "toolcall_start",
+                contentIndex: getContentIndex(block),
+                partial: output
+              });
+            }
+            if (streamIndex !== void 0 && block.streamIndex === void 0) {
+              block.streamIndex = streamIndex;
+              toolCallBlocksByIndex.set(streamIndex, block);
+            }
+            if (toolCall.id) {
+              toolCallBlocksById.set(toolCall.id, block);
+            }
+            if (!block.name && name) {
+              block.name = name;
+            }
+            if (toolCall.custom && !toolCall.function && !block.customInput) {
+              const customInputProperty = grammarToolInputProperties.get(block.name) ?? "input";
+              block.arguments = { [customInputProperty]: "" };
+              block.customInput = {
+                property: customInputProperty,
+                jsonBuffer: { input: "", started: false, closed: false }
+              };
+              delete block.partialArgs;
+            }
+            return block;
+          };
+          for await (const chunk of openaiStream) {
+            await options2?.onProviderStreamEvent?.(chunk, model2);
+            if (!chunk || typeof chunk !== "object")
+              continue;
+            output.responseId ||= chunk.id;
+            if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== model2.id) {
+              output.responseModel ||= chunk.model;
+            }
+            if (chunk.usage) {
+              output.usage = parseChunkUsage(chunk.usage, model2);
+            }
+            const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : void 0;
+            if (!choice)
+              continue;
+            if (!chunk.usage && choice.usage) {
+              output.usage = parseChunkUsage(choice.usage, model2);
+            }
+            if (choice.finish_reason) {
+              output.rawStopReason = choice.finish_reason;
+              const finishReasonResult = mapStopReason(choice.finish_reason);
+              output.stopReason = finishReasonResult.stopReason;
+              if (finishReasonResult.errorMessage) {
+                output.errorMessage = finishReasonResult.errorMessage;
+              }
+              hasFinishReason = true;
+            }
+            if (choice.delta) {
+              const reasoningFields = ["reasoning_content", "reasoning", "reasoning_text"];
+              const deltaFields = choice.delta;
+              let foundReasoningField = null;
+              for (const field of reasoningFields) {
+                const value = deltaFields[field];
+                if (typeof value === "string" && value.length > 0) {
+                  foundReasoningField = field;
+                  break;
+                }
+              }
+              if (foundReasoningField) {
+                const delta = deltaFields[foundReasoningField];
+                if (typeof delta === "string" && delta.length > 0) {
+                  const thinkingSignature = model2.provider === "opencode-go" && foundReasoningField === "reasoning" ? "reasoning_content" : foundReasoningField;
+                  const block = ensureThinkingBlock(thinkingSignature);
+                  block.thinking += delta;
+                  stream3.push({
+                    type: "thinking_delta",
+                    contentIndex: getContentIndex(block),
+                    delta,
+                    partial: output
+                  });
+                }
+              }
+              const reasoningDetails = choice.delta.reasoning_details;
+              if (Array.isArray(reasoningDetails)) {
+                for (const detail of reasoningDetails) {
+                  if (!isOpenAIReasoningDetail(detail))
+                    continue;
+                  ensureThinkingBlock("");
+                  streamedReasoningDetails ??= [];
+                  appendOpenAIReasoningDetail(streamedReasoningDetails, detail);
+                }
+              }
+              if (choice.delta.content !== null && choice.delta.content !== void 0 && choice.delta.content.length > 0) {
+                const block = ensureTextBlock();
+                block.text += choice.delta.content;
+                stream3.push({
+                  type: "text_delta",
+                  contentIndex: getContentIndex(block),
+                  delta: choice.delta.content,
+                  partial: output
+                });
+              }
+              if (choice?.delta?.tool_calls) {
+                for (const toolCall of choice.delta.tool_calls) {
+                  const block = ensureToolCallBlock(toolCall);
+                  if (!block.id && toolCall.id) {
+                    block.id = toolCall.id;
+                    toolCallBlocksById.set(toolCall.id, block);
+                  }
+                  const name = toolCall.function?.name ?? toolCall.custom?.name;
+                  if (!block.name && name) {
+                    block.name = name;
+                  }
+                  let delta = "";
+                  if (toolCall.function?.arguments) {
+                    delta = toolCall.function.arguments;
+                    block.partialArgs = (block.partialArgs ?? "") + toolCall.function.arguments;
+                    block.arguments = parseStreamingJson(block.partialArgs);
+                  } else if (toolCall.custom?.input) {
+                    const nextInput = getCustomToolCallInput2(block) + toolCall.custom.input;
+                    delta = appendCustomToolCallInput2(block, nextInput, false) ?? "";
+                  }
+                  stream3.push({
+                    type: "toolcall_delta",
+                    contentIndex: getContentIndex(block),
+                    delta,
+                    partial: output
+                  });
+                }
+              }
+            }
+          }
+          for (const block of blocks) {
+            finishBlock(block);
+          }
+          if (options2?.signal?.aborted) {
+            throw new Error("Request was aborted");
+          }
+          if (output.stopReason === "aborted") {
+            throw new Error("Request was aborted");
+          }
+          if (!hasFinishReason && !compat.supportsFinishReason) {
+            output.stopReason = output.content.some((block) => block.type === "toolCall") ? "toolUse" : "stop";
+          }
+          if (output.stopReason === "error") {
+            throw new Error(output.errorMessage || "Provider returned an error stop reason");
+          }
+          if (compat.supportsFinishReason && !hasFinishReason || output.stopReason === "pending") {
+            throw new Error("Stream ended without finish_reason");
+          }
+          stream3.push({ type: "done", reason: output.stopReason, message: output });
+          stream3.end();
+        } catch (error) {
+          for (const block of output.content) {
+            if (block.type === "thinking") {
+              applyStreamedReasoningDetails(block);
+            }
+            delete block.index;
+            delete block.partialArgs;
+            delete block.customInput;
+            delete block.streamIndex;
+          }
+          output.stopReason = options2?.signal?.aborted ? "aborted" : "error";
+          output.errorMessage = formatProviderError(normalizeProviderError(error));
+          const rawMetadata = error?.error?.metadata?.raw;
+          if (rawMetadata && !output.errorMessage.includes(String(rawMetadata))) {
+            output.errorMessage += `
+${rawMetadata}`;
+          }
+          stream3.push({ type: "error", reason: output.stopReason, error: output });
+          stream3.end();
+        }
+      })();
+      return stream3;
+    };
+    streamSimple = (model2, context, options2) => {
+      getClientApiKey(model2.provider, options2?.apiKey, options2?.headers);
+      const base3 = {
+        ...buildBaseOptions(model2, context, options2, options2?.apiKey),
+        toolChoice: options2?.toolChoice
+      };
+      const clampedReasoning = options2?.reasoning ? clampThinkingLevel(model2, options2.reasoning) : void 0;
+      const reasoningEffort = clampedReasoning === "off" ? void 0 : clampedReasoning;
+      return stream(model2, context, {
+        ...base3,
+        reasoningEffort,
+        thinkingBudgets: options2?.thinkingBudgets
+      });
+    };
   }
 });
 
@@ -23256,7 +24481,7 @@ function appendCustomToolCallInput(block, nextInput, close) {
   block.arguments = { [customInput.property]: nextInput };
   return delta;
 }
-async function processResponsesStream(openaiStream, output, stream2, model2, options2) {
+async function processResponsesStream(openaiStream, output, stream3, model2, options2) {
   let sawTerminalResponseEvent = false;
   const outputSlots = /* @__PURE__ */ new Map();
   const reasoningBlocksById = /* @__PURE__ */ new Map();
@@ -23272,7 +24497,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
   const pushToolCallDelta = (slot, delta) => {
     if (delta === void 0)
       return;
-    stream2.push({
+    stream3.push({
       type: "toolcall_delta",
       contentIndex: slot.contentIndex,
       delta,
@@ -23289,7 +24514,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
         contentIndex: output.content.length - 1
       };
       outputSlots.set(outputIndex, slot);
-      stream2.push({ type: "thinking_start", contentIndex: slot.contentIndex, partial: output });
+      stream3.push({ type: "thinking_start", contentIndex: slot.contentIndex, partial: output });
       return slot;
     }
     if (item.type === "message") {
@@ -23298,7 +24523,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
       output.content.push(block);
       const slot = { type: "text", block, contentIndex: output.content.length - 1 };
       outputSlots.set(outputIndex, slot);
-      stream2.push({ type: "text_start", contentIndex: slot.contentIndex, partial: output });
+      stream3.push({ type: "text_start", contentIndex: slot.contentIndex, partial: output });
       return slot;
     }
     if (item.type === "function_call") {
@@ -23317,7 +24542,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
         contentIndex: output.content.length - 1
       };
       outputSlots.set(outputIndex, slot);
-      stream2.push({ type: "toolcall_start", contentIndex: slot.contentIndex, partial: output });
+      stream3.push({ type: "toolcall_start", contentIndex: slot.contentIndex, partial: output });
       return slot;
     }
     if (item.type === "custom_tool_call") {
@@ -23341,7 +24566,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
         contentIndex: output.content.length - 1
       };
       outputSlots.set(outputIndex, slot);
-      stream2.push({ type: "toolcall_start", contentIndex: slot.contentIndex, partial: output });
+      stream3.push({ type: "toolcall_start", contentIndex: slot.contentIndex, partial: output });
       return slot;
     }
     return void 0;
@@ -23395,7 +24620,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
     const incompleteDetails = response?.incomplete_details;
     const incompleteReason = typeof incompleteDetails?.reason === "string" ? incompleteDetails.reason : void 0;
     output.rawStopReason = incompleteReason ? `${status}.${incompleteReason}` : status;
-    const mappedStop = mapStopReason(status, incompleteReason);
+    const mappedStop = mapStopReason2(status, incompleteReason);
     output.stopReason = mappedStop.stopReason;
     if (mappedStop.errorMessage === void 0)
       delete output.errorMessage;
@@ -23416,7 +24641,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
       if (!slot)
         continue;
       slot.block.thinking += event.delta;
-      stream2.push({
+      stream3.push({
         type: "thinking_delta",
         contentIndex: slot.contentIndex,
         delta: event.delta,
@@ -23427,7 +24652,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
       if (!slot)
         continue;
       slot.block.thinking += "\n\n";
-      stream2.push({
+      stream3.push({
         type: "thinking_delta",
         contentIndex: slot.contentIndex,
         delta: "\n\n",
@@ -23438,7 +24663,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
       if (!slot)
         continue;
       slot.block.thinking += event.delta;
-      stream2.push({
+      stream3.push({
         type: "thinking_delta",
         contentIndex: slot.contentIndex,
         delta: event.delta,
@@ -23449,7 +24674,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
       if (!slot)
         continue;
       slot.block.text += event.delta;
-      stream2.push({
+      stream3.push({
         type: "text_delta",
         contentIndex: slot.contentIndex,
         delta: event.delta,
@@ -23460,7 +24685,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
       if (!slot)
         continue;
       slot.block.text += event.delta;
-      stream2.push({
+      stream3.push({
         type: "text_delta",
         contentIndex: slot.contentIndex,
         delta: event.delta,
@@ -23505,7 +24730,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
         slot.block.thinking = summaryText2 || contentText3 || slot.block.thinking;
         slot.block.thinkingSignature = JSON.stringify(item);
         reasoningBlocksById.set(item.id, slot.block);
-        stream2.push({
+        stream3.push({
           type: "thinking_end",
           contentIndex: slot.contentIndex,
           content: slot.block.thinking,
@@ -23515,7 +24740,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
       } else if (item.type === "message" && slot?.type === "text") {
         slot.block.text = item.content?.map((c) => c.type === "output_text" ? c.text : c.refusal).join("") || "";
         slot.block.textSignature = encodeTextSignatureV1(item.id, item.phase ?? void 0);
-        stream2.push({
+        stream3.push({
           type: "text_end",
           contentIndex: slot.contentIndex,
           content: slot.block.text,
@@ -23527,7 +24752,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
         if (item.namespace !== void 0)
           slot.block.namespace = item.namespace;
         delete slot.block.partialJson;
-        stream2.push({
+        stream3.push({
           type: "toolcall_end",
           contentIndex: slot.contentIndex,
           toolCall: slot.block,
@@ -23539,7 +24764,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
         if (item.namespace !== void 0)
           slot.block.namespace = item.namespace;
         delete slot.block.customInput;
-        stream2.push({
+        stream3.push({
           type: "toolcall_end",
           contentIndex: slot.contentIndex,
           toolCall: slot.block,
@@ -23574,7 +24799,7 @@ async function processResponsesStream(openaiStream, output, stream2, model2, opt
     }
   }
 }
-function mapStopReason(status, incompleteReason) {
+function mapStopReason2(status, incompleteReason) {
   if (!status)
     return { stopReason: "stop" };
   switch (status) {
@@ -23614,63 +24839,16 @@ var init_openai_responses_shared = __esm({
   }
 });
 
-// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/simple-options.js
-function clampMaxTokensToContext(model2, context, maxTokens) {
-  if (model2.contextWindow <= 0)
-    return Math.max(MIN_MAX_TOKENS, maxTokens);
-  const available = model2.contextWindow - estimateContextTokens(context).tokens - CONTEXT_SAFETY_TOKENS;
-  return Math.min(maxTokens, Math.max(MIN_MAX_TOKENS, available));
-}
-function resolveSamplingParams(model2, thinkingLevel, requestParams) {
-  const effectiveThinkingLevel = clampThinkingLevel(model2, thinkingLevel);
-  const thinkingLevelParams = model2.samplingParamsByThinkingLevel?.[effectiveThinkingLevel];
-  return model2.samplingParams || thinkingLevelParams || requestParams ? { ...model2.samplingParams, ...thinkingLevelParams, ...requestParams } : void 0;
-}
-function buildBaseOptions(model2, context, options2, apiKey) {
-  const samplingParams = resolveSamplingParams(model2, options2?.reasoning ?? "off", options2?.samplingParams);
-  return {
-    temperature: options2?.temperature,
-    samplingParams,
-    maxTokens: clampMaxTokensToContext(model2, context, options2?.maxTokens ?? model2.maxTokens),
-    signal: options2?.signal,
-    telemetry: options2?.telemetry,
-    apiKey: apiKey || options2?.apiKey,
-    fetch: options2?.fetch,
-    transport: options2?.transport,
-    cacheRetention: options2?.cacheRetention,
-    sessionId: options2?.sessionId,
-    headers: options2?.headers,
-    onPayload: options2?.onPayload,
-    onResponse: options2?.onResponse,
-    onProviderStreamEvent: options2?.onProviderStreamEvent,
-    timeoutMs: options2?.timeoutMs,
-    websocketConnectTimeoutMs: options2?.websocketConnectTimeoutMs,
-    maxRetries: options2?.maxRetries,
-    maxRetryDelayMs: options2?.maxRetryDelayMs,
-    metadata: options2?.metadata,
-    env: options2?.env
-  };
-}
-var CONTEXT_SAFETY_TOKENS, MIN_MAX_TOKENS;
-var init_simple_options = __esm({
-  "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/simple-options.js"() {
-    init_models();
-    init_estimate();
-    CONTEXT_SAFETY_TOKENS = 4096;
-    MIN_MAX_TOKENS = 1;
-  }
-});
-
 // ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/openai-responses.js
 var openai_responses_exports = {};
 __export(openai_responses_exports, {
-  stream: () => stream,
-  streamSimple: () => streamSimple
+  stream: () => stream2,
+  streamSimple: () => streamSimple2
 });
 function isChatGPTSignIn(model2, apiKey) {
   return model2.provider === "openai" && model2.baseUrl === "https://api.openai.com/v1" && apiKey !== void 0 && !apiKey.startsWith("sk-");
 }
-function hasHeader(headers, name) {
+function hasHeader2(headers, name) {
   if (!headers)
     return false;
   const expected = name.toLowerCase();
@@ -23680,17 +24858,17 @@ function hasHeader(headers, name) {
   }
   return false;
 }
-function getClientApiKey(provider2, apiKey, headers) {
+function getClientApiKey2(provider2, apiKey, headers) {
   if (apiKey)
     return apiKey;
-  if (hasHeader(headers, "authorization") || hasHeader(headers, "cf-aig-authorization"))
+  if (hasHeader2(headers, "authorization") || hasHeader2(headers, "cf-aig-authorization"))
     return "unused";
   throw new Error(`No API key for provider: ${provider2}`);
 }
 function detectSessionAffinityFormat(model2) {
   return model2.provider === "openrouter" || model2.baseUrl.includes("openrouter.ai") ? "openrouter" : "openai";
 }
-function resolveCacheRetention(cacheRetention, env) {
+function resolveCacheRetention2(cacheRetention, env) {
   if (cacheRetention) {
     return cacheRetention;
   }
@@ -23699,7 +24877,7 @@ function resolveCacheRetention(cacheRetention, env) {
   }
   return "short";
 }
-function getCompat(model2) {
+function getCompat2(model2) {
   return {
     supportsDeveloperRole: model2.compat?.supportsDeveloperRole ?? true,
     supportsMidConvoSystemMessages: model2.compat?.supportsMidConvoSystemMessages ?? false,
@@ -23733,8 +24911,8 @@ function getPromptCacheOptions(compat, cacheRetention) {
     return { ttl: "30m" };
   return void 0;
 }
-function createClient(model2, context, apiKey, optionsHeaders, fetch2, sessionId) {
-  const compat = getCompat(model2);
+function createClient2(model2, context, apiKey, optionsHeaders, fetch2, sessionId) {
+  const compat = getCompat2(model2);
   const headers = { "User-Agent": getPiUserAgent(), ...model2.headers };
   if (model2.provider === "github-copilot") {
     const hasImages = hasCopilotVisionInput(context.messages);
@@ -23765,7 +24943,7 @@ function createClient(model2, context, apiKey, optionsHeaders, fetch2, sessionId
     defaultHeaders: headers
   });
 }
-function buildParams(model2, context, options2, compat, grammarToolInputProperties, configurationUpdateEffort) {
+function buildParams2(model2, context, options2, compat, grammarToolInputProperties, configurationUpdateEffort) {
   const transcriptTools = resolveTranscriptTools(context.messages, compat.supportsAdditionalTools || compat.supportsToolSearch);
   const messages = convertResponsesMessages(model2, context, OPENAI_TOOL_CALL_PROVIDERS, {
     grammarToolInputProperties,
@@ -23778,7 +24956,7 @@ function buildParams(model2, context, options2, compat, grammarToolInputProperti
     },
     configurationUpdateEffort
   });
-  const cacheRetention = resolveCacheRetention(options2?.cacheRetention, options2?.env);
+  const cacheRetention = resolveCacheRetention2(options2?.cacheRetention, options2?.env);
   const omitUnsupportedFields = isChatGPTSignIn(model2, options2?.apiKey);
   const params2 = {
     model: model2.id,
@@ -23852,7 +25030,7 @@ function applyServiceTierPricing(usage, serviceTier, model2) {
   usage.cost.cacheWrite *= multiplier;
   usage.cost.total = usage.cost.input + usage.cost.output + usage.cost.cacheRead + usage.cost.cacheWrite;
 }
-var OPENAI_TOOL_CALL_PROVIDERS, OPENAI_RESPONSES_MIN_OUTPUT_TOKENS, CHATGPT_USAGE_URL, CONFIGURATION_UPDATE_REQUEST_EFFORT, stream, streamSimple;
+var OPENAI_TOOL_CALL_PROVIDERS, OPENAI_RESPONSES_MIN_OUTPUT_TOKENS, CHATGPT_USAGE_URL, CONFIGURATION_UPDATE_REQUEST_EFFORT, stream2, streamSimple2;
 var init_openai_responses = __esm({
   "../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/openai-responses.js"() {
     init_openai();
@@ -23873,11 +25051,11 @@ var init_openai_responses = __esm({
     OPENAI_RESPONSES_MIN_OUTPUT_TOKENS = 16;
     CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
     CONFIGURATION_UPDATE_REQUEST_EFFORT = "medium";
-    stream = (model2, context, options2) => {
-      const stream2 = new AssistantMessageEventStream();
-      const normalizedContext = resolveTranscript(context, getCompat(model2).supportsMidConvoSystemMessages);
+    stream2 = (model2, context, options2) => {
+      const stream3 = new AssistantMessageEventStream();
+      const normalizedContext = resolveTranscript(context, getCompat2(model2).supportsMidConvoSystemMessages);
       (async () => {
-        const compat = getCompat(model2);
+        const compat = getCompat2(model2);
         const configurationUpdateEffort = getConfigurationUpdateEffort(model2, options2, compat);
         const output = {
           role: "assistant",
@@ -23898,12 +25076,12 @@ var init_openai_responses = __esm({
           timestamp: Date.now()
         };
         try {
-          const apiKey = getClientApiKey(model2.provider, options2?.apiKey, options2?.headers);
-          const cacheRetention = resolveCacheRetention(options2?.cacheRetention, options2?.env);
+          const apiKey = getClientApiKey2(model2.provider, options2?.apiKey, options2?.headers);
+          const cacheRetention = resolveCacheRetention2(options2?.cacheRetention, options2?.env);
           const cacheSessionId = cacheRetention === "none" ? void 0 : options2?.sessionId;
           const grammarToolInputProperties = createGrammarToolInputProperties(getDeclaredTools(normalizedContext.messages), compat.supportsOpenAIGrammarTools);
-          const client = createClient(model2, normalizedContext, apiKey, options2?.headers, options2?.fetch, cacheSessionId);
-          let params2 = buildParams(model2, normalizedContext, options2, compat, grammarToolInputProperties, configurationUpdateEffort);
+          const client = createClient2(model2, normalizedContext, apiKey, options2?.headers, options2?.fetch, cacheSessionId);
+          let params2 = buildParams2(model2, normalizedContext, options2, compat, grammarToolInputProperties, configurationUpdateEffort);
           const nextParams = await options2?.onPayload?.(params2, model2);
           if (nextParams !== void 0) {
             params2 = nextParams;
@@ -23919,8 +25097,8 @@ var init_openai_responses = __esm({
             signal: options2?.signal
           });
           await options2?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model2);
-          stream2.push({ type: "start", partial: output });
-          await processResponsesStream(openaiStream, output, stream2, model2, {
+          stream3.push({ type: "start", partial: output });
+          await processResponsesStream(openaiStream, output, stream3, model2, {
             onProviderStreamEvent: options2?.onProviderStreamEvent,
             serviceTier: options2?.serviceTier,
             grammarToolInputProperties,
@@ -23935,8 +25113,8 @@ var init_openai_responses = __esm({
           if (output.stopReason === "aborted" || output.stopReason === "error") {
             throw new Error(output.errorMessage || "An unknown error occurred");
           }
-          stream2.push({ type: "done", reason: output.stopReason, message: output });
-          stream2.end();
+          stream3.push({ type: "done", reason: output.stopReason, message: output });
+          stream3.end();
         } catch (error) {
           for (const block of output.content) {
             delete block.index;
@@ -23947,21 +25125,21 @@ var init_openai_responses = __esm({
           const errorMessage2 = formatProviderError(normalizeProviderError(error), `${model2.provider === "openai" ? "OpenAI" : model2.provider} API error`);
           output.errorMessage = errorMessage2.includes("subscription_sharing_usage_limit_exceeded") ? `${errorMessage2}
 Check your ChatGPT usage: ${CHATGPT_USAGE_URL}` : errorMessage2;
-          stream2.push({ type: "error", reason: output.stopReason, error: output });
-          stream2.end();
+          stream3.push({ type: "error", reason: output.stopReason, error: output });
+          stream3.end();
         }
       })();
-      return stream2;
+      return stream3;
     };
-    streamSimple = (model2, context, options2) => {
-      getClientApiKey(model2.provider, options2?.apiKey, options2?.headers);
+    streamSimple2 = (model2, context, options2) => {
+      getClientApiKey2(model2.provider, options2?.apiKey, options2?.headers);
       const base3 = {
         ...buildBaseOptions(model2, context, options2, options2?.apiKey),
         toolChoice: options2?.toolChoice
       };
       const clampedReasoning = options2?.reasoning ? clampThinkingLevel(model2, options2.reasoning) : void 0;
       const reasoningEffort = clampedReasoning === "off" ? void 0 : clampedReasoning;
-      return stream(model2, context, {
+      return stream2(model2, context, {
         ...base3,
         reasoningEffort
       });
@@ -35187,38 +36365,38 @@ function scheduleChunk(chunk, tokensPerSecond) {
   const delayMs = estimateTokens(chunk) / tokensPerSecond * 1e3;
   return new Promise((resolve2) => setTimeout(resolve2, delayMs));
 }
-async function streamWithDeltas(stream2, message, minTokenSize, maxTokenSize, tokensPerSecond, signal) {
+async function streamWithDeltas(stream3, message, minTokenSize, maxTokenSize, tokensPerSecond, signal) {
   const partial = { ...message, content: [], stopReason: "pending" };
   if (signal?.aborted) {
     const aborted = createAbortedMessage(partial);
-    stream2.push({ type: "error", reason: "aborted", error: aborted });
-    stream2.end(aborted);
+    stream3.push({ type: "error", reason: "aborted", error: aborted });
+    stream3.end(aborted);
     return;
   }
-  stream2.push({ type: "start", partial: { ...partial } });
+  stream3.push({ type: "start", partial: { ...partial } });
   for (let index3 = 0; index3 < message.content.length; index3++) {
     if (signal?.aborted) {
       const aborted = createAbortedMessage(partial);
-      stream2.push({ type: "error", reason: "aborted", error: aborted });
-      stream2.end(aborted);
+      stream3.push({ type: "error", reason: "aborted", error: aborted });
+      stream3.end(aborted);
       return;
     }
     const block = message.content[index3];
     if (block.type === "thinking") {
       partial.content = [...partial.content, { type: "thinking", thinking: "" }];
-      stream2.push({ type: "thinking_start", contentIndex: index3, partial: { ...partial } });
+      stream3.push({ type: "thinking_start", contentIndex: index3, partial: { ...partial } });
       for (const chunk of splitStringByTokenSize(block.thinking, minTokenSize, maxTokenSize)) {
         await scheduleChunk(chunk, tokensPerSecond);
         if (signal?.aborted) {
           const aborted = createAbortedMessage(partial);
-          stream2.push({ type: "error", reason: "aborted", error: aborted });
-          stream2.end(aborted);
+          stream3.push({ type: "error", reason: "aborted", error: aborted });
+          stream3.end(aborted);
           return;
         }
         partial.content[index3].thinking += chunk;
-        stream2.push({ type: "thinking_delta", contentIndex: index3, delta: chunk, partial: { ...partial } });
+        stream3.push({ type: "thinking_delta", contentIndex: index3, delta: chunk, partial: { ...partial } });
       }
-      stream2.push({
+      stream3.push({
         type: "thinking_end",
         contentIndex: index3,
         content: block.thinking,
@@ -35228,46 +36406,46 @@ async function streamWithDeltas(stream2, message, minTokenSize, maxTokenSize, to
     }
     if (block.type === "text") {
       partial.content = [...partial.content, { type: "text", text: "" }];
-      stream2.push({ type: "text_start", contentIndex: index3, partial: { ...partial } });
+      stream3.push({ type: "text_start", contentIndex: index3, partial: { ...partial } });
       for (const chunk of splitStringByTokenSize(block.text, minTokenSize, maxTokenSize)) {
         await scheduleChunk(chunk, tokensPerSecond);
         if (signal?.aborted) {
           const aborted = createAbortedMessage(partial);
-          stream2.push({ type: "error", reason: "aborted", error: aborted });
-          stream2.end(aborted);
+          stream3.push({ type: "error", reason: "aborted", error: aborted });
+          stream3.end(aborted);
           return;
         }
         partial.content[index3].text += chunk;
-        stream2.push({ type: "text_delta", contentIndex: index3, delta: chunk, partial: { ...partial } });
+        stream3.push({ type: "text_delta", contentIndex: index3, delta: chunk, partial: { ...partial } });
       }
-      stream2.push({ type: "text_end", contentIndex: index3, content: block.text, partial: { ...partial } });
+      stream3.push({ type: "text_end", contentIndex: index3, content: block.text, partial: { ...partial } });
       continue;
     }
     partial.content = [...partial.content, { type: "toolCall", id: block.id, name: block.name, arguments: {} }];
-    stream2.push({ type: "toolcall_start", contentIndex: index3, partial: { ...partial } });
+    stream3.push({ type: "toolcall_start", contentIndex: index3, partial: { ...partial } });
     for (const chunk of splitStringByTokenSize(JSON.stringify(block.arguments), minTokenSize, maxTokenSize)) {
       await scheduleChunk(chunk, tokensPerSecond);
       if (signal?.aborted) {
         const aborted = createAbortedMessage(partial);
-        stream2.push({ type: "error", reason: "aborted", error: aborted });
-        stream2.end(aborted);
+        stream3.push({ type: "error", reason: "aborted", error: aborted });
+        stream3.end(aborted);
         return;
       }
-      stream2.push({ type: "toolcall_delta", contentIndex: index3, delta: chunk, partial: { ...partial } });
+      stream3.push({ type: "toolcall_delta", contentIndex: index3, delta: chunk, partial: { ...partial } });
     }
     partial.content[index3].arguments = block.arguments;
-    stream2.push({ type: "toolcall_end", contentIndex: index3, toolCall: block, partial: { ...partial } });
+    stream3.push({ type: "toolcall_end", contentIndex: index3, toolCall: block, partial: { ...partial } });
   }
   if (message.stopReason === "pending") {
     throw new Error("Faux response ended without a stop reason");
   }
   if (message.stopReason === "error" || message.stopReason === "aborted") {
-    stream2.push({ type: "error", reason: message.stopReason, error: message });
-    stream2.end(message);
+    stream3.push({ type: "error", reason: message.stopReason, error: message });
+    stream3.end(message);
     return;
   }
-  stream2.push({ type: "done", reason: message.stopReason, message });
-  stream2.end(message);
+  stream3.push({ type: "done", reason: message.stopReason, message });
+  stream3.end(message);
 }
 function createFauxCore(options2) {
   const api = options2.api ?? randomId(DEFAULT_API);
@@ -35307,7 +36485,7 @@ function createFauxCore(options2) {
     const resolved = typeof step === "function" ? await step(context, streamOptions, state3, requestModel) : step;
     return withUsageEstimate(cloneMessage(resolved, api, provider2, requestModel.id), context, streamOptions, promptCache);
   };
-  const stream2 = (requestModel, context, streamOptions) => {
+  const stream3 = (requestModel, context, streamOptions) => {
     const outer = createAssistantMessageEventStream();
     const step = pendingResponses.shift();
     state3.callCount++;
@@ -35351,7 +36529,7 @@ function createFauxCore(options2) {
     });
     return outer;
   };
-  const streamSimple2 = (streamModel, context, streamOptions) => stream2(streamModel, context, streamOptions);
+  const streamSimple3 = (streamModel, context, streamOptions) => stream3(streamModel, context, streamOptions);
   const fetchDeferred = (requestModel, handle2, fetchOptions) => {
     const outer = createAssistantMessageEventStream();
     state3.deferredFetchCount++;
@@ -35403,8 +36581,8 @@ function createFauxCore(options2) {
     api,
     provider: provider2,
     models,
-    stream: stream2,
-    streamSimple: streamSimple2,
+    stream: stream3,
+    streamSimple: streamSimple3,
     fetchDeferred,
     cancelDeferred,
     getModel,
@@ -56364,12 +57542,38 @@ var fauxThinkerOptions = (storageFor, respond = echo) => {
   };
 };
 
+// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.lazy.js
+init_lazy();
+var openAICompletionsApi = () => lazyApi(() => Promise.resolve().then(() => (init_openai_completions(), openai_completions_exports)));
+
 // ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/api/openai-responses.lazy.js
 init_lazy();
 var openAIResponsesApi = () => lazyApi(() => Promise.resolve().then(() => (init_openai_responses(), openai_responses_exports)));
 
 // ../../packages/thinking/dist/gateway.js
 init_models();
+
+// ../../node_modules/.pnpm/@earendil-works+pi-ai@file+vendor+pi-main-73f8de8+earendil-works-pi-ai-1.3.1-main.73f8d_0319cff4dec819076cc3dfca67a7ccf5/node_modules/@earendil-works/pi-ai/dist/providers/opencode-headers.js
+var OPENCODE_SESSION_HEADER = "x-opencode-session";
+function hasHeader3(headers, name) {
+  const expected = name.toLowerCase();
+  return Object.keys(headers ?? {}).some((key) => key.toLowerCase() === expected);
+}
+function withSessionHeader(options2) {
+  if (!options2?.sessionId || hasHeader3(options2.headers, OPENCODE_SESSION_HEADER))
+    return options2;
+  return {
+    ...options2,
+    headers: { ...options2.headers, [OPENCODE_SESSION_HEADER]: options2.sessionId }
+  };
+}
+function withOpenCodeSessionHeader(streams) {
+  return {
+    ...streams,
+    stream: (model2, context, options2) => streams.stream(model2, context, withSessionHeader(options2)),
+    streamSimple: (model2, context, options2) => streams.streamSimple(model2, context, withSessionHeader(options2))
+  };
+}
 
 // ../../packages/core/dist/comms/fleet-names.js
 import { Option, Schema as Schema2 } from "effect";
@@ -63642,6 +64846,8 @@ var THINK_DEFAULT = {
 };
 var THINK_DEFAULT_REVIEW = "2026-11-15";
 var PROVIDER = "cliproxy-codex";
+var DEEPSEEK_PROVIDER = "opencode-go";
+var DEEPSEEK_MODEL = "deepseek-v4.1-flash";
 var PROMPT_CACHE_KEY_MAX = 64;
 var RUN_CACHE_KEY = "mischiefPromptCacheKey";
 var promptCacheKeyOf = (runId2) => {
@@ -63660,7 +64866,7 @@ var keyed = (options2) => {
     ...options2,
     onPayload: async (payload2, model2) => {
       const prior = await onPayload?.(payload2, model2) ?? payload2;
-      return isPayload(prior) ? { ...prior, prompt_cache_key: key } : prior;
+      return model2.api === "openai-responses" && isPayload(prior) ? { ...prior, prompt_cache_key: key } : prior;
     },
     sessionId: key
   };
@@ -63684,7 +64890,9 @@ var gatewayStreams = (api, fetch2) => {
     streamSimple: (model2, context, options2) => api.streamSimple(model2, context, optionsOf(options2))
   };
 };
-var opusBridgeFrom = (url, key) => url === void 0 || url.trim() === "" || key === void 0 || key.trim() === "" ? void 0 : { apiKey: Redacted.make(key), baseUrl: url };
+var endpointFrom = (url, key) => url === void 0 || url.trim() === "" || key === void 0 || key.trim() === "" ? void 0 : { apiKey: Redacted.make(key), baseUrl: url };
+var opusBridgeFrom = endpointFrom;
+var deepseekGoFrom = endpointFrom;
 var opusProvider = ({ apiKey, baseUrl, fetch: fetch2 }) => createProvider({
   api: gatewayStreams(openAIResponsesApi(), fetch2),
   auth: {
@@ -63721,7 +64929,72 @@ var opusProvider = ({ apiKey, baseUrl, fetch: fetch2 }) => createProvider({
     }
   ]
 });
-var gatewayThinkerOptions = (storageFor, { apiKey, baseUrl, fetch: fetch2, opusBridge, workspaceBridge }) => {
+var goFetch = (apiKey, fetch2) => {
+  const request2 = fetch2 ?? globalThis.fetch.bind(globalThis);
+  const redact = (text) => text.replaceAll(Redacted.value(apiKey), "[redacted]");
+  return async (input, init) => {
+    try {
+      const response = await request2(input, init);
+      if (response.ok) {
+        return response;
+      }
+      const headers = new Headers([...response.headers].map(([name, value]) => [name, redact(value)]));
+      headers.delete("content-length");
+      headers.delete("content-encoding");
+      return new Response(response.body === null ? null : redact(await response.text()), {
+        headers,
+        status: response.status,
+        statusText: redact(response.statusText)
+      });
+    } catch (error) {
+      throw new Error(redact(error instanceof Error ? error.message : String(error)));
+    }
+  };
+};
+var deepseekProvider = ({ apiKey, baseUrl, fetch: fetch2 }) => createProvider({
+  api: gatewayStreams(withOpenCodeSessionHeader(openAICompletionsApi()), goFetch(apiKey, fetch2)),
+  auth: {
+    apiKey: {
+      name: "Mischief OpenCode Go key",
+      resolve: async () => await Promise.resolve({ auth: { apiKey: Redacted.value(apiKey) } })
+    }
+  },
+  baseUrl,
+  id: DEEPSEEK_PROVIDER,
+  models: [
+    {
+      api: "openai-completions",
+      baseUrl,
+      compat: {
+        maxTokensField: "max_tokens",
+        requiresReasoningContentOnAssistantMessages: true,
+        supportsDeveloperRole: false,
+        supportsStore: false,
+        supportsStrictMode: true,
+        thinkingFormat: "deepseek"
+      },
+      contextWindow: 1e6,
+      cost: { cacheRead: 3e-3, cacheWrite: 0, input: 0.15, output: 0.6 },
+      headers: { "User-Agent": "mischief-peons/1" },
+      id: DEEPSEEK_MODEL,
+      input: ["text"],
+      maxTokens: 384e3,
+      name: "DeepSeek V4.1 Flash",
+      provider: DEEPSEEK_PROVIDER,
+      reasoning: true,
+      thinkingLevelMap: {
+        high: "high",
+        low: "low",
+        max: "max",
+        medium: null,
+        minimal: null,
+        off: null,
+        xhigh: null
+      }
+    }
+  ]
+});
+var gatewayThinkerOptions = (storageFor, { apiKey, baseUrl, deepseekGo, fetch: fetch2, opusBridge, workspaceBridge }) => {
   const models = createModels();
   models.setProvider(createProvider({
     api: gatewayStreams(openAIResponsesApi(), fetch2),
@@ -63765,6 +65038,12 @@ var gatewayThinkerOptions = (storageFor, { apiKey, baseUrl, fetch: fetch2, opusB
     modelRefs.opus = opusRef;
     modelRefs["claude-opus-5-5"] = opusRef;
   }
+  if (deepseekGo !== void 0 && deepseekGo.baseUrl.trim() !== "" && Redacted.value(deepseekGo.apiKey).trim() !== "") {
+    models.setProvider(deepseekProvider(deepseekGo));
+    const ref = { modelId: DEEPSEEK_MODEL, provider: DEEPSEEK_PROVIDER };
+    modelRefs.deepseek = ref;
+    modelRefs[DEEPSEEK_MODEL] = ref;
+  }
   return {
     declared: {
       ...declaredThinkingOf(models, modelRefs, THINK_DEFAULT.thinking),
@@ -63779,6 +65058,9 @@ var gatewayThinkerOptions = (storageFor, { apiKey, baseUrl, fetch: fetch2, opusB
       metadata: { [RUN_CACHE_KEY]: promptCacheKeyOf(runId2) }
     }),
     workspaceModelRef: workspaceBridge === void 0 ? void 0 : (agent, ref) => {
+      if (ref.provider === DEEPSEEK_PROVIDER) {
+        return Option21.none();
+      }
       const source = models.getModel(ref.provider, ref.modelId);
       const { workspace } = agent;
       if (source === void 0 || workspace === void 0) {
@@ -64098,14 +65380,14 @@ var thought = (answered2) => answered2.pipe(Effect39.catchTag("ThinkModelUnmappe
 })));
 var firstToken = (call, harness, conversation) => Effect39.gen(function* watch2() {
   const seen = yield* Deferred3.make();
-  const stream2 = yield* pi(call, "watch", async () => await watchEvents(harness, conversation.id, BACKGROUND_CONTEXT));
-  stream2.start(async (events2) => {
+  const stream3 = yield* pi(call, "watch", async () => await watchEvents(harness, conversation.id, BACKGROUND_CONTEXT));
+  stream3.start(async (events2) => {
     if (events2.some((event) => event.type === "message_update" || event.type === "message_end")) {
       Deferred3.doneUnsafe(seen, Effect39.succeed(true));
-      await stream2.stop();
+      await stream3.stop();
     }
   });
-  return { seen, stop: async () => await stream2.stop() };
+  return { seen, stop: async () => await stream3.stop() };
 });
 var latestOf = (call, conversation) => pi(call, "find attempt", async () => await conversation.commit(async (tx) => {
   const probe2 = async (attempt) => {
@@ -64145,7 +65427,7 @@ var thinkerOf = (options2) => {
     return Option23.match(workspaceRef, {
       onNone: () => Effect39.fail(new StepFailed({
         key: call.key,
-        reason: `agent.workspace cannot route agent.model "${name}" (${ref.provider}/${ref.modelId}) through the workspace bridge because its source model is not registered. Register that model on this host or set agent.model to a registered model, then resume the run. The ordinary model gateway will not be used`
+        reason: `agent.workspace cannot route agent.model "${name}" (${ref.provider}/${ref.modelId}) through the workspace bridge because the model is not registered or the bridge does not support it. Register that model if supported, set agent.model to a workspace-supported model, or remove agent.workspace and its shell tools, then resume the run. The ordinary model gateway will not be used`
       })),
       onSome: Effect39.succeed
     });
@@ -89421,6 +90703,10 @@ var thinkerFor = (env, storageFor) => {
     gatewayThinkerOptions(storageFor, {
       apiKey: Redacted3.make(key),
       baseUrl,
+      deepseekGo: deepseekGoFrom(
+        env.MISCHIEF_OPENCODE_GO_URL,
+        env.MISCHIEF_OPENCODE_GO_KEY
+      ),
       opusBridge: opusBridgeFrom(
         env.MISCHIEF_OPUS_BRIDGE_URL,
         env.MISCHIEF_OPUS_BRIDGE_KEY

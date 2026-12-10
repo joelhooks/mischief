@@ -4,8 +4,10 @@ import type {
   StreamOptions,
   ThinkingLevelMap,
 } from "@earendil-works/pi-ai";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { createModels, createProvider } from "@earendil-works/pi-ai/models";
+import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/opencode-headers";
 import { createRegistry } from "@earendil-works/pi-durable";
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { WORKSPACE_TOOLS } from "@mischief/core";
@@ -48,6 +50,10 @@ export const THINK_DEFAULT_REVIEW = "2026-11-15";
 
 const PROVIDER = "cliproxy-codex";
 
+const DEEPSEEK_PROVIDER = "opencode-go";
+
+const DEEPSEEK_MODEL = "deepseek-v4.1-flash";
+
 const PROMPT_CACHE_KEY_MAX = 64;
 
 const RUN_CACHE_KEY = "mischiefPromptCacheKey";
@@ -78,7 +84,9 @@ const keyed = (options: StreamOptions): StreamOptions => {
     onPayload: async (payload, model) => {
       const prior = (await onPayload?.(payload, model)) ?? payload;
 
-      return isPayload(prior) ? { ...prior, prompt_cache_key: key } : prior;
+      return model.api === "openai-responses" && isPayload(prior)
+        ? { ...prior, prompt_cache_key: key }
+        : prior;
     },
     sessionId: key,
   };
@@ -125,11 +133,12 @@ export interface GatewayEndpoint {
 }
 
 export interface GatewayConfig extends GatewayEndpoint {
+  readonly deepseekGo?: GatewayEndpoint | undefined;
   readonly opusBridge?: GatewayEndpoint | undefined;
   readonly workspaceBridge?: GatewayEndpoint | undefined;
 }
 
-export const opusBridgeFrom = (
+const endpointFrom = (
   url: string | undefined,
   key: string | undefined
 ): GatewayEndpoint | undefined =>
@@ -139,6 +148,10 @@ export const opusBridgeFrom = (
   key.trim() === ""
     ? undefined
     : { apiKey: Redacted.make(key), baseUrl: url };
+
+export const opusBridgeFrom = endpointFrom;
+
+export const deepseekGoFrom = endpointFrom;
 
 const opusProvider = ({ apiKey, baseUrl, fetch }: GatewayEndpoint) =>
   createProvider({
@@ -179,9 +192,106 @@ const opusProvider = ({ apiKey, baseUrl, fetch }: GatewayEndpoint) =>
     ],
   });
 
+const goFetch = (
+  apiKey: Redacted.Redacted,
+  fetch: StreamOptions["fetch"]
+): typeof globalThis.fetch => {
+  const request = fetch ?? globalThis.fetch.bind(globalThis);
+
+  const redact = (text: string) =>
+    text.replaceAll(Redacted.value(apiKey), "[redacted]");
+
+  return async (input, init) => {
+    try {
+      const response = await request(input, init);
+
+      if (response.ok) {
+        return response;
+      }
+
+      const headers = new Headers(
+        [...response.headers].map(([name, value]) => [name, redact(value)])
+      );
+
+      headers.delete("content-length");
+      headers.delete("content-encoding");
+
+      return new Response(
+        response.body === null ? null : redact(await response.text()),
+        {
+          headers,
+          status: response.status,
+          statusText: redact(response.statusText),
+        }
+      );
+    } catch (error) {
+      // oxlint-disable-next-line eslint/preserve-caught-error -- The original cause can contain the authorization credential.
+      throw new Error(
+        redact(error instanceof Error ? error.message : String(error))
+      );
+    }
+  };
+};
+
+const deepseekProvider = ({ apiKey, baseUrl, fetch }: GatewayEndpoint) =>
+  createProvider({
+    api: gatewayStreams(
+      withOpenCodeSessionHeader(openAICompletionsApi()),
+      goFetch(apiKey, fetch)
+    ),
+    auth: {
+      apiKey: {
+        name: "Mischief OpenCode Go key",
+        resolve: async () =>
+          await Promise.resolve({ auth: { apiKey: Redacted.value(apiKey) } }),
+      },
+    },
+    baseUrl,
+    id: DEEPSEEK_PROVIDER,
+    models: [
+      {
+        api: "openai-completions",
+        baseUrl,
+        compat: {
+          maxTokensField: "max_tokens",
+          requiresReasoningContentOnAssistantMessages: true,
+          supportsDeveloperRole: false,
+          supportsStore: false,
+          supportsStrictMode: true,
+          thinkingFormat: "deepseek",
+        },
+        contextWindow: 1_000_000,
+        cost: { cacheRead: 0.003, cacheWrite: 0, input: 0.15, output: 0.6 },
+        headers: { "User-Agent": "mischief-peons/1" },
+        id: DEEPSEEK_MODEL,
+        input: ["text"],
+        maxTokens: 384_000,
+        name: "DeepSeek V4.1 Flash",
+        provider: DEEPSEEK_PROVIDER,
+        reasoning: true,
+        thinkingLevelMap: {
+          high: "high",
+          low: "low",
+          max: "max",
+          medium: null,
+          minimal: null,
+          off: null,
+          xhigh: null,
+        },
+      },
+    ],
+  });
+
 export const gatewayThinkerOptions = (
   storageFor: PiThinkerOptions["storageFor"],
-  { apiKey, baseUrl, fetch, opusBridge, workspaceBridge }: GatewayConfig
+  {
+    apiKey,
+    baseUrl,
+    deepseekGo,
+    fetch,
+    opusBridge,
+    workspaceBridge,
+  }: GatewayConfig
 ): PiThinkerOptions => {
   const models = createModels();
 
@@ -241,6 +351,17 @@ export const gatewayThinkerOptions = (
     modelRefs["claude-opus-5-5"] = opusRef;
   }
 
+  if (
+    deepseekGo !== undefined &&
+    deepseekGo.baseUrl.trim() !== "" &&
+    Redacted.value(deepseekGo.apiKey).trim() !== ""
+  ) {
+    models.setProvider(deepseekProvider(deepseekGo));
+    const ref = { modelId: DEEPSEEK_MODEL, provider: DEEPSEEK_PROVIDER };
+    modelRefs.deepseek = ref;
+    modelRefs[DEEPSEEK_MODEL] = ref;
+  }
+
   return {
     declared: {
       ...declaredThinkingOf(models, modelRefs, THINK_DEFAULT.thinking),
@@ -258,6 +379,10 @@ export const gatewayThinkerOptions = (
       workspaceBridge === undefined
         ? undefined
         : (agent, ref) => {
+            if (ref.provider === DEEPSEEK_PROVIDER) {
+              return Option.none();
+            }
+
             const source = models.getModel(ref.provider, ref.modelId);
             const { workspace } = agent;
 

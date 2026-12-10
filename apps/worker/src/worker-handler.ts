@@ -1,5 +1,4 @@
 // @effect-diagnostics asyncFunction:off -- the Worker's fetch handler is a Promise API.
-import { peonCapabilityNames, watchCapabilityNames } from "@mischief/core";
 import { mischiefApiSpec } from "@mischief/plan-run";
 import { staticResolver } from "@rat-king/mailbox-client/auth";
 import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
@@ -27,11 +26,7 @@ import { POSTBOX_NAME } from "./postbox-object.js";
 import { READ_ONLY, replayLedger } from "./replay-ledger.js";
 import { auditPublicReply, bodyRefusal } from "./reply-sender.js";
 import { NO_RUN_ID, runIdOf } from "./run-address.js";
-import {
-  NO_SCHEDULE_ID,
-  SCHEDULE_CAPABILITIES,
-  scheduleIdOf,
-} from "./schedule-address.js";
+import { NO_SCHEDULE_ID, scheduleIdOf } from "./schedule-address.js";
 import {
   authenticate,
   CachedKeyRejected,
@@ -40,6 +35,7 @@ import {
 } from "./service-auth.js";
 import type { AuthRefused } from "./service-auth.js";
 import { StaticCallerDocuments } from "./static-caller-config.js";
+import { openApi, staticRoutes } from "./static-routes.js";
 import { thinkStatusHttp } from "./think-status-http.js";
 import { thinkTelemetry } from "./think-telemetry.js";
 import { serveWatch, watchApiSpec } from "./watch-http.js";
@@ -335,7 +331,9 @@ export default {
     const { pathname } = new URL(request.url);
 
     const capability =
-      pathname === "/openapi.json" ? "openApi" : pathname.slice(1);
+      pathname === openApi.path ? openApi.name : pathname.slice(1);
+
+    const route = staticRoutes.get(capability);
 
     if (
       env.MISCHIEF_DID === undefined ||
@@ -379,7 +377,7 @@ export default {
 
     const { fleetName, issuer } = admission;
 
-    if (request.method === "GET" && pathname === "/openapi.json") {
+    if (request.method === "GET" && pathname === openApi.path) {
       const base = mischiefApiSpec();
       const watch = watchApiSpec();
 
@@ -393,19 +391,19 @@ export default {
       });
     }
 
-    if (capability === "inspectDeskWake") {
+    if (route === "deskWake") {
       return await serveDeskWake(request, env, issuer, fleetName);
     }
 
-    if (watchCapabilityNames.has(capability)) {
+    if (route === "watch") {
       return await serveWatch(request, env, issuer, fleetName);
     }
 
-    if (peonCapabilityNames.has(capability)) {
+    if (route === "peon") {
       return await servePeon(request, env, issuer, capability);
     }
 
-    if (capability === "thinkStatus") {
+    if (route === "thinking") {
       const { dispose, handler } = thinkStatusHttp(
         thinkTelemetry({
           cliproxyKey: env.MISCHIEF_CLIPROXY_KEY,
@@ -450,7 +448,7 @@ export default {
       return await auditPublicReply(capability, issuer, body, refusal.value);
     }
 
-    if (SCHEDULE_CAPABILITIES.has(capability)) {
+    if (route === "schedule") {
       const scheduleId = scheduleIdOf(body);
 
       if (Option.isNone(scheduleId)) {

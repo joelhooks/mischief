@@ -1,9 +1,10 @@
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { base64url, unbase64url } from "@rat-king/mailbox-client/auth";
-import { Clock, Effect, Layer, Schema } from "effect";
+import { Clock, Effect, FileSystem, Layer, Path, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { build } from "esbuild";
 
 import {
   AuthRefused,
@@ -71,8 +72,52 @@ const ACCEPTED = new Set<Fault>(["valid", "replayed", "clock a little ahead"]);
 
 const services = Layer.merge(NodeServices.layer, FetchHttpClient.layer);
 
+const staticScopeBundle = Effect.gen(function* buildFixture() {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dir = yield* fs.makeTempDirectoryScoped();
+  const outfile = path.join(dir, "static-scope-worker.js");
+
+  yield* Effect.promise(
+    // @effect-diagnostics-next-line asyncFunction:off -- esbuild exposes a Promise API.
+    async () =>
+      await build({
+        bundle: true,
+        conditions: ["workerd", "worker", "browser", "import"],
+        entryPoints: [
+          path.resolve(
+            import.meta.dirname,
+            "fixtures",
+            "static-scope-worker.ts"
+          ),
+        ],
+        external: ["cloudflare:*", "node:*"],
+        format: "esm",
+        logLevel: "warning",
+        mainFields: ["module", "main"],
+        outfile,
+        platform: "neutral",
+      })
+  );
+
+  return outfile;
+});
+
+const countedPost = (world: Workerd, route: string, caller: Caller) =>
+  Effect.gen(function* counted() {
+    const authorization = yield* bearer(caller, route);
+
+    return yield* HttpClientRequest.post(
+      `http://127.0.0.1:${world.port}/${route}`
+    ).pipe(
+      HttpClientRequest.setHeader("authorization", authorization),
+      HttpClientRequest.bodyJsonUnsafe({ runId: "not-a-real-run" }),
+      HttpClient.execute
+    );
+  });
+
 it.live(
-  "a static operator grant admits only inspectDeskWake while an ordinary caller can still read OpenAPI",
+  "a static operator grant admits only inspectDeskWake and never reaches PlanRun on refusal",
   () =>
     Effect.gen(function* scope() {
       const operator = yield* freshCaller("operator");
@@ -85,7 +130,10 @@ it.live(
         },
       };
 
+      const bundle = yield* staticScopeBundle;
+
       const world = yield* prepare(30_000, [scoped], undefined, {
+        bundle,
         deskWakeSender: operator.did,
         fleetAdmission: "off",
       });
@@ -107,10 +155,11 @@ it.live(
         "spawnPeon",
         "unknownCapability",
       ]) {
-        expect(yield* postStored(world, route, {}, operator)).toMatchObject({
-          body: { error: "NotGranted" },
-          status: 403,
-        });
+        const response = yield* countedPost(world, route, operator);
+
+        expect(response.headers["x-test-plan-run-calls"]).toBe("0");
+        expect(response.status).toBe(403);
+        expect(yield* response.json).toMatchObject({ error: "NotGranted" });
       }
 
       const openApi = yield* bearer(world.driver, "openApi");
@@ -118,6 +167,10 @@ it.live(
       expect((yield* getJson(world, "/openapi.json", openApi)).status).toBe(
         200
       );
+
+      const ordinary = yield* countedPost(world, "inspectRun", world.driver);
+
+      expect(ordinary.headers["x-test-plan-run-calls"]).toBe("2");
     }).pipe(Effect.scoped, Effect.provide(services))
 );
 

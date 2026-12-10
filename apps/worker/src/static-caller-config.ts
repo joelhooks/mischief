@@ -1,6 +1,13 @@
 import { Document } from "@rat-king/mailbox-client/auth";
 import { Schema } from "effect";
 
+import { NSID_PREFIX } from "./service-auth.js";
+import { staticRoutes } from "./static-routes.js";
+
+const staticLxms = new Set(
+  Array.from(staticRoutes.keys(), (name) => `${NSID_PREFIX}${name}`)
+);
+
 export const StaticCallerDocuments = Schema.fromJsonString(
   Schema.Array(
     Schema.Struct({
@@ -10,7 +17,11 @@ export const StaticCallerDocuments = Schema.fromJsonString(
           lxms: Schema.optionalKey(
             Schema.Array(
               Schema.String.check(
-                Schema.isPattern(/^sh\.mschf\.mischief\.[a-z][a-zA-Z0-9]*$/u)
+                Schema.makeFilter((lxm) =>
+                  staticLxms.has(lxm)
+                    ? undefined
+                    : `Unknown static caller lxm ${JSON.stringify(lxm)}. Use the exact lxm of a routed Mischief capability, then retry the plan.`
+                )
               )
             )
           ),

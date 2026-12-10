@@ -177,6 +177,22 @@ it.effect(
     })
 );
 
+it.effect(
+  "rejects an unknown lxm and names it in the caller config error",
+  () =>
+    Effect.gen(function* unknownLxm() {
+      const typo = "sh.mschf.mischief.inspectDeskWak";
+
+      const result = yield* callersFrom([
+        { ...documentWith(PUBLIC_JWK), mischief: { lxms: [typo] } },
+      ]);
+
+      expect(Exit.isFailure(result) ? String(result.cause) : "").toContain(
+        `Unknown static caller lxm "${typo}"`
+      );
+    })
+);
+
 const fleetEntry = (name: string, status?: "live" | "idle" | "retired") => {
   const did = `did:web:${name.replace("/", ".")}.pi.ratking-fleet.invalid`;
 

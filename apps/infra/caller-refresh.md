@@ -13,11 +13,11 @@ Run from the Mischief checkout with the existing celld settings loaded. `MISCHIE
 
 ## Scoped static callers
 
-Put `mischief.lxms` in the trusted seed entry, not a snapshot, reserved, or extras file. Generated additions do not carry authority metadata. An omitted `lxms` leaves existing access unchanged. An empty list grants no Worker capability. An explicit list grants only those exact signed service-token methods; it does not replace a route's own policy checks.
+Put `mischief.lxms` in the trusted seed entry, not a snapshot, reserved, or extras file. Generated additions do not carry authority metadata. An omitted `lxms` leaves existing access unchanged. An empty list grants no Worker capability. An explicit list accepts only exact methods from the Worker's static route table; an unknown name fails config decoding. A grant does not replace a route's own policy checks.
 
-The Rat King wake operator's public document must carry `"mischief":{"lxms":["sh.mschf.mischief.inspectDeskWake"]}`. The config decoder refuses a missing or broader grant for that DID. Keep the public key provenance with the private caller review inputs, and verify the current signing key before deployment. Lookup-evidence mode remains mutually exclusive with listing the operator as a desk-wake caller.
+The Rat King wake operator's public document must carry `"mischief":{"lxms":["sh.mschf.mischief.inspectDeskWake"]}`. The config decoder deliberately refuses a missing or broader grant for the privileged operator DID: it must never enter the static caller set unscoped. Keep the public key provenance with the private caller review inputs, and verify the current signing key before deployment. Lookup-evidence mode remains mutually exclusive with listing the operator as a desk-wake caller.
 
-Install and verify a Worker that enforces `lxms` with the old caller file first. Only then plan the caller-file change separately: the offline plan should differ only in the Worker config. Older Workers ignore `lxms` and would give the operator ordinary caller access. For a rollback, remove the operator row and verify the refusal before reverting the Worker code.
+Install and verify a Worker that enforces `lxms` with the old caller file first. Only then plan the caller-file change separately: the offline plan should differ only in the Worker config. Older Workers ignore `lxms` and would give the operator ordinary caller access. Before reverting to a Worker that ignores `lxms`, remove every static caller row that carries `lxms`, not just the operator row. Verify each removed caller is refused for its previously blocked methods before downgrading, and repeat the checks after the downgrade. Never strip only `lxms` from a row to roll back: that would widen the caller's access.
 
 ## Pre-deploy dry run on real inputs
 

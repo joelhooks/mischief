@@ -313,8 +313,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/core
       '@rat-king/alchemy-nest':
-        specifier: github:joelhooks/rat-king#4504f5443c820c7af94ecff629b147deff84c870&path:/packages/alchemy-nest
-        version: https://codeload.github.com/joelhooks/rat-king/tar.gz/4504f5443c820c7af94ecff629b147deff84c870#path:/packages/alchemy-nest(redis@6.2.1)(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(ws@8.23.0)
+        specifier: github:joelhooks/rat-king#c25d4065146cb6786b428a72b357b89258c914fa&path:/packages/alchemy-nest
+        version: https://codeload.github.com/joelhooks/rat-king/tar.gz/c25d4065146cb6786b428a72b357b89258c914fa#path:/packages/alchemy-nest(redis@6.2.1)(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(ws@8.23.0)
       '@rat-king/mailbox-client':
         specifier: github:joelhooks/rat-king#4504f5443c820c7af94ecff629b147deff84c870&path:/packages/mailbox-client/bundle
         version: https://codeload.github.com/joelhooks/rat-king/tar.gz/4504f5443c820c7af94ecff629b147deff84c870#path:/packages/mailbox-client/bundle
@@ -1795,8 +1795,8 @@ packages:
       yauzl:
         optional: true
 
-  '@rat-king/alchemy-nest@https://codeload.github.com/joelhooks/rat-king/tar.gz/4504f5443c820c7af94ecff629b147deff84c870#path:/packages/alchemy-nest':
-    resolution: {gitHosted: true, path: /packages/alchemy-nest, tarball: https://codeload.github.com/joelhooks/rat-king/tar.gz/4504f5443c820c7af94ecff629b147deff84c870}
+  '@rat-king/alchemy-nest@https://codeload.github.com/joelhooks/rat-king/tar.gz/c25d4065146cb6786b428a72b357b89258c914fa#path:/packages/alchemy-nest':
+    resolution: {gitHosted: true, integrity: sha512-1Y6Q3yEt/XOKvSMb/dSdhN2FiwcoE5w5qYD5AityrzsPYNIl2fe0ojbXEIs0Q0CIjjIA9+wVHBNeKWBVwNn2Iw==, path: /packages/alchemy-nest, tarball: https://codeload.github.com/joelhooks/rat-king/tar.gz/c25d4065146cb6786b428a72b357b89258c914fa}
     version: 0.1.0
 
   '@rat-king/mailbox-client@https://codeload.github.com/joelhooks/rat-king/tar.gz/4504f5443c820c7af94ecff629b147deff84c870#path:/packages/mailbox-client/bundle':
@@ -4564,7 +4564,7 @@ snapshots:
     optionalDependencies:
       yauzl: 3.4.0
 
-  '@rat-king/alchemy-nest@https://codeload.github.com/joelhooks/rat-king/tar.gz/4504f5443c820c7af94ecff629b147deff84c870#path:/packages/alchemy-nest(redis@6.2.1)(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(ws@8.23.0)':
+  '@rat-king/alchemy-nest@https://codeload.github.com/joelhooks/rat-king/tar.gz/c25d4065146cb6786b428a72b357b89258c914fa#path:/packages/alchemy-nest(redis@6.2.1)(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(ws@8.23.0)':
     dependencies:
       '@effect/platform-node': 4.1.4(effect@4.1.4)(redis@6.2.1)
       alchemy: 2.0.0-beta.87(@effect/platform-node@4.1.4(effect@4.1.4)(redis@6.2.1))(effect@4.1.4)(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(ws@8.23.0)

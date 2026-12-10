@@ -2,7 +2,7 @@ import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { Effect, FileSystem, Path, Schema } from "effect";
 
-import { loadIdentity } from "../src/identity.js";
+import { loadIdentity, loadWakeOperatorIdentity } from "../src/identity.js";
 import { freshIdentity } from "./identity-fixture.js";
 
 it.effect(
@@ -57,5 +57,40 @@ it.effect(
 
       expect(malformed).toMatchObject({ kind: "identity" });
       expect(JSON.stringify(malformed)).not.toContain(identity.signing.d);
+
+      yield* fs.writeFileString(
+        path.join(dir, "identity.json"),
+        JSON.stringify(identity)
+      );
+
+      const wrongDid = yield* loadWakeOperatorIdentity(executable).pipe(
+        Effect.flip
+      );
+
+      expect(wrongDid.reason).toContain("pinned Rat King operator DID");
+      expect(JSON.stringify(wrongDid)).not.toContain(identity.signing.d);
+
+      const operator = yield* freshIdentity(
+        "did:web:operator.ratking-fleet.invalid"
+      );
+
+      yield* fs.writeFileString(
+        path.join(dir, "identity.json"),
+        JSON.stringify(operator)
+      );
+
+      expect(yield* loadWakeOperatorIdentity(executable)).toEqual(operator);
+
+      expect(
+        JSON.parse(yield* fs.readFileString(path.join(dir, "argv.json")))
+      ).toEqual([
+        "--no-update-check",
+        "lease",
+        "rat_king_fleet_operator",
+        "--ttl",
+        "1m",
+        "--client-id",
+        "mischief-client",
+      ]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 );

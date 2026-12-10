@@ -11,7 +11,7 @@ import {
 } from "@mischief/core/desk-wake";
 import { authorized } from "@mischief/model-bridge/auth";
 import { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
-import { ByteSize, Effect, Layer, Schema } from "effect";
+import { ByteSize, Console, Effect, Layer, Schema } from "effect";
 import type { Redacted } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
@@ -77,7 +77,13 @@ const route = (key: Redacted.Redacted, method: "GET" | "POST") =>
       Number.isSafeInteger(version) &&
       version >= Number(DESK_WAKE_PROTOCOL_VERSION);
 
+    const logProtocol = Console.log(
+      `desk_wake_protocol=${retryableRefusals ? "v2" : "legacy"}`
+    );
+
     if (method === "GET") {
+      yield* logProtocol;
+
       return HttpServerResponse.jsonUnsafe(
         yield* lease.handler({ ...input, retryableRefusals })
       );
@@ -100,6 +106,8 @@ const route = (key: Redacted.Redacted, method: "GET" | "POST") =>
         )
       )
     );
+
+    yield* logProtocol;
 
     return HttpServerResponse.jsonUnsafe(
       yield* wake.handler({ ...input, ...body, retryableRefusals })

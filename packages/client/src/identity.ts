@@ -8,13 +8,13 @@ const Caller = Schema.String.check(
   Schema.isPattern(/^[a-z][a-z0-9-]*(?:\/[a-z][a-z0-9-]*)?$/u)
 );
 
-export const identityLeaseCommand = (caller: string, executable = "secrets") =>
+const identityLeaseCommand = (secretName: string, executable: string) =>
   ChildProcess.make(
     executable,
     [
       "--no-update-check",
       "lease",
-      `rat_king_fleet_agent_${caller.replace("/", ".")}_identity`,
+      secretName,
       "--ttl",
       "1m",
       "--client-id",
@@ -31,25 +31,14 @@ const unavailable = () =>
       "Cannot lease the caller's existing Rat King identity. Check the canonical caller name and agent-secrets on this host, then retry loadIdentity. This client never creates or rotates identities.",
   });
 
-export const loadIdentity = Effect.fn("MischiefClient.loadIdentity")(
-  function* loadIdentity(caller: string, executable?: string) {
-    yield* Schema.decodeUnknownEffect(Caller)(caller).pipe(
-      Effect.mapError(
-        () =>
-          new ClientError({
-            kind: "configuration",
-            operation: "identity",
-            reason:
-              "Invalid caller name. Configure the canonical Rat King name, such as project/desk, then retry loadIdentity. Do not pass an identity or key in argv.",
-          })
-      )
-    );
+const leaseIdentity = Effect.fn("MischiefClient.leaseIdentity")(
+  function* leaseIdentity(secretName: string, executable: string) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
     const secret = yield* Effect.scoped(
-      Effect.gen(function* leaseIdentity() {
+      Effect.gen(function* readLease() {
         const child = yield* spawner.spawn(
-          identityLeaseCommand(caller, executable ?? "secrets")
+          identityLeaseCommand(secretName, executable)
         );
 
         const [stdout, code] = yield* Effect.all(
@@ -83,3 +72,54 @@ export const loadIdentity = Effect.fn("MischiefClient.loadIdentity")(
     );
   }
 );
+
+export const loadIdentity = Effect.fn("MischiefClient.loadIdentity")(
+  function* loadIdentity(caller: string, executable?: string) {
+    yield* Schema.decodeUnknownEffect(Caller)(caller).pipe(
+      Effect.mapError(
+        () =>
+          new ClientError({
+            kind: "configuration",
+            operation: "identity",
+            reason:
+              "Invalid caller name. Configure the canonical Rat King name, such as project/desk, then retry loadIdentity. Do not pass an identity or key in argv.",
+          })
+      )
+    );
+
+    return yield* leaseIdentity(
+      `rat_king_fleet_agent_${caller.replace("/", ".")}_identity`,
+      executable ?? "secrets"
+    );
+  }
+);
+
+export const loadWakeOperatorIdentity = Effect.fn(
+  "MischiefClient.loadWakeOperatorIdentity"
+)(function* loadWakeOperatorIdentity(executable?: string) {
+  const identity = yield* leaseIdentity(
+    "rat_king_fleet_operator",
+    executable ?? "secrets"
+  ).pipe(
+    Effect.mapError(
+      () =>
+        new ClientError({
+          kind: "identity",
+          operation: "inspectDeskWake",
+          reason:
+            "Could not load the wake operator identity. Check rat_king_fleet_operator on the authorized host and retry inspectDeskWake.",
+        })
+    )
+  );
+
+  if (identity.did !== "did:web:operator.ratking-fleet.invalid") {
+    return yield* new ClientError({
+      kind: "identity",
+      operation: "inspectDeskWake",
+      reason:
+        "The operator lease did not contain the pinned Rat King operator DID. Check rat_king_fleet_operator on the authorized host before retrying inspectDeskWake.",
+    });
+  }
+
+  return identity;
+});

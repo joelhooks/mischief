@@ -45518,13 +45518,13 @@ function addDenseCandidate(candidates, index3) {
     candidates.bits[existing] = 1;
   candidates.indices.length = 0;
 }
-function recordDenseArrayPosition(node, groups) {
+function recordDenseArrayPosition(node, groups2) {
   if (!locateDenseArrayPosition(node))
     return;
-  let candidates = groups.get(locatedDenseArray);
+  let candidates = groups2.get(locatedDenseArray);
   if (candidates === void 0) {
     candidates = { indices: [], bits: void 0, length: nodeBase(locatedDenseArray).length };
-    groups.set(locatedDenseArray, candidates);
+    groups2.set(locatedDenseArray, candidates);
   }
   addDenseCandidate(candidates, locatedDenseIndex);
 }
@@ -72686,8 +72686,8 @@ function parseAtUriString(input, options2) {
     return failure("Disallowed characters in ATURI (ASCII)");
   }
   const match = input.match(AT_URI_REGEXP);
-  const groups = match?.groups;
-  if (!groups) {
+  const groups2 = match?.groups;
+  if (!groups2) {
     if (options2?.detailed) {
       if (!input.startsWith("at://")) {
         return failure('ATURI must start with "at://"');
@@ -72710,32 +72710,32 @@ function parseAtUriString(input, options2) {
     }
     return failure("ATURI does not match expected format");
   }
-  if (!isAtIdentifierString(groups.authority)) {
+  if (!isAtIdentifierString(groups2.authority)) {
     return failure("ATURI has invalid authority");
   }
-  if (groups.collection != null && !isValidNsid(groups.collection)) {
+  if (groups2.collection != null && !isValidNsid(groups2.collection)) {
     return failure("ATURI has invalid collection");
   }
-  if (groups.hash != null) {
-    const result = parseJsonPointer(groups.hash, options2);
+  if (groups2.hash != null) {
+    const result = parseJsonPointer(groups2.hash, options2);
     if (result.success) {
-      groups.hash = result.value;
+      groups2.hash = result.value;
     } else {
       return failure(`ATURI has invalid fragment (${result.message})`);
     }
   }
   if (options2?.strict !== false) {
-    if (groups.trailingSlash != null) {
+    if (groups2.trailingSlash != null) {
       return failure("ATURI can not have a trailing slash");
     }
-    if (groups.query != null) {
+    if (groups2.query != null) {
       return failure("ATURI query part is not allowed");
     }
-    if (groups.rkey != null && !isValidRecordKey(groups.rkey)) {
+    if (groups2.rkey != null && !isValidRecordKey(groups2.rkey)) {
       return failure("ATURI has invalid record key");
     }
   }
-  return success(groups);
+  return success(groups2);
 }
 var BASIC_JSON_POINTER_REGEXP = /^\/[a-zA-Z0-9._~:@!$&')(*+,;=%[\]/-]*$/;
 function parseJsonPointer(value, options2) {
@@ -82996,8 +82996,8 @@ var encodedFor = (runId2, changes) => Effect45.all([
   fingerprintStatements(runId2, changes),
   journalStatements(runId2, changes),
   runStatements(runId2, changes)
-]).pipe(Effect45.map((groups) => [
-  ...groups.flat(),
+]).pipe(Effect45.map((groups2) => [
+  ...groups2.flat(),
   ...plainStatements(runId2, changes)
 ]));
 var runBackendSql = (storage) => {
@@ -83190,7 +83190,7 @@ var toHttpApi = (id, capabilities2, options2) => {
     `${GROUP}.${contract.name}`,
     inputJsonSchemaOf(contract.input)
   ]));
-  const openApi = () => {
+  const openApi2 = () => {
     const document = OpenApi.fromApi(api);
     if (emptyInputsByOperationId.size === 0) {
       return document;
@@ -83219,7 +83219,7 @@ var toHttpApi = (id, capabilities2, options2) => {
     }));
     return { ...document, paths };
   };
-  return { api, layer: layer2, openApi };
+  return { api, layer: layer2, openApi: openApi2 };
 };
 
 // ../../packages/plan-run/dist/plan-run.js
@@ -90962,12 +90962,15 @@ var watchUnavailable = () => watchRefusal(
 );
 
 // src/worker-handler.ts
-import { Effect as Effect103, Layer as Layer43, Option as Option78, Result as Result16, Schema as Schema138 } from "effect";
+import { Effect as Effect103, Layer as Layer43, Option as Option78, Result as Result16, Schema as Schema140 } from "effect";
 
 // src/desk-waker-http.ts
-import { Effect as Effect93, Layer as Layer36, Option as Option71, Schema as Schema128 } from "effect";
+import { Effect as Effect93, Layer as Layer36, Option as Option71, Schema as Schema129 } from "effect";
 import { HttpRouter as HttpRouter3, HttpServer as HttpServer3 } from "effect/http";
 import { HttpApiBuilder as HttpApiBuilder4 } from "effect/http-api";
+
+// src/desk-wake-contract.ts
+import { Schema as Schema128 } from "effect";
 var InspectFailed = class extends Schema128.TaggedError()("InspectDeskWakeFailed", {
   reason: Schema128.String
 }) {
@@ -90979,6 +90982,8 @@ var inspectDeskWake = defineContract("inspectDeskWake", {
   input: Schema128.Struct({ name: DeskName }),
   output: DeskInspection
 });
+
+// src/desk-waker-http.ts
 var serveDeskWake = async (request2, env, issuer, fleetName) => {
   const wakers = env.DESK_WAKER;
   if (env.MISCHIEF_DESK_WAKE !== "on" || wakers === void 0) {
@@ -90990,8 +90995,8 @@ var serveDeskWake = async (request2, env, issuer, fleetName) => {
     );
   }
   if (fleetName !== void 0) {
-    const input = Schema128.decodeUnknownOption(
-      Schema128.fromJsonString(inspectDeskWake.input)
+    const input = Schema129.decodeUnknownOption(
+      Schema129.fromJsonString(inspectDeskWake.input)
     )(await request2.clone().text());
     if (Option71.isNone(input) || input.value.name !== fleetName) {
       return Response.json(
@@ -91035,11 +91040,11 @@ var serveDeskWake = async (request2, env, issuer, fleetName) => {
 };
 
 // src/fleet-defaults.ts
-import { Option as Option73, Schema as Schema130 } from "effect";
+import { Option as Option73, Schema as Schema131 } from "effect";
 
 // src/schedule-address.ts
-import { Option as Option72, Schema as Schema129 } from "effect";
-var ScheduleCapability = Schema129.Literals([
+import { Option as Option72, Schema as Schema130 } from "effect";
+var ScheduleCapability = Schema130.Literals([
   "createSchedule",
   "inspectSchedule",
   "completeSchedule"
@@ -91047,9 +91052,9 @@ var ScheduleCapability = Schema129.Literals([
 var SCHEDULE_CAPABILITIES = new Set(
   ScheduleCapability.literals
 );
-var decodeAddress = Schema129.decodeUnknownOption(
-  Schema129.fromJsonString(
-    Schema129.Struct({ scheduleId: Schema129.optionalKey(Schema129.String) })
+var decodeAddress = Schema130.decodeUnknownOption(
+  Schema130.fromJsonString(
+    Schema130.Struct({ scheduleId: Schema130.optionalKey(Schema130.String) })
   )
 );
 var scheduleIdOf = (body) => decodeAddress(body).pipe(
@@ -91059,9 +91064,9 @@ var scheduleIdOf = (body) => decodeAddress(body).pipe(
 var NO_SCHEDULE_ID = "this request names no schedule. createSchedule, inspectSchedule and completeSchedule each take a JSON body with scheduleId; add it and send the request again. GET /openapi.json lists every capability";
 
 // src/fleet-defaults.ts
-var DocumentCapability = Schema130.Union([
+var DocumentCapability = Schema131.Union([
   ScheduleCapability,
-  Schema130.Literals([
+  Schema131.Literals([
     "submitPlan",
     "inspectRun",
     "answerRun",
@@ -91073,11 +91078,11 @@ var DocumentCapability = Schema130.Union([
     "openApi"
   ])
 ]);
-var FleetDefaults = Schema130.fromJsonString(
-  Schema130.Struct({
-    everyone: Schema130.Array(DocumentCapability),
-    desks: Schema130.Array(
-      Schema130.Literals([
+var FleetDefaults = Schema131.fromJsonString(
+  Schema131.Struct({
+    everyone: Schema131.Array(DocumentCapability),
+    desks: Schema131.Array(
+      Schema131.Literals([
         "armWatch",
         "listWatches",
         "inspectWatch",
@@ -91100,7 +91105,7 @@ var DEFAULT_FLEET_GRANTS = JSON.stringify({
 });
 var DEFAULT_ADMISSION_RESERVED_NAMES = "claude-bridge-owner,cliproxy-owner,joel-iphone,mailbox,operator,pennywise-owner,rubicon-fitness-owner,servo,ship,switchboard,titan";
 var DESK2 = /^[a-z0-9-]+\/(?:[a-z0-9-]+-)?desk[0-9]*$/u;
-var fleetGrants = (config, name) => Schema130.decodeOption(FleetDefaults)(
+var fleetGrants = (config, name) => Schema131.decodeOption(FleetDefaults)(
   config === void 0 || config === "" ? DEFAULT_FLEET_GRANTS : config,
   {
     onExcessProperty: "error"
@@ -91112,7 +91117,7 @@ var fleetGrants = (config, name) => Schema130.decodeOption(FleetDefaults)(
 );
 
 // src/fleet-evidence-http.ts
-import { Effect as Effect96, Layer as Layer38, Result as Result15, Schema as Schema134 } from "effect";
+import { Effect as Effect96, Layer as Layer38, Result as Result15, Schema as Schema135 } from "effect";
 import { HttpRouter as HttpRouter4, HttpServer as HttpServer4 } from "effect/http";
 import { HttpApiBuilder as HttpApiBuilder5 } from "effect/http-api";
 
@@ -91120,23 +91125,23 @@ import { HttpApiBuilder as HttpApiBuilder5 } from "effect/http-api";
 import { Effect as Effect95, Layer as Layer37 } from "effect";
 
 // src/service-auth.ts
-import { Clock as Clock20, Data as Data11, Effect as Effect94, Option as Option74, Schema as Schema133 } from "effect";
+import { Clock as Clock20, Data as Data11, Effect as Effect94, Option as Option74, Schema as Schema134 } from "effect";
 
 // src/auth-refused.ts
-import { Schema as Schema131 } from "effect";
-var FleetRefusalCodeSchema = Schema131.Literals([
+import { Schema as Schema133 } from "effect";
+var FleetRefusalCodeSchema = Schema133.Literals([
   "NotRegistered",
   "FleetDirectoryUnconfirmed",
   "FleetKeyRefreshCoolingDown"
 ]);
-var RetryAfterSeconds = Schema131.Int.check(Schema131.isGreaterThan(0));
-var AuthRefused = class extends Schema131.TaggedError()(
+var RetryAfterSeconds = Schema133.Int.check(Schema133.isGreaterThan(0));
+var AuthRefused = class extends Schema133.TaggedError()(
   "AuthRefused",
   {
-    reason: Schema131.String,
-    code: Schema131.optionalKey(FleetRefusalCodeSchema),
-    unavailable: Schema131.optionalKey(Schema131.Boolean),
-    retryAfter: Schema131.optional(RetryAfterSeconds)
+    reason: Schema133.String,
+    code: Schema133.optionalKey(FleetRefusalCodeSchema),
+    unavailable: Schema133.optionalKey(Schema133.Boolean),
+    retryAfter: Schema133.optional(RetryAfterSeconds)
   }
 ) {
 };
@@ -91147,13 +91152,13 @@ var CachedKeyRejected = class extends Data11.TaggedError("CachedKeyRejected") {
 var NSID_PREFIX = "sh.mschf.mischief.";
 var SKEW_SECONDS = 5;
 var MINT = `Mint a fresh Rat King service token with serviceToken from @rat-king/mailbox-client/auth (ES256, signed with your DID's #atproto key): iss your DID, aud the host's audience, lxm ${NSID_PREFIX}<capability>, a unique jti of at least 16 characters, iat now and exp at most 60 seconds later. Send it as Authorization: Bearer <token>. If your DID is not on the host's allowlist, ask the Mischief operator to add your DID document.`;
-var RetryHint = Schema133.Struct({ retryAfter: RetryAfterSeconds });
+var RetryHint = Schema134.Struct({ retryAfter: RetryAfterSeconds });
 var serviceAuthRefusal = (request2, verifying, failure6) => {
-  const fleetCode = Schema133.decodeUnknownOption(FleetRefusalCodeSchema)(
+  const fleetCode = Schema134.decodeUnknownOption(FleetRefusalCodeSchema)(
     failure6.error
   );
   const retryAfter = failure6.status === 503 ? Option74.getOrUndefined(
-    Schema133.decodeUnknownOption(RetryHint)(failure6.response)
+    Schema134.decodeUnknownOption(RetryHint)(failure6.response)
   )?.retryAfter : void 0;
   if (Option74.isSome(fleetCode)) {
     return new AuthRefused({
@@ -91255,45 +91260,45 @@ var replayLedger = (ledgerFor, readOnly) => Layer37.succeed(
 );
 
 // src/fleet-evidence-http.ts
-var LookupEvidenceConflict = class extends Schema134.TaggedError()(
+var LookupEvidenceConflict = class extends Schema135.TaggedError()(
   "LookupEvidenceConflict",
   {
-    code: Schema134.Literals([
+    code: Schema135.Literals([
       "LookupEvidenceWindowActive",
       "LookupEvidenceNotPrepared",
       "LookupArmRefused",
       "LookupEvidenceAdmissionOff"
     ]),
-    reason: Schema134.String
+    reason: Schema135.String
   },
   { httpApiStatus: 409 }
 ) {
 };
-var LookupEvidenceNotFound = Schema134.TaggedStruct("LookupEvidenceNotFound", {
-  reason: Schema134.String
+var LookupEvidenceNotFound = Schema135.TaggedStruct("LookupEvidenceNotFound", {
+  reason: Schema135.String
 }).annotate({ httpApiStatus: 404 });
-var LookupEvidenceUnavailable = Schema134.TaggedStruct(
+var LookupEvidenceUnavailable = Schema135.TaggedStruct(
   "LookupEvidenceUnavailable",
-  { reason: Schema134.String }
+  { reason: Schema135.String }
 ).annotate({ httpApiStatus: 503 });
-var controlConflict = Schema134.Union([
+var controlConflict = Schema135.Union([
   LookupEvidenceConflict,
   LookupEvidenceUnavailable
 ]);
-var controlMissing = Schema134.Union([
+var controlMissing = Schema135.Union([
   LookupEvidenceNotFound,
   LookupEvidenceUnavailable
 ]);
-var exactWindow = Schema134.Struct({ correlationId: LookupCorrelationId });
+var exactWindow = Schema135.Struct({ correlationId: LookupCorrelationId });
 var prepareFleetLookupEvidence = defineContract(
   "prepareFleetLookupEvidence",
   {
     description: "Generate the opaque ID for one private lookup evidence window",
     failure: controlConflict,
-    input: Schema134.Struct({}),
-    output: Schema134.Struct({
+    input: Schema135.Struct({}),
+    output: Schema135.Struct({
       correlationId: LookupCorrelationId,
-      serviceDid: Schema134.String
+      serviceDid: Schema135.String
     })
   }
 );
@@ -91302,8 +91307,8 @@ var activateFleetLookupEvidence = defineContract(
   {
     description: "Activate a privately prepared lookup window from a Rat King arm grant",
     failure: controlConflict,
-    input: Schema134.Struct({ arm: SignedLookupArm, fixture: ArmedFixtureSchema }),
-    output: Schema134.Struct({ active: Schema134.Literal(true) })
+    input: Schema135.Struct({ arm: SignedLookupArm, fixture: ArmedFixtureSchema }),
+    output: Schema135.Struct({ active: Schema135.Literal(true) })
   }
 );
 var inspectFleetLookupEvidence = defineContract(
@@ -91321,7 +91326,7 @@ var closeFleetLookupEvidence = defineContract("closeFleetLookupEvidence", {
   description: "Stop capturing lookup evidence for one exact window",
   failure: controlMissing,
   input: exactWindow,
-  output: Schema134.Struct({ closed: Schema134.Literal(true) })
+  output: Schema135.Struct({ closed: Schema135.Literal(true) })
 });
 var fleetEvidenceNames = /* @__PURE__ */ new Set([
   prepareFleetLookupEvidence.name,
@@ -91592,7 +91597,7 @@ var fleetResolver = (env, callers, onResolved, digest, background, refresh) => d
 );
 
 // src/peon-http.ts
-import { Clock as Clock23, Effect as Effect98, Layer as Layer39, Schema as Schema135 } from "effect";
+import { Clock as Clock23, Effect as Effect98, Layer as Layer39, Schema as Schema136 } from "effect";
 import { HttpRouter as HttpRouter5, HttpServer as HttpServer5 } from "effect/http";
 import { HttpApiBuilder as HttpApiBuilder6 } from "effect/http-api";
 var peonCommandRpc = (operation) => peonRpc(operation).pipe(
@@ -91654,7 +91659,7 @@ var peonServices = (env, owner) => {
     destroyPeon: (input) => Effect98.gen(function* destroy() {
       const entry3 = yield* entryFor(input.peonId);
       if (entry3.state === "destroyed") {
-        return yield* Schema135.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
+        return yield* Schema136.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
           Effect98.orDie
         );
       }
@@ -91664,7 +91669,7 @@ var peonServices = (env, owner) => {
     inspectPeon: ({ peonId }) => Effect98.gen(function* inspect() {
       const entry3 = yield* entryFor(peonId);
       if (entry3.state === "destroyed") {
-        return yield* Schema135.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
+        return yield* Schema136.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
           Effect98.orDie
         );
       }
@@ -91776,15 +91781,15 @@ var servePeon = async (request2, env, owner, capability) => {
 };
 
 // src/reply-sender.ts
-import { DateTime as DateTime8, Effect as Effect99, Option as Option77, Schema as Schema137 } from "effect";
+import { DateTime as DateTime8, Effect as Effect99, Option as Option77, Schema as Schema138 } from "effect";
 
 // src/run-address.ts
-import { Option as Option76, Schema as Schema136 } from "effect";
-var decodeAddress2 = Schema136.decodeUnknownOption(
-  Schema136.fromJsonString(
-    Schema136.Struct({
-      replyTo: Schema136.optionalKey(Schema136.String),
-      runId: Schema136.optionalKey(Schema136.String)
+import { Option as Option76, Schema as Schema137 } from "effect";
+var decodeAddress2 = Schema137.decodeUnknownOption(
+  Schema137.fromJsonString(
+    Schema137.Struct({
+      replyTo: Schema137.optionalKey(Schema137.String),
+      runId: Schema137.optionalKey(Schema137.String)
     })
   )
 );
@@ -91802,11 +91807,11 @@ var runIdOf = (body) => decodeAddress2(body).pipe(
 var NO_RUN_ID = "this request names no run. Every run capability takes a JSON body with runId. deliverReply can find its run from replyTo only when replyTo is <runId>/<step>#<visit>; a Rat King message id (an ask sent as real mail, like 3mxoabjvtfwka) has no run in it, so add the run's runId (inspectRun shows the ask under awaiting). Add runId to the body and send it again; GET /openapi.json lists every capability";
 
 // src/reply-sender.ts
-var decodeLine2 = Schema137.decodeUnknownOption(
-  Schema137.fromJsonString(
-    Schema137.Struct({
-      from: Schema137.optionalKey(Schema137.String),
-      replyTo: Schema137.optionalKey(Schema137.String)
+var decodeLine2 = Schema138.decodeUnknownOption(
+  Schema138.fromJsonString(
+    Schema138.Struct({
+      from: Schema138.optionalKey(Schema138.String),
+      replyTo: Schema138.optionalKey(Schema138.String)
     })
   )
 );
@@ -91858,7 +91863,7 @@ var replySenderRefusal = (did2, body) => {
     })
   );
 };
-var replyRefusedResponse = (refusal3) => Response.json(Schema137.encodeSync(ReplyRefused)(refusal3), { status: 422 });
+var replyRefusedResponse = (refusal3) => Response.json(Schema138.encodeSync(ReplyRefused)(refusal3), { status: 422 });
 var bodyRefusal = (capability, iss, body, env) => {
   if (capability === "submitPlan" || capability === "createSchedule") {
     return Option77.map(
@@ -91883,8 +91888,8 @@ var replyAuditLine = (entry3) => `deliverReply ${JSON.stringify({
   route: "public",
   runId: entry3.runId ?? null
 })}`;
-var decodeTag = Schema137.decodeUnknownOption(
-  Schema137.fromJsonString(Schema137.Struct({ _tag: Schema137.String }))
+var decodeTag = Schema138.decodeUnknownOption(
+  Schema138.fromJsonString(Schema138.Struct({ _tag: Schema138.String }))
 );
 var resultOf2 = async (response) => {
   if (response.ok) {
@@ -91917,6 +91922,56 @@ var auditPublicReply = async (capability, issuer, body, response, reason) => {
   }
   return response;
 };
+
+// src/static-caller-config.ts
+import { Schema as Schema139 } from "effect";
+
+// src/static-routes.ts
+var openApi = { name: "openApi", path: "/openapi.json" };
+var capabilityNames = (capabilities2) => capabilities2.map(({ contract }) => contract.name);
+var groups = {
+  deskWake: [inspectDeskWake.name],
+  openApi: [openApi.name],
+  peon: peonCapabilityNames,
+  run: capabilityNames(runCapabilities),
+  schedule: SCHEDULE_CAPABILITIES,
+  thinking: capabilityNames(thinkingCapabilities),
+  watch: watchCapabilityNames
+};
+var staticRoutes = new Map(
+  Object.entries(groups).flatMap(
+    ([group, names3]) => Array.from(names3, (name) => [name, group])
+  )
+);
+
+// src/static-caller-config.ts
+var staticLxms = new Set(
+  Array.from(staticRoutes.keys(), (name) => `${NSID_PREFIX}${name}`)
+);
+var StaticCallerDocuments = Schema139.fromJsonString(
+  Schema139.Array(
+    Schema139.Struct({
+      ...Document2.fields,
+      mischief: Schema139.optionalKey(
+        Schema139.Struct({
+          lxms: Schema139.optionalKey(
+            Schema139.Array(
+              Schema139.String.check(
+                Schema139.makeFilter(
+                  (lxm) => staticLxms.has(lxm) ? void 0 : `Unknown static caller lxm ${JSON.stringify(lxm)}. Use the exact lxm of a routed Mischief capability, then retry the plan.`
+                )
+              )
+            ).check(
+              Schema139.isMinLength(1, {
+                message: "An empty static caller lxm grant would refuse every route. List at least one routed Mischief lxm, then retry the plan."
+              })
+            )
+          )
+        })
+      )
+    })
+  )
+);
 
 // src/think-status-http.ts
 import { Layer as Layer40 } from "effect";
@@ -92099,7 +92154,6 @@ var serveWatch = async (request2, env, owner, fleetName) => {
 
 // src/worker-handler.ts
 var NOT_CONFIGURED = "this Mischief host has no MISCHIEF_DID or no valid MISCHIEF_CALLERS (a JSON array of the allowed callers' DID documents), so it serves nobody. Ask the Mischief desk (pi-durable/desk) to deploy it with both";
-var CallersFromJson = Schema138.fromJsonString(Documents2);
 var servicesFor = (env, callers, onResolved, digest, background, refresh) => Layer43.merge(
   env.MISCHIEF_FLEET_ADMISSION === "on" ? fleetResolver(env, callers, onResolved, digest, background, refresh) : staticResolver2(callers),
   replayLedger((issuer) => env.SERVICE_TOKENS.getByName(issuer), READ_ONLY)
@@ -92171,10 +92225,11 @@ var ordinaryAuthRequired = (did2, capability) => {
 };
 var admit = async (request2, env, did2, callers, capability, background) => {
   let resolved;
+  const lxm = `${NSID_PREFIX}${capability}`;
   const verify5 = () => authenticate({
     audience: `${did2}#mischief`,
     authorization: request2.headers.get("authorization"),
-    lxm: `${NSID_PREFIX}${capability}`
+    lxm
   });
   const attempt = async (refresh) => await Effect103.runPromise(
     verify5().pipe(
@@ -92206,6 +92261,19 @@ var admit = async (request2, env, did2, callers, capability, background) => {
     return {
       refusal: refused3(
         caller.failure instanceof CachedKeyRejected ? caller.failure.refusal : caller.failure
+      )
+    };
+  }
+  if (callers.some(
+    ({ id, mischief }) => id === caller.success.iss && mischief?.lxms !== void 0 && !mischief.lxms.includes(lxm)
+  )) {
+    return {
+      refusal: Response.json(
+        {
+          error: "NotGranted",
+          message: "The static caller's lxm grant does not permit this capability. Use a granted capability or ask the Mischief desk to review the caller config, then retry with a fresh signed request."
+        },
+        { status: 403 }
       )
     };
   }
@@ -92251,11 +92319,12 @@ var worker_handler_default = {
         version: __BUNDLE_VERSION__
       });
     }
-    const callers = Schema138.decodeUnknownOption(CallersFromJson)(
+    const callers = Schema140.decodeUnknownOption(StaticCallerDocuments)(
       env.MISCHIEF_CALLERS ?? ""
     );
     const { pathname } = new URL(request2.url);
-    const capability = pathname === "/openapi.json" ? "openApi" : pathname.slice(1);
+    const capability = pathname === openApi.path ? openApi.name : pathname.slice(1);
+    const route2 = staticRoutes.get(capability);
     if (env.MISCHIEF_DID === void 0 || env.MISCHIEF_DID === "" || Option78.isNone(callers)) {
       return Response.json({ error: NOT_CONFIGURED }, { status: 503 });
     }
@@ -92287,7 +92356,7 @@ var worker_handler_default = {
       return admission.refusal;
     }
     const { fleetName, issuer } = admission;
-    if (request2.method === "GET" && pathname === "/openapi.json") {
+    if (request2.method === "GET" && pathname === openApi.path) {
       const base3 = mischiefApiSpec();
       const watch2 = watchApiSpec();
       return Response.json({
@@ -92299,16 +92368,16 @@ var worker_handler_default = {
         }
       });
     }
-    if (capability === "inspectDeskWake") {
+    if (route2 === "deskWake") {
       return await serveDeskWake(request2, env, issuer, fleetName);
     }
-    if (watchCapabilityNames.has(capability)) {
+    if (route2 === "watch") {
       return await serveWatch(request2, env, issuer, fleetName);
     }
-    if (peonCapabilityNames.has(capability)) {
+    if (route2 === "peon") {
       return await servePeon(request2, env, issuer, capability);
     }
-    if (capability === "thinkStatus") {
+    if (route2 === "thinking") {
       const { dispose, handler } = thinkStatusHttp(
         thinkTelemetry({
           cliproxyKey: env.MISCHIEF_CLIPROXY_KEY,
@@ -92346,7 +92415,7 @@ var worker_handler_default = {
     if (Option78.isSome(refusal3)) {
       return await auditPublicReply(capability, issuer, body, refusal3.value);
     }
-    if (SCHEDULE_CAPABILITIES.has(capability)) {
+    if (route2 === "schedule") {
       const scheduleId2 = scheduleIdOf(body);
       if (Option78.isNone(scheduleId2)) {
         return Response.json({ error: NO_SCHEDULE_ID }, { status: 400 });

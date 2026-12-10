@@ -1,9 +1,10 @@
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { base64url, unbase64url } from "@rat-king/mailbox-client/auth";
-import { Clock, Effect, Layer, Schema } from "effect";
+import { Clock, Effect, FileSystem, Layer, Path, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { build } from "esbuild";
 
 import {
   AuthRefused,
@@ -13,9 +14,11 @@ import {
 import {
   bearer,
   freshCaller,
+  getJson,
   MISCHIEF_DID,
   post,
   postAs,
+  postStored,
   prepare,
   start,
 } from "./workerd.js";
@@ -68,6 +71,150 @@ type Fault = (typeof FAULTS)[number];
 const ACCEPTED = new Set<Fault>(["valid", "replayed", "clock a little ahead"]);
 
 const services = Layer.merge(NodeServices.layer, FetchHttpClient.layer);
+
+const staticScopeBundle = Effect.gen(function* buildFixture() {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dir = yield* fs.makeTempDirectoryScoped();
+  const outfile = path.join(dir, "static-scope-worker.js");
+
+  yield* Effect.promise(
+    // @effect-diagnostics-next-line asyncFunction:off -- esbuild exposes a Promise API.
+    async () =>
+      await build({
+        bundle: true,
+        conditions: ["workerd", "worker", "browser", "import"],
+        entryPoints: [
+          path.resolve(
+            import.meta.dirname,
+            "fixtures",
+            "static-scope-worker.ts"
+          ),
+        ],
+        external: ["cloudflare:*", "node:*"],
+        format: "esm",
+        logLevel: "warning",
+        mainFields: ["module", "main"],
+        outfile,
+        platform: "neutral",
+      })
+  );
+
+  return outfile;
+});
+
+const countedPost = (world: Workerd, route: string, caller: Caller) =>
+  Effect.gen(function* counted() {
+    const authorization = yield* bearer(caller, route);
+
+    return yield* HttpClientRequest.post(
+      `http://127.0.0.1:${world.port}/${route}`
+    ).pipe(
+      HttpClientRequest.setHeader("authorization", authorization),
+      HttpClientRequest.bodyJsonUnsafe({ runId: "not-a-real-run" }),
+      HttpClient.execute
+    );
+  });
+
+it.live(
+  "static caller grants admit exactly their listed routes without calling PlanRun on refusal",
+  () =>
+    Effect.gen(function* scope() {
+      const operator = yield* freshCaller("operator");
+
+      const scoped = {
+        ...operator,
+        document: {
+          ...operator.document,
+          mischief: { lxms: ["sh.mschf.mischief.inspectDeskWake"] },
+        },
+      };
+
+      const reader = yield* freshCaller("scoped-reader");
+
+      const scopedReader = {
+        ...reader,
+        document: {
+          ...reader.document,
+          mischief: {
+            lxms: ["sh.mschf.mischief.submitPlan", "sh.mschf.mischief.openApi"],
+          },
+        },
+      };
+
+      const bundle = yield* staticScopeBundle;
+
+      const world = yield* prepare(30_000, [scoped, scopedReader], undefined, {
+        bundle,
+        deskWakeSender: operator.did,
+        fleetAdmission: "off",
+      });
+
+      yield* start(world);
+
+      const wake = yield* postStored(
+        world,
+        "inspectDeskWake",
+        { name: "sample/desk" },
+        operator
+      );
+
+      expect(wake.status, JSON.stringify(wake.body)).toBe(200);
+
+      for (const route of [
+        "planRun",
+        "submitPlan",
+        "spawnPeon",
+        "unknownCapability",
+      ]) {
+        const response = yield* countedPost(world, route, operator);
+
+        expect(response.headers["x-test-plan-run-calls"]).toBe("0");
+        expect(response.status).toBe(403);
+        expect(yield* response.json).toMatchObject({ error: "NotGranted" });
+      }
+
+      const operatorOpenApi = yield* bearer(operator, "openApi");
+
+      expect(
+        yield* getJson(world, "/openapi.json", operatorOpenApi)
+      ).toMatchObject({
+        body: { error: "NotGranted" },
+        status: 403,
+      });
+
+      const readerOpenApi = yield* bearer(reader, "openApi");
+
+      expect(
+        (yield* getJson(world, "/openapi.json", readerOpenApi)).status
+      ).toBe(200);
+
+      const submitted = yield* postStored(
+        world,
+        "submitPlan",
+        { plan: thinkPlan, runId: "scoped" },
+        reader
+      );
+
+      expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+
+      const denied = yield* countedPost(world, "inspectRun", reader);
+
+      expect(denied.headers["x-test-plan-run-calls"]).toBe("0");
+      expect(denied.status).toBe(403);
+      expect(yield* denied.json).toMatchObject({ error: "NotGranted" });
+
+      const openApi = yield* bearer(world.driver, "openApi");
+
+      expect((yield* getJson(world, "/openapi.json", openApi)).status).toBe(
+        200
+      );
+
+      const ordinary = yield* countedPost(world, "inspectRun", world.driver);
+
+      expect(ordinary.headers["x-test-plan-run-calls"]).toBe("2");
+    }).pipe(Effect.scoped, Effect.provide(services))
+);
 
 const highS = (authorization: string) => {
   const [header = "", claims = "", signature = ""] = authorization

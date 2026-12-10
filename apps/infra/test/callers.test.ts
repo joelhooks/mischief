@@ -57,6 +57,7 @@ const loadCallers = (file: string) =>
 const callersFrom = (
   documents: readonly (ReturnType<typeof documentWith> & {
     readonly mischief?: {
+      readonly lxms?: readonly string[];
       readonly mayMail?: readonly string[];
       readonly peonCapabilities?: readonly string[];
     };
@@ -142,6 +143,66 @@ it.effect(
 
       expect(Exit.isFailure(invalidPeonGrant)).toBe(true);
     })
+);
+
+it.effect(
+  "only an exact desk wake grant can project the operator document to the Worker",
+  () =>
+    Effect.gen(function* scopedOperator() {
+      const operator = documentWith(
+        PUBLIC_JWK,
+        "did:web:operator.ratking-fleet.invalid"
+      );
+
+      const scoped = {
+        ...operator,
+        mischief: { lxms: ["sh.mschf.mischief.inspectDeskWake"] },
+      };
+
+      const accepted = yield* callersFrom([scoped]);
+
+      expect(Exit.isSuccess(accepted) ? accepted.value.callers : "").toBe(
+        JSON.stringify([scoped])
+      );
+
+      for (const lxms of [[], ["sh.mschf.mischief.submitPlan"], ["*"]]) {
+        expect(
+          Exit.isFailure(
+            yield* callersFrom([{ ...operator, mischief: { lxms } }])
+          )
+        ).toBe(true);
+      }
+
+      expect(Exit.isFailure(yield* callersFrom([operator]))).toBe(true);
+    })
+);
+
+it.effect(
+  "rejects an unknown lxm and names it in the caller config error",
+  () =>
+    Effect.gen(function* unknownLxm() {
+      const typo = "sh.mschf.mischief.inspectDeskWak";
+
+      const result = yield* callersFrom([
+        { ...documentWith(PUBLIC_JWK), mischief: { lxms: [typo] } },
+      ]);
+
+      expect(Exit.isFailure(result) ? String(result.cause) : "").toContain(
+        `Unknown static caller lxm "${typo}"`
+      );
+    })
+);
+
+it.effect("rejects an empty lxm grant before locking a caller out", () =>
+  Effect.gen(function* emptyGrant() {
+    const result = yield* callersFrom([
+      { ...documentWith(PUBLIC_JWK), mischief: { lxms: [] } },
+    ]);
+
+    expect(Exit.isFailure(result) ? String(result.cause) : "").toContain(
+      "An empty static caller lxm grant would refuse every route"
+    );
+  })
 );
 
 const fleetEntry = (name: string, status?: "live" | "idle" | "retired") => {

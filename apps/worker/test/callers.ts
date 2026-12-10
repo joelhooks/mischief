@@ -1,7 +1,8 @@
 // @effect-diagnostics asyncFunction:off -- WebCrypto key generation and export are Promise APIs.
 import { base64url, serviceToken } from "@rat-king/mailbox-client/auth";
-import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
 import { Clock, Effect } from "effect";
+
+import type { StaticCallerDocuments } from "../src/static-caller-config.js";
 
 export const MISCHIEF_DID = "did:web:mischief.ratking-fleet.invalid";
 
@@ -9,7 +10,7 @@ export const AUDIENCE = `${MISCHIEF_DID}#mischief`;
 
 export interface Caller {
   readonly did: string;
-  readonly document: DocumentsValue[number];
+  readonly document: (typeof StaticCallerDocuments.Type)[number];
   readonly key: CryptoKey;
 }
 

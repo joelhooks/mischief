@@ -1,7 +1,7 @@
 // @effect-diagnostics asyncFunction:off -- the Worker's fetch handler is a Promise API.
 import { peonCapabilityNames, watchCapabilityNames } from "@mischief/core";
 import { mischiefApiSpec } from "@mischief/plan-run";
-import { Documents, staticResolver } from "@rat-king/mailbox-client/auth";
+import { staticResolver } from "@rat-king/mailbox-client/auth";
 import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 
@@ -39,14 +39,13 @@ import {
   serviceAuthRefusal,
 } from "./service-auth.js";
 import type { AuthRefused } from "./service-auth.js";
+import { StaticCallerDocuments } from "./static-caller-config.js";
 import { thinkStatusHttp } from "./think-status-http.js";
 import { thinkTelemetry } from "./think-telemetry.js";
 import { serveWatch, watchApiSpec } from "./watch-http.js";
 
 const NOT_CONFIGURED =
   "this Mischief host has no MISCHIEF_DID or no valid MISCHIEF_CALLERS (a JSON array of the allowed callers' DID documents), so it serves nobody. Ask the Mischief desk (pi-durable/desk) to deploy it with both";
-
-const CallersFromJson = Schema.fromJsonString(Documents);
 
 const servicesFor = (
   env: Env,
@@ -159,17 +158,18 @@ const admit = async (
   request: Request,
   env: LookupEvidenceEnv,
   did: string,
-  callers: DocumentsValue,
+  callers: typeof StaticCallerDocuments.Type,
   capability: string,
   background: (task: Promise<void>) => void | Promise<void>
 ) => {
   let resolved: ResolvedFleetPeer | undefined;
+  const lxm = `${NSID_PREFIX}${capability}`;
 
   const verify = () =>
     authenticate({
       audience: `${did}#mischief`,
       authorization: request.headers.get("authorization"),
-      lxm: `${NSID_PREFIX}${capability}`,
+      lxm,
     });
 
   const attempt = async (refresh?: number) =>
@@ -216,6 +216,26 @@ const admit = async (
         caller.failure instanceof CachedKeyRejected
           ? caller.failure.refusal
           : caller.failure
+      ),
+    };
+  }
+
+  if (
+    callers.some(
+      ({ id, mischief }) =>
+        id === caller.success.iss &&
+        mischief?.lxms !== undefined &&
+        !mischief.lxms.includes(lxm)
+    )
+  ) {
+    return {
+      refusal: Response.json(
+        {
+          error: "NotGranted",
+          message:
+            "The static caller's lxm grant does not permit this capability. Use a granted capability or ask the Mischief desk to review the caller config, then retry with a fresh signed request.",
+        },
+        { status: 403 }
       ),
     };
   }
@@ -308,7 +328,7 @@ export default {
       });
     }
 
-    const callers = Schema.decodeUnknownOption(CallersFromJson)(
+    const callers = Schema.decodeUnknownOption(StaticCallerDocuments)(
       env.MISCHIEF_CALLERS ?? ""
     );
 

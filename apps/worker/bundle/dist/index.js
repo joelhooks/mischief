@@ -90962,7 +90962,7 @@ var watchUnavailable = () => watchRefusal(
 );
 
 // src/worker-handler.ts
-import { Effect as Effect103, Layer as Layer43, Option as Option78, Result as Result16, Schema as Schema138 } from "effect";
+import { Effect as Effect103, Layer as Layer43, Option as Option78, Result as Result16, Schema as Schema139 } from "effect";
 
 // src/desk-waker-http.ts
 import { Effect as Effect93, Layer as Layer36, Option as Option71, Schema as Schema128 } from "effect";
@@ -91918,6 +91918,27 @@ var auditPublicReply = async (capability, issuer, body, response, reason) => {
   return response;
 };
 
+// src/static-caller-config.ts
+import { Schema as Schema138 } from "effect";
+var StaticCallerDocuments = Schema138.fromJsonString(
+  Schema138.Array(
+    Schema138.Struct({
+      ...Document2.fields,
+      mischief: Schema138.optionalKey(
+        Schema138.Struct({
+          lxms: Schema138.optionalKey(
+            Schema138.Array(
+              Schema138.String.check(
+                Schema138.isPattern(/^sh\.mschf\.mischief\.[a-z][a-zA-Z0-9]*$/u)
+              )
+            )
+          )
+        })
+      )
+    })
+  )
+);
+
 // src/think-status-http.ts
 import { Layer as Layer40 } from "effect";
 import { HttpRouter as HttpRouter6, HttpServer as HttpServer6 } from "effect/http";
@@ -92099,7 +92120,6 @@ var serveWatch = async (request2, env, owner, fleetName) => {
 
 // src/worker-handler.ts
 var NOT_CONFIGURED = "this Mischief host has no MISCHIEF_DID or no valid MISCHIEF_CALLERS (a JSON array of the allowed callers' DID documents), so it serves nobody. Ask the Mischief desk (pi-durable/desk) to deploy it with both";
-var CallersFromJson = Schema138.fromJsonString(Documents2);
 var servicesFor = (env, callers, onResolved, digest, background, refresh) => Layer43.merge(
   env.MISCHIEF_FLEET_ADMISSION === "on" ? fleetResolver(env, callers, onResolved, digest, background, refresh) : staticResolver2(callers),
   replayLedger((issuer) => env.SERVICE_TOKENS.getByName(issuer), READ_ONLY)
@@ -92171,10 +92191,11 @@ var ordinaryAuthRequired = (did2, capability) => {
 };
 var admit = async (request2, env, did2, callers, capability, background) => {
   let resolved;
+  const lxm = `${NSID_PREFIX}${capability}`;
   const verify5 = () => authenticate({
     audience: `${did2}#mischief`,
     authorization: request2.headers.get("authorization"),
-    lxm: `${NSID_PREFIX}${capability}`
+    lxm
   });
   const attempt = async (refresh) => await Effect103.runPromise(
     verify5().pipe(
@@ -92206,6 +92227,19 @@ var admit = async (request2, env, did2, callers, capability, background) => {
     return {
       refusal: refused3(
         caller.failure instanceof CachedKeyRejected ? caller.failure.refusal : caller.failure
+      )
+    };
+  }
+  if (callers.some(
+    ({ id, mischief }) => id === caller.success.iss && mischief?.lxms !== void 0 && !mischief.lxms.includes(lxm)
+  )) {
+    return {
+      refusal: Response.json(
+        {
+          error: "NotGranted",
+          message: "The static caller's lxm grant does not permit this capability. Use a granted capability or ask the Mischief desk to review the caller config, then retry with a fresh signed request."
+        },
+        { status: 403 }
       )
     };
   }
@@ -92251,7 +92285,7 @@ var worker_handler_default = {
         version: __BUNDLE_VERSION__
       });
     }
-    const callers = Schema138.decodeUnknownOption(CallersFromJson)(
+    const callers = Schema139.decodeUnknownOption(StaticCallerDocuments)(
       env.MISCHIEF_CALLERS ?? ""
     );
     const { pathname } = new URL(request2.url);

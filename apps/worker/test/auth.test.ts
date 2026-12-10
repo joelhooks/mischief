@@ -13,9 +13,11 @@ import {
 import {
   bearer,
   freshCaller,
+  getJson,
   MISCHIEF_DID,
   post,
   postAs,
+  postStored,
   prepare,
   start,
 } from "./workerd.js";
@@ -68,6 +70,56 @@ type Fault = (typeof FAULTS)[number];
 const ACCEPTED = new Set<Fault>(["valid", "replayed", "clock a little ahead"]);
 
 const services = Layer.merge(NodeServices.layer, FetchHttpClient.layer);
+
+it.live(
+  "a static operator grant admits only inspectDeskWake while an ordinary caller can still read OpenAPI",
+  () =>
+    Effect.gen(function* scope() {
+      const operator = yield* freshCaller("operator");
+
+      const scoped = {
+        ...operator,
+        document: {
+          ...operator.document,
+          mischief: { lxms: ["sh.mschf.mischief.inspectDeskWake"] },
+        },
+      };
+
+      const world = yield* prepare(30_000, [scoped], undefined, {
+        deskWakeSender: operator.did,
+        fleetAdmission: "off",
+      });
+
+      yield* start(world);
+
+      expect(
+        (yield* postStored(
+          world,
+          "inspectDeskWake",
+          { name: "sample/desk" },
+          operator
+        )).status
+      ).toBe(200);
+
+      for (const route of [
+        "planRun",
+        "submitPlan",
+        "spawnPeon",
+        "unknownCapability",
+      ]) {
+        expect(yield* postStored(world, route, {}, operator)).toMatchObject({
+          body: { error: "NotGranted" },
+          status: 403,
+        });
+      }
+
+      const openApi = yield* bearer(world.driver, "openApi");
+
+      expect((yield* getJson(world, "/openapi.json", openApi)).status).toBe(
+        200
+      );
+    }).pipe(Effect.scoped, Effect.provide(services))
+);
 
 const highS = (authorization: string) => {
   const [header = "", claims = "", signature = ""] = authorization

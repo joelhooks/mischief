@@ -3,8 +3,9 @@ import {
   MailReachSchema,
   peonCapabilityNames,
 } from "@mischief/core";
-import { Documents } from "@rat-king/mailbox-client/auth";
 import { Config, Effect, FileSystem, Schema } from "effect";
+
+import { StaticCallerDocuments } from "../worker/src/static-caller-config.js";
 
 const MischiefDid = Schema.String.check(
   Schema.isPattern(/^did:web:[a-z0-9.-]+$/u)
@@ -44,9 +45,7 @@ const Grants = Schema.fromJsonString(
 
 const callerConfig = Effect.fn("callerConfig")(
   function* decodeCallerConfig(text: string) {
-    const callers = yield* Schema.decodeUnknownEffect(
-      Schema.fromJsonString(Documents)
-    )(text);
+    const callers = yield* Schema.decodeEffect(StaticCallerDocuments)(text);
 
     if (callers.length === 0) {
       return yield* Effect.die(
@@ -70,7 +69,20 @@ const callerConfig = Effect.fn("callerConfig")(
       mailReach
     );
 
-    for (const { id } of callers) {
+    for (const { id, mischief } of callers) {
+      const lxms = mischief?.lxms;
+
+      if (
+        id.toLowerCase() === "did:web:operator.ratking-fleet.invalid" &&
+        (lxms?.length !== 1 || lxms[0] !== "sh.mschf.mischief.inspectDeskWake")
+      ) {
+        return yield* Effect.die(
+          new Error(
+            'The Rat King operator caller must grant only "sh.mschf.mischief.inspectDeskWake" in mischief.lxms. Add the scoped public document to the trusted seed, or omit that operator, then retry the plan.'
+          )
+        );
+      }
+
       const reach = callerReach(id, mailReach);
 
       if (reach.reason !== undefined) {
@@ -88,7 +100,13 @@ const callerConfig = Effect.fn("callerConfig")(
       )
     );
 
-    return { callers: JSON.stringify(callers), mailReach, peonGrants };
+    const documents = callers.map(({ mischief, ...document }) =>
+      mischief?.lxms === undefined
+        ? document
+        : { ...document, mischief: { lxms: mischief.lxms } }
+    );
+
+    return { callers: JSON.stringify(documents), mailReach, peonGrants };
   },
   Effect.mapError(
     (failure) =>

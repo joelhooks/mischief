@@ -57,6 +57,7 @@ const loadCallers = (file: string) =>
 const callersFrom = (
   documents: readonly (ReturnType<typeof documentWith> & {
     readonly mischief?: {
+      readonly lxms?: readonly string[];
       readonly mayMail?: readonly string[];
       readonly peonCapabilities?: readonly string[];
     };
@@ -141,6 +142,38 @@ it.effect(
       ]);
 
       expect(Exit.isFailure(invalidPeonGrant)).toBe(true);
+    })
+);
+
+it.effect(
+  "only an exact desk wake grant can project the operator document to the Worker",
+  () =>
+    Effect.gen(function* scopedOperator() {
+      const operator = documentWith(
+        PUBLIC_JWK,
+        "did:web:operator.ratking-fleet.invalid"
+      );
+
+      const scoped = {
+        ...operator,
+        mischief: { lxms: ["sh.mschf.mischief.inspectDeskWake"] },
+      };
+
+      const accepted = yield* callersFrom([scoped]);
+
+      expect(Exit.isSuccess(accepted) ? accepted.value.callers : "").toBe(
+        JSON.stringify([scoped])
+      );
+
+      for (const lxms of [[], ["sh.mschf.mischief.submitPlan"], ["*"]]) {
+        expect(
+          Exit.isFailure(
+            yield* callersFrom([{ ...operator, mischief: { lxms } }])
+          )
+        ).toBe(true);
+      }
+
+      expect(Exit.isFailure(yield* callersFrom([operator]))).toBe(true);
     })
 );
 

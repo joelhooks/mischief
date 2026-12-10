@@ -188,6 +188,12 @@ it.effect(
 
       expect(Object.keys(slice.Slice ?? {})).not.toContain("OOMPolicy");
 
+      const storage = yield* sectionsOf("store/server");
+
+      expect(storage.Service?.ExecStart).toMatch(
+        /(?:^|\s)-volume\.max=1024(?:\s|$)/u
+      );
+
       for (const [fqn, memoryMax] of [
         ["store/server", "2G"],
         ["celld/node", "3G"],

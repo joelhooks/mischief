@@ -35,7 +35,7 @@ export const UNIT_LIMITS = {
     cpuQuota: "100%",
     memoryMax: "2G",
     oomPolicy: "continue",
-    volumeMax: 256,
+    volumeMax: 1024,
   },
   slice: { cpuQuota: "100%", memoryHigh: "4.5G", memoryMax: "5G" },
 } as const;

@@ -24,7 +24,7 @@
     "@alchemy.run/cloudflare": "2.0.0-beta.87",
     "@effect/platform-node": "4.1.4",
     "@mischief/core": "workspace:*",
-    "@rat-king/alchemy-nest": "github:joelhooks/rat-king#4504f5443c820c7af94ecff629b147deff84c870&path:/packages/alchemy-nest",
+    "@rat-king/alchemy-nest": "github:joelhooks/rat-king#c25d4065146cb6786b428a72b357b89258c914fa&path:/packages/alchemy-nest",
     "@rat-king/mailbox-client": "github:joelhooks/rat-king#4504f5443c820c7af94ecff629b147deff84c870&path:/packages/mailbox-client/bundle",
     "alchemy": "2.0.0-beta.87",
     "effect": "4.1.4"

@@ -64929,19 +64929,54 @@ var opusProvider = ({ apiKey, baseUrl, fetch: fetch2 }) => createProvider({
     }
   ]
 });
+var redactStream = (body, secret) => {
+  let pending = "";
+  return body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream({
+    flush: (controller) => {
+      controller.enqueue(pending);
+    },
+    transform: (chunk, controller) => {
+      const text = `${pending}${chunk}`;
+      const parts2 = [];
+      let offset = 0;
+      let match = text.indexOf(secret);
+      while (match !== -1) {
+        parts2.push(text.slice(offset, match), "[redacted]");
+        offset = match + secret.length;
+        match = text.indexOf(secret, offset);
+      }
+      const tail = text.slice(offset);
+      let held = Math.min(tail.length, secret.length - 1);
+      while (held > 0 && !secret.startsWith(tail.slice(-held))) {
+        held -= 1;
+      }
+      const end2 = tail.length - held;
+      parts2.push(tail.slice(0, end2));
+      pending = tail.slice(end2);
+      controller.enqueue(parts2.join(""));
+    }
+  })).pipeThrough(new TextEncoderStream());
+};
 var goFetch = (apiKey, fetch2) => {
   const request2 = fetch2 ?? globalThis.fetch.bind(globalThis);
-  const redact = (text) => text.replaceAll(Redacted.value(apiKey), "[redacted]");
+  const secret = Redacted.value(apiKey);
+  const redact = (text) => text.replaceAll(secret, "[redacted]");
   return async (input, init) => {
     try {
       const response = await request2(input, init);
-      if (response.ok) {
+      const contentType = response.headers.get("content-type") ?? "";
+      const isEventStream = contentType.toLowerCase().startsWith("text/event-stream");
+      if (response.ok && !isEventStream) {
         return response;
       }
       const headers = new Headers([...response.headers].map(([name, value]) => [name, redact(value)]));
       headers.delete("content-length");
       headers.delete("content-encoding");
-      return new Response(response.body === null ? null : redact(await response.text()), {
+      let body = null;
+      if (response.body !== null) {
+        body = isEventStream ? redactStream(response.body, secret) : redact(await response.text());
+      }
+      return new Response(body, {
         headers,
         status: response.status,
         statusText: redact(response.statusText)

@@ -3,6 +3,7 @@ import { expect, it } from "@effect/vitest";
 import { Thinker } from "@mischief/core";
 import { Effect, Option, Predicate, Redacted, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
+import { vi } from "vitest";
 
 import {
   deepseekGoFrom,
@@ -124,22 +125,31 @@ const call = {
   visit: 1,
 } as const;
 
-const optionsWithFetch = (fetch: NonNullable<GatewayConfig["fetch"]>) =>
+const optionsWithFetch = (
+  fetch: NonNullable<GatewayConfig["fetch"]>,
+  mode: "enabled" | "no-go" | "no-bridge" = "enabled"
+) =>
   optionsFor({
     ...gateway,
-    deepseekGo: { apiKey: Redacted.make(fakeKey), baseUrl: goUrl, fetch },
+    deepseekGo:
+      mode === "no-go"
+        ? undefined
+        : { apiKey: Redacted.make(fakeKey), baseUrl: goUrl, fetch },
     fetch,
-    workspaceBridge: {
-      apiKey: Redacted.make("fake-workspace-credential"),
-      baseUrl: "https://workspace.invalid/v1/responses",
-      fetch,
-    },
+    workspaceBridge:
+      mode === "no-bridge"
+        ? undefined
+        : {
+            apiKey: Redacted.make("fake-workspace-credential"),
+            baseUrl: "https://workspace.invalid/v1/responses",
+            fetch,
+          },
   });
 
 const ChatPayload = Schema.fromJsonString(
   Schema.Struct({
     model: Schema.Literal(modelId),
-    reasoning_effort: Schema.Literal("high"),
+    reasoning_effort: Schema.Literals(["low", "high", "max"]),
     thinking: Schema.Struct({ type: Schema.Literal("enabled") }),
   })
 );
@@ -178,14 +188,14 @@ it.effect(
 
       yield* Thinker.use(({ think }) =>
         Effect.gen(function* thinkThroughGo() {
-          for (const [key, model, runId] of [
-            ["first", aliases[0], call.runId],
-            ["second", aliases[1], call.runId],
-            ["first", aliases[1], "another-run"],
+          for (const [key, model, runId, thinking] of [
+            ["first", aliases[0], call.runId, "low"],
+            ["second", aliases[1], call.runId, "high"],
+            ["first", aliases[1], "another-run", "max"],
           ] as const) {
             const result = yield* think({
               ...call,
-              agent: { model, thinking: "high" },
+              agent: { model, thinking },
               key,
               runId,
             });
@@ -201,6 +211,8 @@ it.effect(
         promptCacheKeyOf("another-run"),
       ]);
 
+      const efforts: string[] = [];
+
       for (const request of sent) {
         expect(request).toMatchObject({
           authorized: true,
@@ -208,8 +220,12 @@ it.effect(
           userAgent: "mischief-peons/1",
         });
         expect(request.body).not.toContain("prompt_cache_key");
-        yield* Schema.decodeEffect(ChatPayload)(request.body);
+        const payload = yield* Schema.decodeEffect(ChatPayload)(request.body);
+
+        efforts.push(payload.reasoning_effort);
       }
+
+      expect(efforts).toEqual(["low", "high", "max"]);
     })
 );
 
@@ -237,6 +253,71 @@ it.effect(
     })
 );
 
+const failureStream = () => {
+  const encoder = new TextEncoder();
+  const event = `event: error\ndata: ${JSON.stringify({ error: { message: `Stream rejected ${fakeKey}` } })}\n\n`;
+  const split = event.indexOf(fakeKey) + 4;
+
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(event.slice(0, split)));
+        controller.enqueue(encoder.encode(event.slice(split)));
+        controller.close();
+      },
+    }),
+    { headers: { "content-type": "text/event-stream" } }
+  );
+};
+
+it.effect(
+  "thrown fetch errors and HTTP 200 error events never persist the credential in a failed think",
+  () =>
+    Effect.gen(function* confidentialFailure() {
+      for (const fault of ["throw", "event"] as const) {
+        const storage = new MemoryStorage();
+        const commits = vi.spyOn(storage, "commit");
+
+        // @effect-diagnostics-next-line asyncFunction:off -- Injected fetch is the asynchronous provider seam.
+        const fetch: NonNullable<GatewayConfig["fetch"]> = async () => {
+          if (fault === "throw") {
+            throw new Error(`Transport rejected ${fakeKey}`);
+          }
+
+          return await Promise.resolve(failureStream());
+        };
+
+        const options = {
+          ...optionsWithFetch(fetch),
+          storageFor: () => Effect.succeed(storage),
+        };
+
+        const failure = yield* Thinker.use(({ think }) =>
+          think({ ...call, agent: { model: "deepseek", thinking: "high" } })
+        ).pipe(Effect.provide(piThinker(options)), Effect.flip);
+
+        const reason = Predicate.isTagged(failure, "StepFailed")
+          ? failure.reason
+          : (failure.error ?? failure.message);
+
+        const receipt = JSON.stringify(commits.mock.calls);
+
+        expect(reason.length > 0).toBe(true);
+        expect(reason.includes(fakeKey)).toBe(false);
+        expect(JSON.stringify(failure).includes(fakeKey)).toBe(false);
+        expect(receipt.includes(fakeKey)).toBe(false);
+
+        if (fault === "event") {
+          expect(reason.includes("Stream rejected [redacted]")).toBe(true);
+          expect(receipt.includes("Stream rejected [redacted]")).toBe(true);
+        } else {
+          expect(receipt.includes("Connection error")).toBe(true);
+        }
+      }
+    }),
+  20_000
+);
+
 it.effect(
   "neither DeepSeek alias can dispatch workspace requests to any gateway",
   () =>
@@ -250,28 +331,36 @@ it.effect(
         return await Promise.resolve(new Response(null, { status: 401 }));
       };
 
-      const options = optionsWithFetch(fetch);
+      for (const [mode, reason] of [
+        ["enabled", "cannot route agent.model"],
+        ["no-go", "has no pi-durable mapping on this host"],
+        ["no-bridge", "agent.workspace has no enabled bridge route"],
+      ] as const) {
+        const options = optionsWithFetch(fetch, mode);
 
-      for (const model of aliases) {
-        const agent = {
-          model,
-          thinking: "high" as const,
-          tools: ["read"],
-          workspace: { repo: "example/project", sha: "a".repeat(40) },
-        };
+        for (const model of aliases) {
+          const agent = {
+            model,
+            thinking: "high" as const,
+            tools: ["read"],
+            workspace: { repo: "example/project", sha: "a".repeat(40) },
+          };
 
-        expect(
-          options.workspaceModelRef?.(agent, { modelId, provider })
-        ).toEqual(Option.none());
+          if (options.workspaceModelRef !== undefined) {
+            expect(
+              options.workspaceModelRef(agent, { modelId, provider })
+            ).toEqual(Option.none());
+          }
 
-        const failure = yield* Thinker.use(({ think }) =>
-          think({ ...call, agent })
-        ).pipe(Effect.provide(piThinker(options)), Effect.flip);
+          const failure = yield* Thinker.use(({ think }) =>
+            think({ ...call, agent })
+          ).pipe(Effect.provide(piThinker(options)), Effect.flip);
 
-        expect(failure._tag).toBe("StepFailed");
-        expect(
-          Predicate.isTagged(failure, "StepFailed") ? failure.reason : ""
-        ).toContain(`agent.workspace cannot route agent.model "${model}"`);
+          expect(failure._tag).toBe("StepFailed");
+          expect(
+            Predicate.isTagged(failure, "StepFailed") ? failure.reason : ""
+          ).toContain(reason);
+        }
       }
 
       expect(sent).toEqual([]);

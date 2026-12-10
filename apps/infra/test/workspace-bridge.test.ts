@@ -9,6 +9,7 @@ import {
   Effect,
   Exit,
   FileSystem,
+  Logger,
   Option,
   Path,
   Schema,
@@ -97,6 +98,14 @@ const plannedWorkspace = Effect.fn("plannedWorkspace")(
 
     if (Option.isNone(plan)) {
       return [];
+    }
+
+    const sentinel = configuration.MISCHIEF_OPENCODE_GO_KEY;
+
+    if (sentinel !== undefined) {
+      expect(JSON.stringify(plan.value.resources).includes(sentinel)).toBe(
+        false
+      );
     }
 
     const rows = yield* reviewRows(plan.value).pipe(
@@ -314,10 +323,25 @@ it.effect(
   () =>
     Effect.gen(function* enabledGo() {
       const url = "https://opencode.ai/inference/go/openai/v1";
+      const sentinel = "fake-plan-go-credential";
+      const logs: string[] = [];
 
       const rows = yield* plannedWorkspace({
+        MISCHIEF_OPENCODE_GO_KEY: sentinel,
         MISCHIEF_OPENCODE_GO_URL: url,
-      });
+      }).pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make((options) => {
+              logs.push(Logger.formatJson.log(options));
+            }),
+          ])
+        )
+      );
+
+      expect(logs.some((line) => line.includes("graph"))).toBe(true);
+      expect(logs.some((line) => line.includes(sentinel))).toBe(false);
+      expect(JSON.stringify(rows).includes(sentinel)).toBe(false);
 
       const file = yield* Schema.decodeUnknownEffect(ConfigurationFile)(
         rows.find(
@@ -331,6 +355,7 @@ it.effect(
 
       expect(vars.MISCHIEF_OPENCODE_GO_URL).toBe(url);
       expect(vars.MISCHIEF_OPENCODE_GO_KEY).toBeUndefined();
+      expect(JSON.stringify(vars).includes(sentinel)).toBe(false);
       expect(rows.find(({ fqn }) => fqn === "planrun")?.props).toMatchObject({
         secretNames: [
           "MISCHIEF_IDENTITY",

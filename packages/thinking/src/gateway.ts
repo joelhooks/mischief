@@ -192,20 +192,67 @@ const opusProvider = ({ apiKey, baseUrl, fetch }: GatewayEndpoint) =>
     ],
   });
 
+const redactStream = (body: ReadableStream<Uint8Array>, secret: string) => {
+  let pending = "";
+
+  return body
+    .pipeThrough(new TextDecoderStream())
+    .pipeThrough(
+      new TransformStream<string, string>({
+        flush: (controller) => {
+          controller.enqueue(pending);
+        },
+        transform: (chunk, controller) => {
+          const text = `${pending}${chunk}`;
+          const parts: string[] = [];
+          let offset = 0;
+          let match = text.indexOf(secret);
+
+          while (match !== -1) {
+            parts.push(text.slice(offset, match), "[redacted]");
+            offset = match + secret.length;
+            match = text.indexOf(secret, offset);
+          }
+
+          const tail = text.slice(offset);
+          let held = Math.min(tail.length, secret.length - 1);
+
+          while (held > 0 && !secret.startsWith(tail.slice(-held))) {
+            held -= 1;
+          }
+
+          const end = tail.length - held;
+
+          parts.push(tail.slice(0, end));
+          pending = tail.slice(end);
+          controller.enqueue(parts.join(""));
+        },
+      })
+    )
+    .pipeThrough(new TextEncoderStream());
+};
+
 const goFetch = (
   apiKey: Redacted.Redacted,
   fetch: StreamOptions["fetch"]
 ): typeof globalThis.fetch => {
   const request = fetch ?? globalThis.fetch.bind(globalThis);
 
-  const redact = (text: string) =>
-    text.replaceAll(Redacted.value(apiKey), "[redacted]");
+  const secret = Redacted.value(apiKey);
+
+  const redact = (text: string) => text.replaceAll(secret, "[redacted]");
 
   return async (input, init) => {
     try {
       const response = await request(input, init);
 
-      if (response.ok) {
+      const contentType = response.headers.get("content-type") ?? "";
+
+      const isEventStream = contentType
+        .toLowerCase()
+        .startsWith("text/event-stream");
+
+      if (response.ok && !isEventStream) {
         return response;
       }
 
@@ -216,14 +263,19 @@ const goFetch = (
       headers.delete("content-length");
       headers.delete("content-encoding");
 
-      return new Response(
-        response.body === null ? null : redact(await response.text()),
-        {
-          headers,
-          status: response.status,
-          statusText: redact(response.statusText),
-        }
-      );
+      let body: Response["body"] | string = null;
+
+      if (response.body !== null) {
+        body = isEventStream
+          ? redactStream(response.body, secret)
+          : redact(await response.text());
+      }
+
+      return new Response(body, {
+        headers,
+        status: response.status,
+        statusText: redact(response.statusText),
+      });
     } catch (error) {
       // oxlint-disable-next-line eslint/preserve-caught-error -- The original cause can contain the authorization credential.
       throw new Error(

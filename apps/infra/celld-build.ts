@@ -38,6 +38,7 @@ export interface BuildInput {
   readonly peonGrants?: string;
   readonly commit: string;
   readonly did: string;
+  readonly deepseekGoUrl?: string | undefined;
   readonly deskWakeSender?: string | undefined;
   readonly entry?: string;
   readonly judge: "jev" | "shadow";
@@ -83,6 +84,7 @@ export const buildWorker = ({
   mailReach = "{}",
   peonGrants = "{}",
   commit,
+  deepseekGoUrl,
   did,
   deskWakeSender,
   entry,
@@ -141,6 +143,7 @@ export const buildWorker = ({
 
     const workerVars: typeof workspaceVars & {
       MISCHIEF_OPUS_BRIDGE_URL?: string;
+      MISCHIEF_OPENCODE_GO_URL?: string;
       MISCHIEF_DESK_WAKE?: string;
       MISCHIEF_DESK_WAKE_SENDER?: string;
       MISCHIEF_WATCH_HTTP_HOSTS?: string;
@@ -148,6 +151,10 @@ export const buildWorker = ({
 
     if (hosts !== undefined) {
       workerVars.MISCHIEF_WATCH_HTTP_HOSTS = hosts;
+    }
+
+    if (deepseekGoUrl !== undefined && deepseekGoUrl.trim() !== "") {
+      workerVars.MISCHIEF_OPENCODE_GO_URL = deepseekGoUrl;
     }
 
     if (opusBridgeUrl !== undefined && opusBridgeUrl.trim() !== "") {

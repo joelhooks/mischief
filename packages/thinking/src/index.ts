@@ -7,6 +7,7 @@ export {
   THINK_DEFAULT,
   THINK_DEFAULT_REVIEW,
   THINK_STREAM_TIMEOUT_MS,
+  deepseekGoFrom,
   gatewayStreamOptions,
   gatewayThinkerOptions,
   promptCacheKeyOf,

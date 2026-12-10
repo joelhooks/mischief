@@ -24,6 +24,7 @@ import type { PlanRun as Runtime } from "@mischief/plan-run";
 import {
   fauxThinkerOptions,
   THINK_STREAM_TIMEOUT_MS,
+  deepseekGoFrom,
   gatewayThinkerOptions,
   opusBridgeFrom,
   jevJudge,
@@ -104,6 +105,8 @@ export interface Env {
   readonly MISCHIEF_MODEL: string;
   readonly MISCHIEF_CLIPROXY_URL?: string;
   readonly MISCHIEF_CLIPROXY_KEY?: string;
+  readonly MISCHIEF_OPENCODE_GO_URL?: string;
+  readonly MISCHIEF_OPENCODE_GO_KEY?: string;
   readonly MISCHIEF_OPUS_BRIDGE_URL?: string;
   readonly MISCHIEF_OPUS_BRIDGE_KEY?: string;
   readonly MISCHIEF_WORKSPACE?: string;
@@ -146,6 +149,10 @@ const thinkerFor = (
         gatewayThinkerOptions(storageFor, {
           apiKey: Redacted.make(key),
           baseUrl,
+          deepseekGo: deepseekGoFrom(
+            env.MISCHIEF_OPENCODE_GO_URL,
+            env.MISCHIEF_OPENCODE_GO_KEY
+          ),
           opusBridge: opusBridgeFrom(
             env.MISCHIEF_OPUS_BRIDGE_URL,
             env.MISCHIEF_OPUS_BRIDGE_KEY

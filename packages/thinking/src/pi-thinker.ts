@@ -320,7 +320,7 @@ const thinkerOf = (options: PiThinkerOptions) => {
         Effect.fail(
           new StepFailed({
             key: call.key,
-            reason: `agent.workspace cannot route agent.model "${name}" (${ref.provider}/${ref.modelId}) through the workspace bridge because its source model is not registered. Register that model on this host or set agent.model to a registered model, then resume the run. The ordinary model gateway will not be used`,
+            reason: `agent.workspace cannot route agent.model "${name}" (${ref.provider}/${ref.modelId}) through the workspace bridge because the model is not registered or the bridge does not support it. Register that model if supported, set agent.model to a workspace-supported model, or remove agent.workspace and its shell tools, then resume the run. The ordinary model gateway will not be used`,
           })
         ),
       onSome: Effect.succeed,

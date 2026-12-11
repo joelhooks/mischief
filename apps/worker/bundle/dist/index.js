@@ -92778,18 +92778,6 @@ var serveFleetEvidence = async (request2, env, capability) => {
 
 // src/fleet-resolver.ts
 import { Clock as Clock21, Effect as Effect97, Function as Function2, Option as Option75 } from "effect";
-
-// src/ephemeral-name.ts
-var PROBE_OR_CANARY = /(?:^|[/_-])(?:probe|canary)(?:$|[/_-])/iu;
-var PI_SESSION = /(?:^|\/)pi-(?:[0-9a-hjkmnp-tv-z]{26}|[0-9a-f]{8,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{5,12})$/iu;
-var ephemeralClass = (name) => {
-  if (PROBE_OR_CANARY.test(name)) {
-    return "probe/canary";
-  }
-  return PI_SESSION.test(name) ? "session" : void 0;
-};
-
-// src/fleet-resolver.ts
 var fleetRefusal = (status, reason, busy2 = false, code, retryAfter) => new ServiceAuthFailure2({
   error: code ?? (busy2 ? "FleetAdmissionBusy" : refusalCode(status)),
   message: `${reason}. ${retryGuide(status)}.`,
@@ -92797,7 +92785,7 @@ var fleetRefusal = (status, reason, busy2 = false, code, retryAfter) => new Serv
   status
 });
 var refusalCode = (status) => status === 503 ? "FleetAdmissionUnavailable" : "FleetAdmissionRefused";
-var retryGuide = (status) => status === 503 ? "Wait, then retry with a fresh signed request" : "Use a registered, non-ephemeral fleet identity and retry with a fresh signed request";
+var retryGuide = (status) => status === 503 ? "Wait, then retry with a fresh signed request" : "Use a registered fleet identity and retry with a fresh signed request";
 var refused2 = (name, status, reason, source, code, retryAfter) => Effect97.logInfo("Fleet caller refused").pipe(
   Effect97.annotateLogs({ name, reason, source }),
   Effect97.andThen(
@@ -92822,14 +92810,6 @@ var fleetResolver = (env, callers, onResolved, digest, background, refresh) => d
     const name = callerName(did2);
     if (listed !== void 0 || Option75.isNone(name)) {
       return listed;
-    }
-    if (ephemeralClass(name.value) !== void 0) {
-      return yield* refused2(
-        name.value,
-        401,
-        "ephemeral names are not admitted",
-        "name"
-      );
     }
     if (needsExplicitEntry(name.value, env)) {
       return yield* refused2(

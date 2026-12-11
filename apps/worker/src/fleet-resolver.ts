@@ -8,7 +8,6 @@ import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
 import { Clock, Effect, Function, Option } from "effect";
 
 import type { FleetRefusalCode } from "./auth-refused.js";
-import { ephemeralClass } from "./ephemeral-name.js";
 import { DEFAULT_ADMISSION_RESERVED_NAMES } from "./fleet-defaults.js";
 import { FLEET_DIRECTORY } from "./fleet-directory-object.js";
 import {
@@ -37,7 +36,7 @@ const refusalCode = (status: 401 | 503) =>
 const retryGuide = (status: 401 | 503) =>
   status === 503
     ? "Wait, then retry with a fresh signed request"
-    : "Use a registered, non-ephemeral fleet identity and retry with a fresh signed request";
+    : "Use a registered fleet identity and retry with a fresh signed request";
 
 const refused = (
   name: string,
@@ -95,15 +94,6 @@ export const fleetResolver = (
 
       if (listed !== undefined || Option.isNone(name)) {
         return listed;
-      }
-
-      if (ephemeralClass(name.value) !== undefined) {
-        return yield* refused(
-          name.value,
-          401,
-          "ephemeral names are not admitted",
-          "name"
-        );
       }
 
       if (needsExplicitEntry(name.value, env)) {

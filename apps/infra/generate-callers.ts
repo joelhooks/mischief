@@ -22,11 +22,13 @@ type SkipGeneratedName = (name: string, source: GeneratedSource) => boolean;
 const PROBE_OR_CANARY_FIXTURE =
   /(?:^|\/)(?:probe|canary)(?:-(?:[0-9a-f]{8,}|[0-7][0-9a-hjkmnp-tv-z]{25}))?$/iu;
 
+const RELAY_TEST_SIGNER = /^rat-king-relay-canary\//iu;
+
 const PI_SESSION =
   /(?:^|\/)pi-(?:[0-9a-hjkmnp-tv-z]{26}|[0-9a-f]{8,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{5,12})$/iu;
 
 const ephemeralClass = (name: string) => {
-  if (PROBE_OR_CANARY_FIXTURE.test(name)) {
+  if (PROBE_OR_CANARY_FIXTURE.test(name) || RELAY_TEST_SIGNER.test(name)) {
     return "probe/canary";
   }
 

@@ -813,7 +813,7 @@ it.effect(
 );
 
 it.effect(
-  "the CLI skips only probe, canary and Pi session fixtures from each source without filtering the seed",
+  "the CLI skips probe, canary, relay signer and Pi session fixtures from each source without filtering the seed",
   () =>
     Effect.gen(function* filtersEphemeralCallers() {
       const fs = yield* FileSystem.FileSystem;
@@ -824,8 +824,12 @@ it.effect(
         ["egghead/canary-fix", "keep"],
         ["egghead/canary-fixtures", "keep"],
         ["aih-support-sweep/contact-probe", "keep"],
-        ["rat-king-relay-canary/echo-sloat", "keep"],
-        ["rat-king-relay-canary/t3-ad6dc6a9", "keep"],
+        ["rat-king-relay-canary/echo-sloat", "probe/canary"],
+        ["rat-king-relay-canary/echo-blaine", "probe/canary"],
+        ["rat-king-relay-canary/t3-ad6dc6a9", "probe/canary"],
+        ["rat-king-relay-canary/t3-b5d0dfaa", "probe/canary"],
+        ["Rat-King-Relay-Canary/mixed-case", "probe/canary"],
+        ["rat-king-relay-canary-x/foo", "keep"],
         ["probe/desk", "keep"],
         ["team/desk_canary", "keep"],
         ["x/probe-0123abc", "keep"],
@@ -846,7 +850,12 @@ it.effect(
       const { dir, directory, out, seed } = yield* stageCallers(entries);
 
       const seedCaller = fleetEntry("legacy/probe").document;
-      const seedBytes = JSON.stringify([seedCaller]);
+
+      const relaySeedCaller = fleetEntry(
+        "rat-king-relay-canary/seed-signer"
+      ).document;
+
+      const seedBytes = JSON.stringify([seedCaller, relaySeedCaller]);
       yield* fs.writeFileString(seed, seedBytes);
 
       const bundle = yield* stageSnapshot(dir, entries, []);
@@ -877,11 +886,12 @@ it.effect(
         expect(result.result._tag, String(result.result)).toBe("Success");
         const { callers } = yield* loadCallers(target);
         expect(callers).toContain(seedCaller.id);
+        expect(callers).toContain(relaySeedCaller.id);
         expect(callers).not.toContain(bareCanary.id);
 
         const warnings = [
           "Skipped ephemeral caller canary (probe/canary, reserved)",
-          "Skipped ephemeral caller entries: probe/canary=16, session=9",
+          "Skipped ephemeral caller entries: probe/canary=31, session=9",
         ];
 
         for (const [name, outcome] of cases) {
@@ -902,7 +912,7 @@ it.effect(
         expect(result.stderr.trim().split("\n")).toStrictEqual(
           warnings.toSorted()
         );
-        expect(result.stdout.trim()).toBe('{"added":13,"legacy":1,"total":14}');
+        expect(result.stdout.trim()).toBe('{"added":12,"legacy":2,"total":14}');
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 );

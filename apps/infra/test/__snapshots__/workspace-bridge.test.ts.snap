@@ -107,8 +107,8 @@ exports[`an empty workspace URL preserves the existing plan byte for byte, even 
     "fqn": "store/restart-gate",
     "props": {
       "content": {
-        "length": 1405244,
-        "sha256": "627997e1bb2c07628aa3179e425d56d60f69bd977a6a33d0e627a2f52ef56594",
+        "length": 1415593,
+        "sha256": "08720b659b829ca0e456af8917fa177fb63f0f61ee99f13e6b82611c05e44025",
       },
       "mode": 384,
       "path": "<output>",
@@ -343,7 +343,7 @@ exports[`an empty workspace URL preserves the existing plan byte for byte, even 
       "rotationOwner": {
         "home": "/home/planner",
         "name": "mischief-celld.service",
-        "sha256": "4e73ff11430a70321e3106b2c2d787e144e17b78a1bd0db304287adf5f609ae4",
+        "sha256": "c55abadc15d9f37c560e9d7e3eb2beb719bb8f177d3b9be25160b1882363ea0d",
       },
     },
     "type": "RatsNest.RemoteFile",
@@ -428,6 +428,10 @@ exports[`an empty workspace URL preserves the existing plan byte for byte, even 
             [
               "Environment",
               "CELLD_SHUTDOWN_TOTAL_MS=8000",
+            ],
+            [
+              "Environment",
+              "CELLD_TTL_MS=30000",
             ],
             [
               "Environment",

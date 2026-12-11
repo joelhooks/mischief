@@ -813,36 +813,40 @@ it.effect(
 );
 
 it.effect(
-  "the CLI lists and counts Rat King ephemeral entries from each source without filtering the seed",
+  "the CLI skips only probe, canary and Pi session fixtures from each source without filtering the seed",
   () =>
     Effect.gen(function* filtersEphemeralCallers() {
       const fs = yield* FileSystem.FileSystem;
 
-      const excluded = [
-        "probe/desk",
-        "team/desk_canary",
-        "pi-12345678",
-        "team/pi-01arz3ndektsv4rrffq69g5fav",
-        "team/pi-12345678-abcd-1234-abcd-123456789abc",
-      ].map((name) => fleetEntry(name));
+      const cases = [
+        ["drovr/c-canary", "keep"],
+        ["drovr/probe-nowrite", "keep"],
+        ["egghead/canary-fix", "keep"],
+        ["egghead/canary-fixtures", "keep"],
+        ["aih-support-sweep/contact-probe", "keep"],
+        ["rat-king-relay-canary/echo-sloat", "keep"],
+        ["rat-king-relay-canary/t3-ad6dc6a9", "keep"],
+        ["probe/desk", "keep"],
+        ["team/desk_canary", "keep"],
+        ["x/probe-0123abc", "keep"],
+        ["x/probe-01j0000000000000000000000u", "keep"],
+        ["blaine/probe", "probe/canary"],
+        ["sloat/probe", "probe/canary"],
+        ["x/probe-0123abcd", "probe/canary"],
+        ["x/canary-01j0000000000000000000000z", "probe/canary"],
+        ["pi-12345678", "session"],
+        ["team/pi-01arz3ndektsv4rrffq69g5fav", "session"],
+        ["team/pi-12345678-abcd-1234-abcd-123456789abc", "session"],
+      ] as const;
 
-      const kept = [
-        "canaryapp-desk",
-        "desk-probeapp",
-        "desk-pi-12345678",
-        "pi-12345678-desk",
-      ].map((name) => fleetEntry(name));
-
-      const { dir, directory, out, seed } = yield* stageCallers([
-        ...excluded,
-        ...kept,
-      ]);
+      const entries = cases.map(([name]) => fleetEntry(name));
+      const { dir, directory, out, seed } = yield* stageCallers(entries);
 
       const seedCaller = fleetEntry("legacy/probe").document;
       const seedBytes = JSON.stringify([seedCaller]);
       yield* fs.writeFileString(seed, seedBytes);
 
-      const bundle = yield* stageSnapshot(dir, [...excluded, ...kept], []);
+      const bundle = yield* stageSnapshot(dir, entries, []);
 
       const bareCanary = documentWith(
         PUBLIC_JWK,
@@ -851,8 +855,8 @@ it.effect(
 
       const supplements = yield* stageSupplements(
         dir,
-        [bareCanary, ...[...excluded, ...kept].map(({ document }) => document)],
-        [...excluded, ...kept]
+        [bareCanary, ...entries.map(({ document }) => document)],
+        entries
       );
 
       for (const source of [bundle, directory]) {
@@ -868,38 +872,34 @@ it.effect(
         ]);
 
         expect(result.result._tag, String(result.result)).toBe("Success");
-        expect(result.stdout.trim()).toBe('{"added":4,"legacy":1,"total":5}');
+        const { callers } = yield* loadCallers(target);
+        expect(callers).toContain(seedCaller.id);
+        expect(callers).not.toContain(bareCanary.id);
 
         const warnings = [
           "Skipped ephemeral caller canary (probe/canary, reserved)",
-          "Skipped ephemeral caller entries: probe/canary=7, session=9",
+          "Skipped ephemeral caller entries: probe/canary=13, session=9",
         ];
 
-        for (const kind of [sourceKind, "reserved", "extras"]) {
-          warnings.push(
-            `Skipped ephemeral caller probe/desk (probe/canary, ${kind})`,
-            `Skipped ephemeral caller team/desk_canary (probe/canary, ${kind})`,
-            `Skipped ephemeral caller pi-12345678 (session, ${kind})`,
-            `Skipped ephemeral caller team/pi-01arz3ndektsv4rrffq69g5fav (session, ${kind})`,
-            `Skipped ephemeral caller team/pi-12345678-abcd-1234-abcd-123456789abc (session, ${kind})`
+        for (const [name, outcome] of cases) {
+          const { did } = fleetEntry(name);
+          expect(callers.includes(`"id":"${did}"`), name).toBe(
+            outcome === "keep"
           );
+
+          if (outcome !== "keep") {
+            for (const kind of [sourceKind, "reserved", "extras"]) {
+              warnings.push(
+                `Skipped ephemeral caller ${name} (${outcome}, ${kind})`
+              );
+            }
+          }
         }
 
         expect(result.stderr.trim().split("\n")).toStrictEqual(
           warnings.toSorted()
         );
-
-        const { callers } = yield* loadCallers(target);
-        expect(callers).toContain(seedCaller.id);
-        expect(callers).not.toContain(bareCanary.id);
-
-        for (const { did } of excluded) {
-          expect(callers).not.toContain(did);
-        }
-
-        for (const { did } of kept) {
-          expect(callers).toContain(did);
-        }
+        expect(result.stdout.trim()).toBe('{"added":11,"legacy":1,"total":12}');
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 );

@@ -4,7 +4,6 @@ import { callerName } from "@mischief/core";
 import { Document } from "@rat-king/mailbox-client/auth";
 import { Console, Effect, FileSystem, Option, Path, Schema } from "effect";
 
-import { ephemeralClass } from "../worker/src/ephemeral-name.ts";
 import {
   CallerGenerationRefused,
   readCallerDirectory,
@@ -19,6 +18,20 @@ const RESERVED_FLEET_SUFFIX = ".ratking-fleet.invalid";
 type GeneratedSource = "snapshot" | "export" | "reserved" | "extras";
 
 type SkipGeneratedName = (name: string, source: GeneratedSource) => boolean;
+
+const PROBE_OR_CANARY_FIXTURE =
+  /(?:^|\/)(?:probe|canary)(?:-(?:[0-9a-f]{8,}|[0-7][0-9a-hjkmnp-tv-z]{25}))?$/iu;
+
+const PI_SESSION =
+  /(?:^|\/)pi-(?:[0-9a-hjkmnp-tv-z]{26}|[0-9a-f]{8,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{5,12})$/iu;
+
+const ephemeralClass = (name: string) => {
+  if (PROBE_OR_CANARY_FIXTURE.test(name)) {
+    return "probe/canary";
+  }
+
+  return PI_SESSION.test(name) ? "session" : undefined;
+};
 
 const collectEphemeralNames = () => {
   const counts = { "probe/canary": 0, session: 0 };

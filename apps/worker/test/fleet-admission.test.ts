@@ -2589,10 +2589,7 @@ it.live(
 for (const [label, names] of [
   ["host keys", ["fixture.host", "fixture-host"]],
   ["phone keys", ["joel-iphone"]],
-  [
-    "auto-named Pi keys",
-    ["example.pi-724da1d0dc4f134c0747.pi", "pi-724da1d0dc4f134c0747.pi"],
-  ],
+  ["unscoped Pi keys", ["pi-724da1d0dc4f134c0747.pi"]],
   ["Mischief's own key", ["mischief.worker.pi"]],
   [
     "Muster owner keys",
@@ -2727,8 +2724,29 @@ it.live(
   30_000
 );
 
+it.live.each(["egghead.canary-fix.pi", "example.pi-724da1d0dc4f134c0747.pi"])(
+  "the Worker admits an unlisted registered caller with the DID label %s",
+  (label) =>
+    Effect.gen(function* admitNamedCaller() {
+      const caller = yield* freshCaller(label);
+      const mail = yield* mailboxFixture([caller]);
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+
+      const response = yield* spec(world, caller);
+      expect(response.status, JSON.stringify(response.body)).toBe(200);
+      expect(mail.queries).toContain(caller.did);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
 it.live(
-  "the Worker fails closed on unavailable, invalid, unknown and retired peers; ephemeral and flag-off requests never look up a peer",
+  "the Worker fails closed on unavailable, invalid, unknown and retired peers; unscoped and flag-off requests never look up a peer",
   () =>
     Effect.gen(function* refuses() {
       const retired = yield* freshCaller("example.retired.pi");
@@ -2738,8 +2756,7 @@ it.live(
       const privateKey = yield* freshCaller("example.private.pi");
       const failing = yield* freshCaller("example.lookup-error.pi");
       const timeout = yield* freshCaller("example.timeout.pi");
-      const probe = yield* freshCaller("example.probe-desk.pi");
-      const session = yield* freshCaller("pi-deadbeef.pi");
+      const unscoped = yield* freshCaller("pi-deadbeef.pi");
 
       const mail = yield* mailboxFixture([
         retired,
@@ -2769,8 +2786,7 @@ it.live(
       yield* start(on);
 
       expect((yield* spec(off, mismatch)).status).toBe(401);
-      expect((yield* spec(on, probe)).status).toBe(401);
-      expect((yield* spec(on, session)).status).toBe(401);
+      expect((yield* spec(on, unscoped)).status).toBe(401);
       expect(mail.queries).toEqual([]);
 
       for (const [caller, status, reason] of [

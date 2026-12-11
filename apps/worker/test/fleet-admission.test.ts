@@ -2746,6 +2746,44 @@ it.live.each(["egghead.canary-fix.pi", "example.pi-724da1d0dc4f134c0747.pi"])(
 );
 
 it.live(
+  "fixture-like callers still get the directory's unregistered and retired refusals",
+  () =>
+    Effect.gen(function* refusesFixtureLikeCaller() {
+      const unregistered = yield* freshCaller("egghead.canary-fix.pi");
+      const retired = yield* freshCaller("egghead.canary-fixtures.pi");
+      const mail = yield* mailboxFixture([retired]);
+      mail.retiredNames.add("egghead/canary-fixtures");
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+
+      expect(yield* spec(world, unregistered)).toMatchObject({
+        body: { code: "NotRegistered" },
+        status: 401,
+      });
+
+      const refusal = yield* spec(world, retired);
+      expect(refusal.status).toBe(401);
+      expect(refusal.body).toStrictEqual({
+        error:
+          "the Rat King name is retired. Use a registered fleet identity and retry with a fresh signed request.",
+      });
+
+      expect(mail.queries).toEqual([
+        "egghead/canary-fix",
+        unregistered.did,
+        "egghead/canary-fixtures",
+      ]);
+      expect(mail.mailboxWakes).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
   "the Worker fails closed on unavailable, invalid, unknown and retired peers; unscoped and flag-off requests never look up a peer",
   () =>
     Effect.gen(function* refuses() {

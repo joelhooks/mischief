@@ -830,6 +830,9 @@ it.effect(
         ["team/desk_canary", "keep"],
         ["x/probe-0123abc", "keep"],
         ["x/probe-01j0000000000000000000000u", "keep"],
+        ["x/probe-81j0000000000000000000000z", "keep"],
+        ["x/probe-01j000000000000000000000z", "keep"],
+        ["X/CANARY-0123ABCD", "probe/canary"],
         ["blaine/probe", "probe/canary"],
         ["sloat/probe", "probe/canary"],
         ["x/probe-0123abcd", "probe/canary"],
@@ -878,7 +881,7 @@ it.effect(
 
         const warnings = [
           "Skipped ephemeral caller canary (probe/canary, reserved)",
-          "Skipped ephemeral caller entries: probe/canary=13, session=9",
+          "Skipped ephemeral caller entries: probe/canary=16, session=9",
         ];
 
         for (const [name, outcome] of cases) {
@@ -899,8 +902,22 @@ it.effect(
         expect(result.stderr.trim().split("\n")).toStrictEqual(
           warnings.toSorted()
         );
-        expect(result.stdout.trim()).toBe('{"added":11,"legacy":1,"total":12}');
+        expect(result.stdout.trim()).toBe('{"added":13,"legacy":1,"total":14}');
       }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+);
+
+it.effect.each(["Drovr/C-Canary", "x/probe-01j00000000000000000000000z"])(
+  "the generator does not skip %s as a fixture, so normal fleet name validation refuses it",
+  (name) =>
+    Effect.gen(function* validatesRetainedName() {
+      const { directory, out, seed } = yield* stageCallers([fleetEntry(name)]);
+      const { result } = yield* runGenerator([directory, seed, out]);
+
+      expect(result._tag).toBe("Failure");
+      expect(String(result)).toContain(
+        `Directory DID does not match fleet name ${JSON.stringify(name)}`
+      );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 );
 

@@ -63,7 +63,7 @@ it.effect(
 
       expect(empty.status).toBe(200);
       expect(empty.text).toBe(
-        '{"default":{"model":"gpt-6.1-sol","thinking":"medium","review":"2026-11-15","source":"THINK_DEFAULT in @mischief/thinking; design ledger 2026-10-16"},"host":{"model":"faux","wired":true},"today":{"calls":0,"tokens":0,"warning":{"line":1500000,"median":null,"multiple":2,"sampleDays":0},"day":"1970-01-01","warnAt":{"call":150000,"day":1500000,"stepRepeats":3}}}'
+        '{"default":{"model":"gpt-6.2-sol","thinking":"medium","review":"2027-01-11","source":"THINK_DEFAULT in @mischief/thinking; design ledger 2026-10-16; gpt-6.2-sol per Joel 2026-11-18"},"host":{"model":"faux","wired":true},"today":{"calls":0,"tokens":0,"warning":{"line":1500000,"median":null,"multiple":2,"sampleDays":0},"day":"1970-01-01","warnAt":{"call":150000,"day":1500000,"stepRepeats":3}}}'
       );
       tally(storage, "1969-12-30", "previous", "think", 2_000_000);
       tally(storage, "1969-12-31", "previous", "think", 4_000_000);
@@ -75,7 +75,7 @@ it.effect(
 
       expect(populated.status).toBe(200);
       expect(populated.text).toBe(
-        '{"default":{"model":"gpt-6.1-sol","thinking":"medium","review":"2026-11-15","source":"THINK_DEFAULT in @mischief/thinking; design ledger 2026-10-16"},"host":{"model":"faux","wired":true},"today":{"calls":1,"tokens":42,"warning":{"line":6000000,"median":3000000,"multiple":2,"sampleDays":2},"day":"1970-01-01","warnAt":{"call":150000,"day":6000000,"stepRepeats":3}}}'
+        '{"default":{"model":"gpt-6.2-sol","thinking":"medium","review":"2027-01-11","source":"THINK_DEFAULT in @mischief/thinking; design ledger 2026-10-16; gpt-6.2-sol per Joel 2026-11-18"},"host":{"model":"faux","wired":true},"today":{"calls":1,"tokens":42,"warning":{"line":6000000,"median":3000000,"multiple":2,"sampleDays":2},"day":"1970-01-01","warnAt":{"call":150000,"day":6000000,"stepRepeats":3}}}'
       );
     })
 );

@@ -34,7 +34,7 @@ export const thinkTelemetry = ({
           ...THINK_DEFAULT,
           review: THINK_DEFAULT_REVIEW,
           source:
-            "THINK_DEFAULT in @mischief/thinking; design ledger 2026-10-16",
+            "THINK_DEFAULT in @mischief/thinking; design ledger 2026-10-16; gpt-6.2-sol per Joel 2026-11-18",
         },
         host: redactHost
           ? { model: "redacted", wired: false }

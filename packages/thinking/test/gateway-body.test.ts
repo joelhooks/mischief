@@ -2,6 +2,7 @@
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { expect, it } from "@effect/vitest";
 import { Thinker, thinkingLevels } from "@mischief/core";
+import type { AgentConfig } from "@mischief/core";
 import { Effect, Option, Redacted, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 
@@ -77,6 +78,7 @@ const proxy = () => {
 const ModelName = Schema.Literals([
   "gpt-6-luna",
   "gpt-6.1-sol",
+  "gpt-6.2-sol",
   "luna",
   "sol",
 ] satisfies (keyof typeof GATEWAY_MODELS)[]);
@@ -101,9 +103,16 @@ const SOL_EFFORTS: Readonly<Record<Level, string>> = {
   xhigh: "high",
 };
 
+const SOL_62_EFFORTS: Readonly<Record<Level, string>> = {
+  ...LUNA_EFFORTS,
+  minimal: "low",
+  off: "low",
+};
+
 const EFFORTS = {
   "gpt-6-luna": LUNA_EFFORTS,
   "gpt-6.1-sol": SOL_EFFORTS,
+  "gpt-6.2-sol": SOL_62_EFFORTS,
 } satisfies Readonly<
   Record<(typeof GATEWAY_MODELS)[GatewayName], Readonly<Record<Level, string>>>
 >;
@@ -235,6 +244,66 @@ it.effect("a luna think at max sends effort max and records luna/max", () =>
     });
   })
 );
+
+it.effect(
+  "sol sends gpt-6.2-sol and a pinned gpt-6.1-sol still sends gpt-6.1-sol",
+  () =>
+    Effect.gen(function* solAlias() {
+      const { bodies, fetch } = proxy();
+
+      const thoughts = yield* thinkAll(
+        [
+          { level: "xhigh", model: "sol", run: "run-a" },
+          { level: "medium", model: "gpt-6.1-sol", run: "run-b" },
+        ],
+        fetch
+      );
+
+      expect(bodies.map(({ model, reasoning }) => [model, reasoning])).toEqual(
+        expect.arrayContaining([
+          ["gpt-6.2-sol", { effort: "xhigh" }],
+          ["gpt-6.1-sol", { effort: "medium" }],
+        ])
+      );
+      expect(thoughts.map(({ receipt }) => receipt?.requested.model)).toEqual([
+        "sol",
+        "gpt-6.1-sol",
+      ]);
+    })
+);
+
+it.effect(
+  "a sol think at minimal sends effort low and its receipt records low",
+  () =>
+    Effect.gen(function* solMinimal() {
+      const { bodies, fetch } = proxy();
+
+      const [thought] = yield* thinkAll(
+        [{ level: "minimal", model: "sol", run: "run-a" }],
+        fetch
+      );
+
+      expect(bodies.map(({ model, reasoning }) => [model, reasoning])).toEqual([
+        ["gpt-6.2-sol", { effort: "low" }],
+      ]);
+      expect(thought?.receipt).toMatchObject({
+        effective: { thinking: "low" },
+        requested: { model: "sol", thinking: "minimal" },
+      });
+    })
+);
+
+it("gpt-6.2-sol carries the cliproxy-codex catalog limits", () => {
+  const model = gatewayThinkerOptions(
+    () => Effect.succeed(new MemoryStorage()),
+    {
+      apiKey: Redacted.make("test-key"),
+      baseUrl: "https://model-proxy.test/v1",
+    }
+  ).models.getModel("cliproxy-codex", "gpt-6.2-sol");
+
+  expect(model).toMatchObject({ contextWindow: 500_000, maxTokens: 128_000 });
+});
 
 it.effect.prop(
   "workspace thinks send checkout and shell tools only to the authenticated workspace endpoint; ordinary thinks keep their route, and busy bridges park",
@@ -466,3 +535,43 @@ it.effect.prop(
     }),
   { arbitrary: { runs: 12 } }
 );
+
+it("the workspace bridge serves sol and the default as gpt-6.1-sol and refuses a pinned gpt-6.2-sol", () => {
+  const options = gatewayThinkerOptions(
+    () => Effect.succeed(new MemoryStorage()),
+    {
+      apiKey: Redacted.make("gateway-key"),
+      baseUrl: "https://gateway.invalid/v1",
+      workspaceBridge: {
+        apiKey: Redacted.make("workspace-key"),
+        baseUrl: "https://workspace.invalid/v1/responses",
+      },
+    }
+  );
+
+  const checkout = {
+    tools: ["read", "grep", "find", "ls", "bash"],
+    workspace: { repo: "example/project", sha: "a".repeat(40) },
+  };
+
+  const routed = (agent: AgentConfig, name: string) => {
+    const ref = options.modelRefs[name];
+
+    return ref === undefined
+      ? undefined
+      : (options.workspaceModelRef?.(agent, ref) ?? Option.none()).pipe(
+          Option.map(({ modelId }) => modelId)
+        );
+  };
+
+  expect(routed({ ...checkout, model: "sol" }, "sol")).toEqual(
+    Option.some("gpt-6.1-sol")
+  );
+  expect(routed(checkout, "gpt-6.2-sol")).toEqual(Option.some("gpt-6.1-sol"));
+  expect(routed({ ...checkout, model: "gpt-6.1-sol" }, "gpt-6.1-sol")).toEqual(
+    Option.some("gpt-6.1-sol")
+  );
+  expect(routed({ ...checkout, model: "gpt-6.2-sol" }, "gpt-6.2-sol")).toEqual(
+    Option.none()
+  );
+});

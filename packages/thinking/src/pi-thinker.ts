@@ -28,6 +28,7 @@ import type {
   AgentConfig,
   StepCall,
   ThinkingDeclaration,
+  ThinkingLevel,
   ThinkReceipt,
 } from "@mischief/core";
 import {
@@ -278,6 +279,12 @@ const failedMessagesOf = (
       });
 
 const thinkerOf = (options: PiThinkerOptions) => {
+  const sentThinkingOf = (ref: ModelRef, level: ThinkingLevel) => {
+    const served = options.models.getModel(ref.provider, ref.modelId);
+
+    return served === undefined ? level : clampThinkingLevel(served, level);
+  };
+
   const modelOf = (
     call: StepCall,
     requested: ReturnType<typeof requestedOf>
@@ -396,7 +403,7 @@ const thinkerOf = (options: PiThinkerOptions) => {
           {
             extensions: [],
             model,
-            thinkingLevel: requested.thinking,
+            thinkingLevel: sentThinkingOf(model, requested.thinking),
             tools: [],
           },
           BACKGROUND_CONTEXT
@@ -717,14 +724,10 @@ const thinkerOf = (options: PiThinkerOptions) => {
             respawn: fresh && !created,
           });
 
-          const served = options.models.getModel(model.provider, model.modelId);
-
           const receipt = receiptOf(
             requested,
             model.modelId,
-            served === undefined
-              ? requested.thinking
-              : clampThinkingLevel(served, requested.thinking),
+            sentThinkingOf(model, requested.thinking),
             page.items[0]?.model
           );
 

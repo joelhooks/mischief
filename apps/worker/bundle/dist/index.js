@@ -64829,23 +64829,36 @@ var declaredThinkingOf = (models, modelRefs, fallback) => ({
 var GATEWAY_MODELS = {
   "gpt-6-luna": "gpt-6-luna",
   "gpt-6.1-sol": "gpt-6.1-sol",
+  "gpt-6.2-sol": "gpt-6.2-sol",
   luna: "gpt-6-luna",
-  sol: "gpt-6.1-sol"
+  sol: "gpt-6.2-sol"
 };
+var WORKSPACE_BRIDGE_SOL = "gpt-6.1-sol";
 var LIMITS = {
   "gpt-6-luna": {
     contextWindow: 272e3,
     maxTokens: 128e3,
     thinkingLevelMap: { max: "max", xhigh: "xhigh" }
   },
-  "gpt-6.1-sol": { contextWindow: 272e3, maxTokens: 32e3 }
+  "gpt-6.1-sol": { contextWindow: 272e3, maxTokens: 32e3 },
+  "gpt-6.2-sol": {
+    contextWindow: 5e5,
+    maxTokens: 128e3,
+    thinkingLevelMap: { max: "max", minimal: null, off: null, xhigh: "xhigh" }
+  }
 };
 var THINK_DEFAULT = {
-  model: "gpt-6.1-sol",
+  model: GATEWAY_MODELS.sol,
   thinking: "medium"
 };
-var THINK_DEFAULT_REVIEW = "2026-11-15";
+var THINK_DEFAULT_REVIEW = "2027-01-11";
 var PROVIDER = "cliproxy-codex";
+var SOL_IDS = /* @__PURE__ */ new Set([
+  GATEWAY_MODELS["gpt-6.1-sol"],
+  GATEWAY_MODELS["gpt-6.2-sol"]
+]);
+var bridgeSolRef = (agent, ref) => ref.provider === PROVIDER && ref.modelId === GATEWAY_MODELS.sol && (agent.model === void 0 || agent.model === "sol") ? { modelId: WORKSPACE_BRIDGE_SOL, provider: PROVIDER } : ref;
+var bridgeRefuses = (ref) => ref.provider === PROVIDER && SOL_IDS.has(ref.modelId) && ref.modelId !== WORKSPACE_BRIDGE_SOL;
 var DEEPSEEK_PROVIDER = "opencode-go";
 var DEEPSEEK_MODEL = "deepseek-v4.1-flash";
 var PROMPT_CACHE_KEY_MAX = 64;
@@ -65096,13 +65109,17 @@ var gatewayThinkerOptions = (storageFor, { apiKey, baseUrl, deepseekGo, fetch: f
       if (ref.provider === DEEPSEEK_PROVIDER) {
         return Option21.none();
       }
-      const source = models.getModel(ref.provider, ref.modelId);
+      const bridged = bridgeSolRef(agent, ref);
+      const source = models.getModel(bridged.provider, bridged.modelId);
       const { workspace } = agent;
+      if (bridgeRefuses(bridged)) {
+        return Option21.none();
+      }
       if (source === void 0 || workspace === void 0) {
         return Option21.none();
       }
       const tools = (agent.tools ?? []).filter((tool) => WORKSPACE_TOOLS.some((name) => name === tool));
-      const provider2 = `workspace-${encodeURIComponent(JSON.stringify([ref, workspace, tools]))}`;
+      const provider2 = `workspace-${encodeURIComponent(JSON.stringify([bridged, workspace, tools]))}`;
       const bridgeUrl = workspaceBridge.baseUrl.replace(/\/responses\/?$/u, "");
       const api = gatewayStreams(openAIResponsesApi(), workspaceBridge.fetch);
       const withWorkspace = (options2) => ({
@@ -65135,7 +65152,7 @@ var gatewayThinkerOptions = (storageFor, { apiKey, baseUrl, deepseekGo, fetch: f
         id: provider2,
         models: [{ ...source, baseUrl: bridgeUrl, provider: provider2 }]
       }));
-      return Option21.some({ modelId: ref.modelId, provider: provider2 });
+      return Option21.some({ modelId: bridged.modelId, provider: provider2 });
     }
   };
 };
@@ -65439,6 +65456,10 @@ var failedMessagesOf = (call, conversation, { entry: entry3 }) => entry3 === voi
   return page3.items.flatMap((item) => (item.model ?? []).flatMap((message) => message.role === "assistant" ? [message] : []));
 });
 var thinkerOf = (options2) => {
+  const sentThinkingOf = (ref, level) => {
+    const served = options2.models.getModel(ref.provider, ref.modelId);
+    return served === void 0 ? level : clampThinkingLevel(served, level);
+  };
   const modelOf = (call, requested) => {
     const name = requested.model;
     const ref = options2.modelRefs[name];
@@ -65496,7 +65517,7 @@ var thinkerOf = (options2) => {
       await conversation.configure({
         extensions: [],
         model: model2,
-        thinkingLevel: requested.thinking,
+        thinkingLevel: sentThinkingOf(model2, requested.thinking),
         tools: []
       }, BACKGROUND_CONTEXT);
     });
@@ -65616,8 +65637,7 @@ var thinkerOf = (options2) => {
         "cache.write": totals.reduce((sum, u) => sum + u.cacheWrite, 0),
         respawn: fresh && !created
       });
-      const served = options2.models.getModel(model2.provider, model2.modelId);
-      const receipt = receiptOf(requested, model2.modelId, served === void 0 ? requested.thinking : clampThinkingLevel(served, requested.thinking), page3.items[0]?.model);
+      const receipt = receiptOf(requested, model2.modelId, sentThinkingOf(model2, requested.thinking), page3.items[0]?.model);
       yield* Effect39.logInfo("mischief.think").pipe(Effect39.annotateLogs({
         key: call.key,
         receipt: JSON.stringify(receipt),
@@ -93308,7 +93328,7 @@ var thinkTelemetry = ({
       default: {
         ...THINK_DEFAULT,
         review: THINK_DEFAULT_REVIEW,
-        source: "THINK_DEFAULT in @mischief/thinking; design ledger 2026-10-16"
+        source: "THINK_DEFAULT in @mischief/thinking; design ledger 2026-10-16; gpt-6.2-sol per Joel 2026-11-18"
       },
       host: redactHost ? { model: "redacted", wired: false } : {
         model: model2,

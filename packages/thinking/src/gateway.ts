@@ -20,9 +20,12 @@ import type { ThinkDefaults } from "./receipt.js";
 export const GATEWAY_MODELS = {
   "gpt-6-luna": "gpt-6-luna",
   "gpt-6.1-sol": "gpt-6.1-sol",
+  "gpt-6.2-sol": "gpt-6.2-sol",
   luna: "gpt-6-luna",
-  sol: "gpt-6.1-sol",
+  sol: "gpt-6.2-sol",
 } as const;
+
+const WORKSPACE_BRIDGE_SOL = "gpt-6.1-sol";
 
 type GatewayModelId = (typeof GATEWAY_MODELS)[keyof typeof GATEWAY_MODELS];
 
@@ -39,16 +42,38 @@ const LIMITS: Readonly<Record<GatewayModelId, ModelLimits>> = {
     thinkingLevelMap: { max: "max", xhigh: "xhigh" },
   },
   "gpt-6.1-sol": { contextWindow: 272_000, maxTokens: 32_000 },
+  "gpt-6.2-sol": {
+    contextWindow: 500_000,
+    maxTokens: 128_000,
+    thinkingLevelMap: { max: "max", minimal: null, off: null, xhigh: "xhigh" },
+  },
 };
 
 export const THINK_DEFAULT: ThinkDefaults = {
-  model: "gpt-6.1-sol",
+  model: GATEWAY_MODELS.sol,
   thinking: "medium",
 };
 
-export const THINK_DEFAULT_REVIEW = "2026-11-15";
+export const THINK_DEFAULT_REVIEW = "2027-01-11";
 
 const PROVIDER = "cliproxy-codex";
+
+const SOL_IDS: ReadonlySet<string> = new Set([
+  GATEWAY_MODELS["gpt-6.1-sol"],
+  GATEWAY_MODELS["gpt-6.2-sol"],
+]);
+
+const bridgeSolRef = (agent: { readonly model?: string }, ref: ModelRef) =>
+  ref.provider === PROVIDER &&
+  ref.modelId === GATEWAY_MODELS.sol &&
+  (agent.model === undefined || agent.model === "sol")
+    ? { modelId: WORKSPACE_BRIDGE_SOL, provider: PROVIDER }
+    : ref;
+
+const bridgeRefuses = (ref: ModelRef) =>
+  ref.provider === PROVIDER &&
+  SOL_IDS.has(ref.modelId) &&
+  ref.modelId !== WORKSPACE_BRIDGE_SOL;
 
 const DEEPSEEK_PROVIDER = "opencode-go";
 
@@ -435,8 +460,13 @@ export const gatewayThinkerOptions = (
               return Option.none();
             }
 
-            const source = models.getModel(ref.provider, ref.modelId);
+            const bridged = bridgeSolRef(agent, ref);
+            const source = models.getModel(bridged.provider, bridged.modelId);
             const { workspace } = agent;
+
+            if (bridgeRefuses(bridged)) {
+              return Option.none();
+            }
 
             if (source === undefined || workspace === undefined) {
               return Option.none();
@@ -446,7 +476,7 @@ export const gatewayThinkerOptions = (
               WORKSPACE_TOOLS.some((name) => name === tool)
             );
 
-            const provider = `workspace-${encodeURIComponent(JSON.stringify([ref, workspace, tools]))}`;
+            const provider = `workspace-${encodeURIComponent(JSON.stringify([bridged, workspace, tools]))}`;
 
             const bridgeUrl = workspaceBridge.baseUrl.replace(
               /\/responses\/?$/u,
@@ -501,7 +531,7 @@ export const gatewayThinkerOptions = (
               })
             );
 
-            return Option.some({ modelId: ref.modelId, provider });
+            return Option.some({ modelId: bridged.modelId, provider });
           },
   };
 };

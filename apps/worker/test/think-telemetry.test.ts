@@ -74,9 +74,10 @@ it.live(
       );
 
       expect(status.default).toStrictEqual({
-        model: "gpt-6.1-sol",
-        review: "2026-11-15",
-        source: "THINK_DEFAULT in @mischief/thinking; design ledger 2026-10-16",
+        model: "gpt-6.2-sol",
+        review: "2027-01-11",
+        source:
+          "THINK_DEFAULT in @mischief/thinking; design ledger 2026-10-16; gpt-6.2-sol per Joel 2026-11-18",
         thinking: "medium",
       });
       expect(status.host).toStrictEqual({ model: "faux", wired: true });

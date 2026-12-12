@@ -20,6 +20,7 @@ const options = gatewayThinkerOptions(
 const ModelName = Schema.Literals([
   "gpt-6-luna",
   "gpt-6.1-sol",
+  "gpt-6.2-sol",
   "luna",
   "sol",
 ] satisfies (keyof typeof GATEWAY_MODELS)[]);
@@ -200,6 +201,8 @@ it.effect("luna at max and sol at medium pass", () =>
       ["luna", "max"],
       ["gpt-6-luna", "xhigh"],
       ["sol", "medium"],
+      ["sol", "max"],
+      ["gpt-6.1-sol", "off"],
     ] as const) {
       expect(
         Exit.isSuccess(yield* Effect.exit(validated(single(model, thinking))))
@@ -209,13 +212,27 @@ it.effect("luna at max and sol at medium pass", () =>
 );
 
 it.effect(
-  "a sol think at xhigh is refused with the levels sol sends and the models that send xhigh",
+  "a gpt-6.1-sol think at xhigh is refused with the levels gpt-6.1-sol sends and the models that send xhigh",
   () =>
-    Effect.gen(function* solXhigh() {
-      const refused = yield* Effect.flip(validated(single("sol", "xhigh")));
+    Effect.gen(function* pinnedXhigh() {
+      const refused = yield* Effect.flip(
+        validated(single("gpt-6.1-sol", "xhigh"))
+      );
 
       expect(refused.errors).toStrictEqual([
-        'work: this think asks model "sol" for thinking "xhigh", which "sol" does not declare, so the provider would silently get a lower level. "sol" declares: off, minimal, low, medium, high. Fix: set its agent.thinking to one of those, or set its agent.model to a model that declares "xhigh" (gpt-6-luna, luna)',
+        'work: this think asks model "gpt-6.1-sol" for thinking "xhigh", which "gpt-6.1-sol" does not declare, so the provider would silently get a lower level. "gpt-6.1-sol" declares: off, minimal, low, medium, high. Fix: set its agent.thinking to one of those, or set its agent.model to a model that declares "xhigh" (gpt-6-luna, gpt-6.2-sol, luna, sol)',
+      ]);
+    })
+);
+
+it.effect(
+  "a sol think at off is refused because gpt-6.2-sol declares no off",
+  () =>
+    Effect.gen(function* solOff() {
+      const refused = yield* Effect.flip(validated(single("sol", "off")));
+
+      expect(refused.errors).toStrictEqual([
+        'work: this think asks model "sol" for thinking "off", which "sol" does not declare, so the provider would silently get a lower level. "sol" declares: low, medium, high, xhigh, max. Fix: set its agent.thinking to one of those, or set its agent.model to a model that declares "off" (gpt-6-luna, gpt-6.1-sol, luna)',
       ]);
     })
 );

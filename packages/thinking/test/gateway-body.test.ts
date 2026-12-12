@@ -272,6 +272,27 @@ it.effect(
     })
 );
 
+it.effect(
+  "a sol think at minimal sends effort low and its receipt records low",
+  () =>
+    Effect.gen(function* solMinimal() {
+      const { bodies, fetch } = proxy();
+
+      const [thought] = yield* thinkAll(
+        [{ level: "minimal", model: "sol", run: "run-a" }],
+        fetch
+      );
+
+      expect(bodies.map(({ model, reasoning }) => [model, reasoning])).toEqual([
+        ["gpt-6.2-sol", { effort: "low" }],
+      ]);
+      expect(thought?.receipt).toMatchObject({
+        effective: { thinking: "low" },
+        requested: { model: "sol", thinking: "minimal" },
+      });
+    })
+);
+
 it("gpt-6.2-sol carries the cliproxy-codex catalog limits", () => {
   const model = gatewayThinkerOptions(
     () => Effect.succeed(new MemoryStorage()),

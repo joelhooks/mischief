@@ -6,6 +6,7 @@ import {
   Effect,
   Fiber,
   Layer,
+  Option,
   Predicate,
   Queue,
   Schedule,
@@ -24,12 +25,31 @@ const parentScript = new URL(
   import.meta.url
 ).pathname;
 
+const exitWithOwner = `const owner = Number(process.argv[1]); setInterval(() => { try { process.kill(owner, 0); } catch (error) { if (error.code !== "EPERM") process.exit(0); } }, 100);`;
+
+const descendantSource = `process.on("SIGTERM", () => {}); process.stdout.write("ready"); ${exitWithOwner}`;
+
 const stubbornSource = `
 import { spawn } from "node:child_process";
 process.on("SIGTERM", () => {});
-const descendant = spawn(process.execPath, ["-e", 'process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 1000);'], { stdio: ["ignore", "pipe", "ignore"] });
+const descendant = spawn(process.execPath, ["-e", ${JSON.stringify(descendantSource)}, "--", process.argv[1]], { stdio: ["ignore", "pipe", "ignore"] });
 descendant.stdout.once("data", () => {
   process.stdout.write(JSON.stringify({ type: "call", id: 1, name: "ready", input: { descendant: descendant.pid } }) + "\\n");
+});
+${exitWithOwner}
+`;
+
+const ownerSource = `
+import { spawn } from "node:child_process";
+const leader = spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(stubbornSource)}, "--", String(process.pid), process.argv[1]], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+let buffered = "";
+leader.stdout.on("data", (chunk) => {
+  buffered += chunk;
+  const end = buffered.indexOf("\\n");
+  if (end === -1) return;
+  leader.stdout.removeAllListeners("data");
+  const { input } = JSON.parse(buffered.slice(0, end));
+  process.stdout.write(leader.pid + " " + input.descendant + "\\n");
 });
 setInterval(() => {}, 1000);
 `;
@@ -56,6 +76,26 @@ const awaitDeath = (pid: number) =>
     })
   );
 
+const reapIfAlive = (pid: number) => {
+  if (isAlive(pid)) {
+    process.kill(pid, "SIGKILL");
+  }
+};
+
+const reapStarted = Effect.fnUntraced(function* reapStarted(
+  ...pids: readonly Deferred.Deferred<number>[]
+) {
+  for (const pid of pids) {
+    if (yield* Deferred.isDone(pid)) {
+      reapIfAlive(yield* Deferred.await(pid));
+    }
+  }
+});
+
+const decodePids = Schema.decodeUnknownEffect(
+  Schema.Tuple([Schema.FiniteFromString, Schema.FiniteFromString])
+);
+
 const markedSandboxes = Effect.fn("markedSandboxes")(function* markedSandboxes(
   marker: string
 ) {
@@ -76,62 +116,114 @@ const markedSandboxes = Effect.fn("markedSandboxes")(function* markedSandboxes(
 
 const Called = Schema.Struct({ descendant: Schema.Int });
 
-const escalation = Effect.fn("sandboxEscalation")(function* escalation(
-  close: "interrupt" | "scope"
-) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const marker = `sandbox-lifetime-${close}-${process.pid}`;
-  const sandboxPid = yield* Deferred.make<number>();
-  const descendantPid = yield* Deferred.make<number>();
+const escalation = Effect.fn("sandboxEscalation")(
+  function* escalation(close: "interrupt" | "scope") {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const marker = `sandbox-lifetime-${close}-${process.pid}`;
+    const sandboxPid = yield* Deferred.make<number>();
+    const descendantPid = yield* Deferred.make<number>();
 
-  const observed = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, {
-    ...spawner,
-    spawn: (command) =>
-      Predicate.isTagged(command, "StandardCommand")
-        ? spawner
-            .spawn(
-              ChildProcess.make(
-                command.command,
-                ["--input-type=module", "-e", stubbornSource, "--", marker],
-                command.options
+    yield* Effect.addFinalizer(() => reapStarted(sandboxPid, descendantPid));
+
+    const observed = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, {
+      ...spawner,
+      spawn: (command) =>
+        Predicate.isTagged(command, "StandardCommand")
+          ? spawner
+              .spawn(
+                ChildProcess.make(
+                  command.command,
+                  [
+                    "--input-type=module",
+                    "-e",
+                    stubbornSource,
+                    "--",
+                    String(process.pid),
+                    marker,
+                  ],
+                  command.options
+                )
               )
-            )
-            .pipe(
-              Effect.tap((handle) => Deferred.succeed(sandboxPid, handle.pid))
-            )
-        : Effect.die("Expected a standard sandbox command"),
-  });
+              .pipe(
+                Effect.tap((handle) => Deferred.succeed(sandboxPid, handle.pid))
+              )
+          : Effect.die("Expected a standard sandbox command"),
+    });
 
-  yield* Effect.scoped(
-    Effect.gen(function* closeOwningScope() {
-      const fiber = yield* Sandbox.use((sandbox) =>
-        sandbox.run("tools.ready({}); for (;;) {}", (_name, input) =>
-          Schema.decodeUnknownEffect(Called)(input).pipe(
-            Effect.flatMap(({ descendant }) =>
-              Deferred.succeed(descendantPid, descendant)
-            ),
-            Effect.as({ ok: true, value: null } as const),
-            Effect.orDie
+    yield* Effect.scoped(
+      Effect.gen(function* closeOwningScope() {
+        const fiber = yield* Sandbox.use((sandbox) =>
+          sandbox.run("tools.ready({}); for (;;) {}", (_name, input) =>
+            Schema.decodeUnknownEffect(Called)(input).pipe(
+              Effect.flatMap(({ descendant }) =>
+                Deferred.succeed(descendantPid, descendant)
+              ),
+              Effect.as({ ok: true, value: null } as const),
+              Effect.orDie
+            )
           )
-        )
-      ).pipe(Effect.forkScoped);
+        ).pipe(Effect.forkScoped);
 
-      yield* Deferred.await(descendantPid);
+        yield* Deferred.await(descendantPid);
 
-      if (close === "interrupt") {
-        yield* Fiber.interrupt(fiber);
-      }
-    })
-  ).pipe(
-    Effect.provide(
-      layerSubprocess({ timeout: "60 seconds" }).pipe(Layer.provide(observed))
-    )
-  );
+        if (close === "interrupt") {
+          yield* Fiber.interrupt(fiber);
+        }
+      })
+    ).pipe(
+      Effect.provide(
+        layerSubprocess({ timeout: "60 seconds" }).pipe(Layer.provide(observed))
+      )
+    );
 
-  yield* awaitDeath(yield* Deferred.await(sandboxPid));
-  yield* awaitDeath(yield* Deferred.await(descendantPid));
-  expect(yield* markedSandboxes(marker)).toEqual([]);
-}, Effect.provide(NodeServices.layer));
+    yield* awaitDeath(yield* Deferred.await(sandboxPid));
+    yield* awaitDeath(yield* Deferred.await(descendantPid));
+    expect(yield* markedSandboxes(marker)).toEqual([]);
+  },
+  Effect.scoped,
+  Effect.provide(NodeServices.layer)
+);
+
+const ownerDeath = Effect.fn("stubbornOwnerDeath")(
+  function* ownerDeath() {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const marker = `sandbox-lifetime-owner-${process.pid}`;
+
+    const owner = yield* spawner.spawn(
+      ChildProcess.make(process.execPath, [
+        "--input-type=module",
+        "-e",
+        ownerSource,
+        "--",
+        marker,
+      ])
+    );
+
+    const line = yield* owner.stdout.pipe(
+      Stream.decodeText,
+      Stream.splitLines,
+      Stream.runHead
+    );
+
+    const [leader, descendant] = yield* decodePids(
+      line.pipe(Option.getOrElse(() => "")).split(" ")
+    );
+
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        reapIfAlive(leader);
+        reapIfAlive(descendant);
+      })
+    );
+
+    yield* owner.kill({ killSignal: "SIGKILL" });
+    yield* Effect.all([awaitDeath(leader), awaitDeath(descendant)], {
+      concurrency: "unbounded",
+    }).pipe(Effect.timeout("5 seconds"));
+  },
+  Effect.scoped,
+  Effect.provide(NodeServices.layer)
+);
 
 interface RunnerExit {
   readonly code: number;
@@ -288,6 +380,11 @@ describe("sandbox lifetime", () => {
   );
   it.live("escalates interruption and kills resistant descendants", () =>
     escalation("interrupt")
+  );
+  it.live(
+    "its resistant fixtures exit when the test process dies",
+    () => ownerDeath(),
+    15_000
   );
   it.live(
     "bounds a busy loop after a capability reply",

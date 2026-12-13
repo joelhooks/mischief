@@ -76,20 +76,54 @@ const awaitDeath = (pid: number) =>
     })
   );
 
-const reapIfAlive = (pid: number) => {
-  if (isAlive(pid)) {
-    process.kill(pid, "SIGKILL");
+const Errno = Schema.Struct({ code: Schema.String });
+
+class ReapFailed extends Schema.TaggedError<
+  ReapFailed,
+  { readonly brand: unique symbol }
+>()("ReapFailed", { code: Schema.String, pid: Schema.Finite }) {}
+
+const reap = (pid: number) =>
+  Effect.try({
+    catch: (error) =>
+      new ReapFailed({
+        code: Schema.decodeUnknownOption(Errno)(error).pipe(
+          Option.match({ onNone: () => "unknown", onSome: ({ code }) => code })
+        ),
+        pid,
+      }),
+    try: () => {
+      process.kill(pid, "SIGKILL");
+    },
+  }).pipe(
+    Effect.catchIf(
+      (error) => error.code === "ESRCH",
+      () => Effect.void
+    )
+  );
+
+const reapEach = Effect.fnUntraced(function* reapEach(pids: readonly number[]) {
+  for (const pid of pids) {
+    yield* reap(pid).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning(`Could not reap test process ${pid}`, error)
+      )
+    );
   }
-};
+});
 
 const reapStarted = Effect.fnUntraced(function* reapStarted(
   ...pids: readonly Deferred.Deferred<number>[]
 ) {
+  const started: number[] = [];
+
   for (const pid of pids) {
     if (yield* Deferred.isDone(pid)) {
-      reapIfAlive(yield* Deferred.await(pid));
+      started.push(yield* Deferred.await(pid));
     }
   }
+
+  yield* reapEach(started);
 });
 
 const decodePids = Schema.decodeUnknownEffect(
@@ -209,12 +243,7 @@ const ownerDeath = Effect.fn("stubbornOwnerDeath")(
       line.pipe(Option.getOrElse(() => "")).split(" ")
     );
 
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        reapIfAlive(leader);
-        reapIfAlive(descendant);
-      })
-    );
+    yield* Effect.addFinalizer(() => reapEach([leader, descendant]));
 
     yield* owner.kill({ killSignal: "SIGKILL" });
     yield* Effect.all([awaitDeath(leader), awaitDeath(descendant)], {
@@ -313,13 +342,7 @@ const killedParent = Effect.fn("sandboxKilledParent")(
     expect(Number.isInteger(sandboxPid)).toBe(true);
     expect(lines.at(-1)).toBe("READY");
 
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        if (isAlive(sandboxPid)) {
-          process.kill(sandboxPid, "SIGKILL");
-        }
-      })
-    );
+    yield* Effect.addFinalizer(() => reapEach([sandboxPid]));
 
     yield* parent.kill({ killSignal: "SIGKILL" });
     yield* awaitDeath(sandboxPid);
@@ -380,6 +403,22 @@ describe("sandbox lifetime", () => {
   );
   it.live("escalates interruption and kills resistant descendants", () =>
     escalation("interrupt")
+  );
+  it.live("reaping a process that already exited succeeds", () =>
+    Effect.gen(function* reapExited() {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+      const pid = yield* Effect.scoped(
+        spawner.spawn(ChildProcess.make(process.execPath, ["-e", ""])).pipe(
+          Effect.tap((handle) => handle.exitCode),
+          Effect.map((handle) => handle.pid)
+        )
+      );
+
+      yield* awaitDeath(pid);
+      const exit = yield* Effect.exit(reap(pid));
+      expect(exit._tag).toBe("Success");
+    }).pipe(Effect.provide(NodeServices.layer))
   );
   it.live(
     "its resistant fixtures exit when the test process dies",

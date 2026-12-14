@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import type { Schema } from "effect";
 
+import { MAX_FLEET_BODY_BYTES } from "../src/fleet-body.js";
 import {
   FLEET_SCAN_LIMIT,
   fleetCredentialRefusal,
@@ -127,9 +128,42 @@ it("detects ordinary key armor and refuses paired armor beyond its parser bounds
       )
     )
   ).toBe(FLEET_SCAN_LIMIT);
+  expect(
+    fleetCredentialRefusal(body([], `${" ".repeat(32)}${"A".repeat(64)}`))
+  ).toBe(FLEET_SCAN_LIMIT);
   expect(fleetCredentialRefusal(body([], "A".repeat(16_385)))).toBe(
     FLEET_SCAN_LIMIT
   );
+});
+
+const encode = (text: string) => JSON.stringify({ docs: { brief: text } });
+
+it("bounds over-width armor below the candidate cap in an exact 1 MiB submission", () => {
+  const boundary = "-".repeat(5);
+  const label = `${"RSA ".repeat(32)}PRIVATE KEY`;
+
+  const candidate = [
+    `${boundary}BEGIN ${label}${boundary}`,
+    " ".repeat(3072),
+    `${boundary}END ${label}${boundary}`,
+    "",
+  ].join("\n");
+
+  const brief = candidate.repeat(255);
+
+  const body = encode(
+    brief.padEnd(
+      brief.length + MAX_FLEET_BODY_BYTES - encode(brief).length,
+      " "
+    )
+  );
+
+  expect(new TextEncoder().encode(body).byteLength).toBe(MAX_FLEET_BODY_BYTES);
+
+  const start = performance.now();
+
+  expect(fleetCredentialRefusal(body)).toBe(FLEET_SCAN_LIMIT);
+  expect(performance.now() - start).toBeLessThan(500);
 });
 
 it("refuses a submission with almost 1 MiB of BEGIN markers promptly", () => {

@@ -92684,7 +92684,7 @@ var SecretKind = Schema133.Literals([
 ]);
 var LEFT = String.raw`(?<![A-Za-z0-9_-])`;
 var RIGHT = String.raw`(?![A-Za-z0-9_-])`;
-var KEY_BODY = String.raw`(?=\s)(?:\s*[A-Za-z-]{1,64}:[^\n]{0,512}\n){0,16}(?:\s*[A-Za-z0-9+/=]){64,16384}\s*`;
+var KEY_BODY = String.raw`(?=\s)(?:\s{0,8}[A-Za-z-]{1,64}:[^\n]{0,512}\n){0,16}(?:\s{0,8}[A-Za-z0-9+/=]){64,16384}\s{0,8}`;
 var pattern = (kind, source) => ({
   kind,
   matches: (text) => source.test(text)
@@ -92734,7 +92734,7 @@ var jwkPrivate = (text) => Arr2.some(
 );
 var ARMOR = "-".repeat(5);
 var PRIVATE_KEY = ["PRIVATE", "KEY"].join(" ");
-var ARMOR_LABEL = String.raw`(?<label>(?:[A-Z0-9]+ )*${PRIVATE_KEY}(?: BLOCK)?)`;
+var ARMOR_LABEL = String.raw`(?<label>(?=[A-Z0-9 ]{1,64}${ARMOR})[A-Z0-9 ]{0,53}${PRIVATE_KEY}(?: BLOCK){0,1})`;
 var ARMOR_START = `${ARMOR}BEGIN `;
 var ARMOR_HEADER = `${ARMOR_START}${ARMOR_LABEL}${ARMOR}`;
 var MAX_ARMOR_CANDIDATES = 256;
@@ -92855,27 +92855,20 @@ var scanArmor = (text, budget) => {
     }
     candidates.push(index3);
   }
-  const hasFooter = new RegExp(`${ARMOR}END ${ARMOR_LABEL}${ARMOR}`, "u");
-  if (candidates.length === 0 || !hasFooter.test(text)) {
+  if (candidates.length === 0 || !text.includes(`${ARMOR}END `) || !(text.includes(`${PRIVATE_KEY}${ARMOR}`) || text.includes(`${PRIVATE_KEY} BLOCK${ARMOR}`))) {
     return "clean";
   }
-  const header = new RegExp(ARMOR_HEADER, "uy");
   const key = new RegExp(
     String.raw`${ARMOR_HEADER}${KEY_BODY}${ARMOR}END \k<label>${ARMOR}`,
     "uy"
   );
   for (const index3 of candidates) {
-    header.lastIndex = index3;
-    if (!header.test(text)) {
-      continue;
-    }
     key.lastIndex = index3;
     if (key.test(text)) {
       return "found";
     }
-    return SCAN_LIMIT;
   }
-  return "clean";
+  return SCAN_LIMIT;
 };
 var credentialScan = () => {
   const budget = {

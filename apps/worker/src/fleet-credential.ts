@@ -24,7 +24,7 @@ const LEFT = String.raw`(?<![A-Za-z0-9_-])`;
 
 const RIGHT = String.raw`(?![A-Za-z0-9_-])`;
 
-const KEY_BODY = String.raw`(?=\s)(?:\s*[A-Za-z-]{1,64}:[^\n]{0,512}\n){0,16}(?:\s*[A-Za-z0-9+/=]){64,16384}\s*`;
+const KEY_BODY = String.raw`(?=\s)(?:\s{0,8}[A-Za-z-]{1,64}:[^\n]{0,512}\n){0,16}(?:\s{0,8}[A-Za-z0-9+/=]){64,16384}\s{0,8}`;
 
 const pattern = (kind: SecretKindValue, source: RegExp): Detector => ({
   kind,
@@ -109,7 +109,7 @@ const ARMOR = "-".repeat(5);
 
 const PRIVATE_KEY = ["PRIVATE", "KEY"].join(" ");
 
-const ARMOR_LABEL = String.raw`(?<label>(?:[A-Z0-9]+ )*${PRIVATE_KEY}(?: BLOCK)?)`;
+const ARMOR_LABEL = String.raw`(?<label>(?=[A-Z0-9 ]{1,64}${ARMOR})[A-Z0-9 ]{0,53}${PRIVATE_KEY}(?: BLOCK){0,1})`;
 
 const ARMOR_START = `${ARMOR}BEGIN `;
 
@@ -273,13 +273,16 @@ const scanArmor = (text: string, budget: { armor: number }) => {
     candidates.push(index);
   }
 
-  const hasFooter = new RegExp(`${ARMOR}END ${ARMOR_LABEL}${ARMOR}`, "u");
-
-  if (candidates.length === 0 || !hasFooter.test(text)) {
+  if (
+    candidates.length === 0 ||
+    !text.includes(`${ARMOR}END `) ||
+    !(
+      text.includes(`${PRIVATE_KEY}${ARMOR}`) ||
+      text.includes(`${PRIVATE_KEY} BLOCK${ARMOR}`)
+    )
+  ) {
     return "clean";
   }
-
-  const header = new RegExp(ARMOR_HEADER, "uy");
 
   const key = new RegExp(
     String.raw`${ARMOR_HEADER}${KEY_BODY}${ARMOR}END \k<label>${ARMOR}`,
@@ -287,22 +290,14 @@ const scanArmor = (text: string, budget: { armor: number }) => {
   );
 
   for (const index of candidates) {
-    header.lastIndex = index;
-
-    if (!header.test(text)) {
-      continue;
-    }
-
     key.lastIndex = index;
 
     if (key.test(text)) {
       return "found";
     }
-
-    return SCAN_LIMIT;
   }
 
-  return "clean";
+  return SCAN_LIMIT;
 };
 
 const credentialScan = () => {

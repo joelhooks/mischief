@@ -287,6 +287,16 @@ const admit = async (
       return { refusal: await refuseFleetReply(request, caller.success.iss) };
     }
 
+    const refusal = fleetCapabilityRefusal(
+      env.MISCHIEF_FLEET_DEFAULTS,
+      resolved.name,
+      capability
+    );
+
+    if (refusal !== null) {
+      return { refusal };
+    }
+
     if (fleetReachChecked(capability)) {
       submissionBody = await request.text();
 
@@ -300,16 +310,6 @@ const admit = async (
           ),
         };
       }
-    }
-
-    const refusal = fleetCapabilityRefusal(
-      env.MISCHIEF_FLEET_DEFAULTS,
-      resolved.name,
-      capability
-    );
-
-    if (refusal !== null) {
-      return { refusal };
     }
   }
 

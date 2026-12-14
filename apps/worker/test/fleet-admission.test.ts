@@ -2267,15 +2267,17 @@ it.live(
         docs: { brief: `Do not store ${credential}` },
       };
 
-      for (const [capability, payload] of [
-        ["submitPlan", carrying],
+      for (const [capability, payload, error] of [
+        ["submitPlan", carrying, "FleetSubmissionRefused"],
         [
           "reviseRun",
           { ...input, plan: { ...questionPlan, goal: credential } },
+          "NotGranted",
         ],
         [
           "createSchedule",
           { ...input, event: { data: [{ auth: credential }] } },
+          "NotGranted",
         ],
       ] as const) {
         const refusal = yield* postStored(world, capability, payload, caller);
@@ -2283,9 +2285,7 @@ it.live(
         expect(refusal).toMatchObject({
           status: 403,
           body: {
-            error: "FleetSubmissionRefused",
-            message:
-              "this brief carries a credential; pass its secret-store name instead",
+            error,
           },
         });
         expect(JSON.stringify(refusal.body)).not.toContain(credential);

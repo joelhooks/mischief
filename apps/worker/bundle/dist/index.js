@@ -94041,6 +94041,14 @@ var admit = async (request2, env, did2, callers, capability, background) => {
       fleetDecision(resolved.name, FLEET_REPLY_REFUSAL);
       return { refusal: await refuseFleetReply(request2, caller.success.iss) };
     }
+    const refusal3 = fleetCapabilityRefusal(
+      env.MISCHIEF_FLEET_DEFAULTS,
+      resolved.name,
+      capability
+    );
+    if (refusal3 !== null) {
+      return { refusal: refusal3 };
+    }
     if (fleetReachChecked(capability)) {
       submissionBody = await request2.text();
       const credentialRefusal = fleetCredentialRefusal(submissionBody);
@@ -94052,14 +94060,6 @@ var admit = async (request2, env, did2, callers, capability, background) => {
           )
         };
       }
-    }
-    const refusal3 = fleetCapabilityRefusal(
-      env.MISCHIEF_FLEET_DEFAULTS,
-      resolved.name,
-      capability
-    );
-    if (refusal3 !== null) {
-      return { refusal: refusal3 };
     }
   }
   return {

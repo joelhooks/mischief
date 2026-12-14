@@ -38,6 +38,7 @@ import { abortNotices } from "./abort-notices.js";
 import { withDeadline } from "./call-deadline.js";
 import type { CallerThinks } from "./caller-think-object.js";
 import { callerThinkPermit } from "./caller-think-permit.js";
+import { capacityObserver } from "./capacity-observer.js";
 import type { DeskWaker } from "./desk-waker-object.js";
 import {
   escalate,
@@ -136,7 +137,8 @@ const decodeHostJudge = Schema.decodeUnknownOption(JudgeModeSchema);
 
 const thinkerFor = (
   env: Env,
-  storageFor: Parameters<typeof fauxThinkerOptions>[0]
+  storageFor: Parameters<typeof fauxThinkerOptions>[0],
+  goFetch: typeof globalThis.fetch | undefined
 ) => {
   if (env.MISCHIEF_MODEL === "faux") {
     return piThinker(fauxThinkerOptions(storageFor));
@@ -145,15 +147,20 @@ const thinkerFor = (
   const key = env.MISCHIEF_CLIPROXY_KEY ?? "";
   const baseUrl = env.MISCHIEF_CLIPROXY_URL ?? "";
 
+  const deepseekGo = deepseekGoFrom(
+    env.MISCHIEF_OPENCODE_GO_URL,
+    env.MISCHIEF_OPENCODE_GO_KEY
+  );
+
   return env.MISCHIEF_MODEL === "cliproxy" && key !== "" && baseUrl !== ""
     ? piThinker(
         gatewayThinkerOptions(storageFor, {
           apiKey: Redacted.make(key),
           baseUrl,
-          deepseekGo: deepseekGoFrom(
-            env.MISCHIEF_OPENCODE_GO_URL,
-            env.MISCHIEF_OPENCODE_GO_KEY
-          ),
+          deepseekGo:
+            deepseekGo === undefined
+              ? undefined
+              : { ...deepseekGo, fetch: goFetch },
           opusBridge: opusBridgeFrom(
             env.MISCHIEF_OPUS_BRIDGE_URL,
             env.MISCHIEF_OPUS_BRIDGE_KEY
@@ -214,7 +221,9 @@ export class PlanRun extends DurableObject<Env> {
         },
       });
 
-    const thinker = thinkerFor(env, storageFor);
+    const capacity = capacityObserver(ctx, env);
+
+    const thinker = thinkerFor(env, storageFor, capacity.goFetch);
 
     const shareObject = () =>
       objectOf(ctx.storage).pipe(
@@ -251,7 +260,7 @@ export class PlanRun extends DurableObject<Env> {
 
             const { caller, name, share } = object.value;
 
-            return yield* Effect.tryPromise(
+            const permit = yield* Effect.tryPromise(
               async () =>
                 await share.acquire(
                   caller,
@@ -268,6 +277,12 @@ export class PlanRun extends DurableObject<Env> {
                 )
               )
             );
+
+            if (permit.acquired) {
+              capacity.started(caller, id, permit.expires);
+            }
+
+            return permit;
           });
         },
         durationMs: THINK_STREAM_TIMEOUT_MS,
@@ -277,8 +292,9 @@ export class PlanRun extends DurableObject<Env> {
               Effect.logWarning(
                 `caller think lease ${id} has no caller object and will expire`
               ),
-            onSome: ({ share }) =>
+            onSome: ({ caller, share }) =>
               Effect.tryPromise(async () => {
+                capacity.stopped(caller, id);
                 await share.release(id);
               }).pipe(
                 withDeadline("CallerThinks.release"),

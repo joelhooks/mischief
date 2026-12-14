@@ -38,6 +38,13 @@ export const callerThinkHost = (ports: {
       };
     }
   ),
+  observe: Effect.fn("callerThinkHost.observe")(function* observeCapacity(
+    record: (now: number) => void
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    yield* ports.arm(now + CALLER_RETRY_MS);
+    record(now);
+  }),
   alarm: Effect.fn("callerThinkHost.alarm")(function* deliverCallerNotice() {
     const now = yield* Clock.currentTimeMillis;
     yield* ports.arm(now + CALLER_RETRY_MS);

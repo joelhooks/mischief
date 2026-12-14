@@ -14,6 +14,8 @@ import { nameFor } from "./fleet-names.js";
 import type { Env } from "./plan-run-object.js";
 import { POSTBOX_NAME } from "./postbox-object.js";
 
+const LEASE_TTL_MS = THINK_STREAM_TIMEOUT_MS + 60_000;
+
 export class CallerThinks extends DurableObject<Env> {
   private readonly ledger;
   private readonly host;
@@ -60,7 +62,7 @@ export class CallerThinks extends DurableObject<Env> {
           notice.text
         ),
       share: configured.success,
-      ttlMs: THINK_STREAM_TIMEOUT_MS + 60_000,
+      ttlMs: LEASE_TTL_MS,
     });
   }
 
@@ -81,6 +83,28 @@ export class CallerThinks extends DurableObject<Env> {
         objectName,
         share,
         to: [...Option.toArray(nameFor(caller)), "pi-durable/desk"],
+      })
+    );
+  }
+
+  async observeProject(project: string, id: string, expires: number) {
+    await Effect.runPromise(
+      this.host.observe((now) => {
+        this.ledger.observeProject({
+          project,
+          id,
+          expires,
+          now,
+          ttlMs: LEASE_TTL_MS,
+        });
+      })
+    );
+  }
+
+  async observeGo(kind: "request" | "limited") {
+    await Effect.runPromise(
+      this.host.observe((now) => {
+        this.ledger.observeGo(kind, now);
       })
     );
   }

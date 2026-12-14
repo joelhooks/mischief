@@ -217,6 +217,26 @@ const admit = async (
   }
 
   if (
+    caller.success.iss === LOOKUP_OPERATOR_DID &&
+    lookupEvidenceConfigured(env)
+  ) {
+    return { refusal: ordinaryAuthRequired(did, capability) };
+  }
+
+  if (!staticRoutes.has(capability)) {
+    return {
+      refusal: Response.json(
+        {
+          error: "UnknownCapability",
+          message:
+            "This Mischief lxm is not registered. Choose a capability from /openapi.json and retry with a fresh token signed for it.",
+        },
+        { status: 404 }
+      ),
+    };
+  }
+
+  if (
     callers.some(
       ({ id, mischief }) =>
         id === caller.success.iss &&
@@ -234,13 +254,6 @@ const admit = async (
         { status: 403 }
       ),
     };
-  }
-
-  if (
-    caller.success.iss === LOOKUP_OPERATOR_DID &&
-    lookupEvidenceConfigured(env)
-  ) {
-    return { refusal: ordinaryAuthRequired(did, capability) };
   }
 
   if (resolved !== undefined) {

@@ -633,6 +633,12 @@ it.live(
         expect(refused.body).toMatchObject({ error: "NotGranted" });
       }
 
+      for (const caller of [listed, worker]) {
+        expect(
+          yield* postStored(world, "notRegistered", { runId: "unused" }, caller)
+        ).toMatchObject({ status: 404, body: { error: "UnknownCapability" } });
+      }
+
       const runId = "fleet-owner-run";
       expect(
         (yield* post(

@@ -161,17 +161,22 @@ it.live(
 
       expect(wake.status, JSON.stringify(wake.body)).toBe(200);
 
-      for (const route of [
-        "planRun",
-        "submitPlan",
-        "spawnPeon",
-        "unknownCapability",
-      ]) {
+      for (const route of ["submitPlan", "spawnPeon"]) {
         const response = yield* countedPost(world, route, operator);
 
         expect(response.headers["x-test-plan-run-calls"]).toBe("0");
         expect(response.status).toBe(403);
         expect(yield* response.json).toMatchObject({ error: "NotGranted" });
+      }
+
+      for (const route of ["planRun", "unknownCapability"]) {
+        const response = yield* countedPost(world, route, operator);
+
+        expect(response.headers["x-test-plan-run-calls"]).toBe("0");
+        expect(response.status).toBe(404);
+        expect(yield* response.json).toMatchObject({
+          error: "UnknownCapability",
+        });
       }
 
       const operatorOpenApi = yield* bearer(operator, "openApi");

@@ -4,6 +4,7 @@ import { staticResolver } from "@rat-king/mailbox-client/auth";
 import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 
+import { callerThinksFrom, FLEET_CALLER_THINKS_VAR } from "./caller-thinks.js";
 import { serveDeskWake } from "./desk-waker-http.js";
 import { fleetBodyTooLarge, readFleetBody } from "./fleet-body.js";
 import {
@@ -24,7 +25,7 @@ import { tokenDigestOf } from "./fleet-lookup-evidence.js";
 import { markFleetMail, submissionReachReason } from "./fleet-mail-policy.js";
 import {
   fleetPlanRefusal,
-  sandboxTemplateRefusal,
+  SANDBOX_TEMPLATE_REASON,
 } from "./fleet-plan-policy.js";
 import { fleetResolver } from "./fleet-resolver.js";
 import type { ResolvedFleetPeer } from "./fleet-resolver.js";
@@ -94,30 +95,24 @@ const fleetDecision = (name: string, reason?: string) => {
 const FLEET_REPLY_REFUSAL =
   "Fleet callers cannot use deliverReply. Send the signed reply through Mischief's Rat King Postbox.";
 
-const refuseFleetReply = async (body: string, issuer: string) =>
-  await auditPublicReply(
-    "deliverReply",
-    issuer,
-    body,
-    Response.json(
-      { error: "NotGranted", message: FLEET_REPLY_REFUSAL },
-      { status: 403 }
-    ),
-    FLEET_REPLY_REFUSAL
-  );
+const fleetDenialMessage = (capability: string) => {
+  if (capability === "deliverReply") {
+    return FLEET_REPLY_REFUSAL;
+  }
+
+  if (staticRoutes.get(capability) === "peon") {
+    return SANDBOX_TEMPLATE_REASON;
+  }
+
+  return "Fleet defaults do not grant this capability. Use an allowed capability or ask the Mischief desk for an explicit caller grant, then retry with a fresh signed request.";
+};
 
 const fleetCapabilityRefusal = (
-  config: string | undefined,
+  env: LookupEvidenceEnv,
   name: string,
   capability: string
 ) => {
-  if (staticRoutes.get(capability) === "peon") {
-    fleetDecision(name, "sandbox templates are desk-only");
-
-    return sandboxTemplateRefusal();
-  }
-
-  const grants = fleetGrants(config, name);
+  const grants = fleetGrants(env.MISCHIEF_FLEET_DEFAULTS, name);
 
   if (Option.isNone(grants)) {
     fleetDecision(name, "invalid defaults");
@@ -137,10 +132,27 @@ const fleetCapabilityRefusal = (
     return Response.json(
       {
         error: "NotGranted",
-        message:
-          "Fleet defaults do not grant this capability. Use an allowed capability or ask the Mischief desk for an explicit caller grant, then retry with a fresh signed request.",
+        message: fleetDenialMessage(capability),
       },
       { status: 403 }
+    );
+  }
+
+  const share = callerThinksFrom(
+    env.MISCHIEF_FLEET_CALLER_THINKS,
+    FLEET_CALLER_THINKS_VAR
+  );
+
+  if (Result.isFailure(share)) {
+    fleetDecision(name, "invalid directory think share");
+
+    return Response.json(
+      {
+        error: "InvalidFleetCallerShare",
+        message:
+          "MISCHIEF_FLEET_CALLER_THINKS must be a positive whole number. Ask the Mischief desk to set it to 8 or leave it unset, then retry with a fresh signed request.",
+      },
+      { status: 503 }
     );
   }
 
@@ -172,31 +184,29 @@ const fleetReachChecked = (capability: string) =>
 
 const directoryBody = async (
   request: Request,
-  config: string | undefined,
+  env: LookupEvidenceEnv,
   name: string,
   capability: string,
   issuer: string
 ) => {
-  const publicReply = capability === "deliverReply";
-
-  const refusal = publicReply
-    ? null
-    : fleetCapabilityRefusal(config, name, capability);
+  const refusal = fleetCapabilityRefusal(env, name, capability);
 
   if (refusal !== null) {
-    return { refusal };
+    return {
+      refusal: await auditPublicReply(
+        capability,
+        issuer,
+        "",
+        refusal,
+        fleetDenialMessage(capability)
+      ),
+    };
   }
 
   const body = await readFleetBody(request);
 
   if (body === null) {
     return { refusal: fleetBodyTooLarge() };
-  }
-
-  if (publicReply) {
-    fleetDecision(name, FLEET_REPLY_REFUSAL);
-
-    return { refusal: await refuseFleetReply(body, issuer) };
   }
 
   const credentialRefusal = fleetReachChecked(capability)
@@ -338,7 +348,7 @@ const admit = async (
 
     const checked = await directoryBody(
       request,
-      env.MISCHIEF_FLEET_DEFAULTS,
+      env,
       resolved.name,
       capability,
       caller.success.iss

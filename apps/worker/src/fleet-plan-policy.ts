@@ -5,12 +5,14 @@ const SubmissionPlan = Schema.fromJsonString(
   Schema.Struct({ plan: Schema.Json })
 );
 
-export const sandboxTemplateRefusal = () =>
+export const SANDBOX_TEMPLATE_REASON =
+  "sandbox templates are desk-only until the sandbox fence review; ask your desk";
+
+const sandboxTemplateRefusal = () =>
   Response.json(
     {
       error: "SandboxTemplatesDeskOnly",
-      message:
-        "sandbox templates are desk-only until the sandbox fence review; ask your desk",
+      message: SANDBOX_TEMPLATE_REASON,
     },
     { status: 403 }
   );

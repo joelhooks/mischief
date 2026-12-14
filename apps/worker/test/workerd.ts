@@ -111,6 +111,7 @@ const configOf = (
   watchMail: { readonly port: number; readonly identity: string } | undefined,
   fleetAdmission: "on" | "off" | undefined,
   fleetDefaults: string | undefined,
+  fleetCallerThinks: string | undefined,
   holdAlarmTo: string | undefined,
   admissionReservedNames: string | undefined,
   deskWakeSender: string | undefined,
@@ -156,6 +157,7 @@ const worker :Workerd.Worker = (
     (name = "CALLER_THINKS", durableObjectNamespace = "CallerThinks"),
     ${fleetAdmission === undefined ? "" : `(name = "FLEET_DIRECTORY", durableObjectNamespace = "FleetDirectory"), (name = "MISCHIEF_FLEET_ADMISSION", text = "${fleetAdmission}"),`}
     ${fleetDefaults === undefined ? "" : `(name = "MISCHIEF_FLEET_DEFAULTS", text = ${JSON.stringify(fleetDefaults)}),`}
+    ${textBinding("MISCHIEF_FLEET_CALLER_THINKS", fleetCallerThinks)}
     ${textBinding("MISCHIEF_ADMISSION_RESERVED_NAMES", admissionReservedNames)}
     ${holdAlarmTo === undefined ? "" : `(name = "MISCHIEF_HOLD_ALARM_TO", text = ${JSON.stringify(holdAlarmTo)}),`}
     ${watchOwners === undefined ? "" : '(name = "WATCH", durableObjectNamespace = "WatchObject"), (name = "MISCHIEF_WATCH_HTTP_HOSTS", text = "checks.example.invalid"),'}
@@ -228,6 +230,7 @@ export const prepare = (
       | undefined;
     readonly fleetAdmission?: "on" | "off";
     readonly fleetDefaults?: string;
+    readonly fleetCallerThinks?: string;
     readonly holdAlarmTo?: string;
     readonly admissionReservedNames?: string;
     readonly deskWakeSender?: string;
@@ -285,6 +288,7 @@ export const prepare = (
         options.watchMail,
         options.fleetAdmission,
         options.fleetDefaults,
+        options.fleetCallerThinks,
         options.holdAlarmTo,
         options.admissionReservedNames,
         options.deskWakeSender,

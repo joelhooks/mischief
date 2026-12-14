@@ -35,6 +35,7 @@ import {
 import { FLEET_MAIL_HEADER } from "../src/fleet-mail-policy.js";
 import { GET_PEER, RESOLVE_NAME } from "../src/fleet-peer.js";
 import { OBJECT_HEADER } from "../src/postbox-mail.js";
+import { staticRoutes } from "../src/static-routes.js";
 import cutover from "./fixtures/rat-king-cutover.json" with { type: "json" };
 import {
   bearer,
@@ -2429,7 +2430,11 @@ it.live(
 
       expect(yield* postStored(world, "spawnPeon", {}, caller)).toMatchObject({
         status: 403,
-        body: { error: "SandboxTemplatesDeskOnly" },
+        body: {
+          error: "NotGranted",
+          message:
+            "sandbox templates are desk-only until the sandbox fence review; ask your desk",
+        },
       });
       expect(
         yield* post(world, "submitPlan", { runId, plan }, caller)
@@ -2558,13 +2563,15 @@ it.live(
 );
 
 it.live(
-  "a refused fleet reply uses the public reply audit with a reason and no reply text",
+  "every ungranted static route, including public replies, refuses before reading a directory caller's body",
   () =>
     Effect.gen(function* replyAudit() {
       const caller = yield* freshCaller("example.worker.pi");
       const mail = yield* mailboxFixture([caller]);
+      const bundle = yield* mailPolicyBundle;
 
       const world = yield* prepare(30_000, [], undefined, {
+        bundle,
         fleetAdmission: "on",
         watchMail: mail,
       });
@@ -2572,18 +2579,36 @@ it.live(
       const logs: string[] = [];
       yield* start(world, logs);
 
-      const refused = yield* postStored(
-        world,
-        "deliverReply",
-        {
-          body: "audit fixture private content",
-          from: "shadow/judge",
-          replyTo: "audit-run/judge#1",
-        },
-        caller
-      );
+      const granted = new Set([
+        "submitPlan",
+        "inspectRun",
+        "abortRun",
+        "readRun",
+      ]);
 
-      expect(refused.status).toBe(403);
+      for (const capability of staticRoutes.keys()) {
+        if (granted.has(capability)) {
+          continue;
+        }
+
+        const token = yield* bearer(caller, capability);
+
+        const refused = yield* postAs(
+          world,
+          `test/body/${capability}`,
+          {
+            body: "audit fixture private content",
+            from: "shadow/judge",
+            replyTo: "audit-run/judge#1",
+          },
+          token
+        );
+
+        expect(refused, capability).toMatchObject({
+          status: 403,
+          body: { bodyUsed: false, result: { error: "NotGranted" } },
+        });
+      }
 
       const audit = logs
         .join("")
@@ -2595,9 +2620,39 @@ it.live(
         '"reason":"Fleet callers cannot use deliverReply.'
       );
       expect(audit).toContain('"result":"refused"');
-      expect(audit).toContain('"runId":"audit-run"');
-      expect(audit).toContain('"comparison":"mismatch"');
+      expect(audit).not.toContain('"runId":"audit-run"');
       expect(logs.join("")).not.toContain("audit fixture private content");
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "a malformed directory think share refuses granted requests before reading their bodies",
+  () =>
+    Effect.gen(function* invalidShare() {
+      const caller = yield* freshCaller("example.bad-share.pi");
+      const mail = yield* mailboxFixture([caller]);
+      const bundle = yield* mailPolicyBundle;
+
+      const world = yield* prepare(30_000, [], undefined, {
+        bundle,
+        fleetAdmission: "on",
+        fleetCallerThinks: "0",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+
+      const body = { plan: questionPlan, runId: "invalid-share" };
+      const token = yield* bearer(caller, "submitPlan");
+
+      expect(
+        yield* postAs(world, "test/body/submitPlan", body, token)
+      ).toMatchObject({
+        status: 503,
+        body: { bodyUsed: false, result: { error: "InvalidFleetCallerShare" } },
+      });
+      expect((yield* postStored(world, "submitPlan", body)).status).toBe(200);
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
 );

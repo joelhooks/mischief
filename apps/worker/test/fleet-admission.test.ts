@@ -5,6 +5,7 @@ import type { ServerResponse } from "node:http";
 
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
+import { UnknownRun } from "@mischief/core";
 import {
   authenticateClaims,
   base64url,
@@ -2417,6 +2418,92 @@ it.live(
       ).toMatchObject({
         status: 200,
         body: { status: "done" },
+      });
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "directory callers in the same project cannot inspect, read or abort each other's runs",
+  () =>
+    Effect.gen(function* isolatedRuns() {
+      const owner = yield* freshCaller("example.owner-a.pi");
+      const other = yield* freshCaller("example.owner-b.pi");
+      const mail = yield* mailboxFixture([owner, other]);
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+
+      const runId = "same-run-id";
+      const original = { ...questionPlan, goal: "Owner A only" };
+
+      expect(
+        yield* post(
+          world,
+          "submitPlan",
+          {
+            runId,
+            plan: original,
+            docs: { brief: "Owner A only" },
+          },
+          owner
+        )
+      ).toMatchObject({ status: 200, body: { status: "waiting-for-joel" } });
+
+      const missing = yield* Schema.encodeEffect(UnknownRun)(
+        new UnknownRun({ runId })
+      );
+
+      for (const capability of ["inspectRun", "readRun", "abortRun"]) {
+        expect(
+          yield* postStored(world, capability, { runId }, other)
+        ).toMatchObject({
+          status: 422,
+          body: missing,
+        });
+      }
+
+      const collision = { ...questionPlan, goal: "Owner B only" };
+
+      expect(
+        yield* post(
+          world,
+          "submitPlan",
+          {
+            runId,
+            plan: collision,
+            docs: { brief: "Owner B only" },
+          },
+          other
+        )
+      ).toMatchObject({ status: 200, body: { status: "waiting-for-joel" } });
+      expect(
+        yield* postStored(world, "readRun", { runId }, other)
+      ).toMatchObject({
+        status: 200,
+        body: { plan: { goal: "Owner B only" } },
+      });
+      expect(
+        yield* postStored(world, "abortRun", { runId }, other)
+      ).toMatchObject({
+        status: 200,
+        body: { status: "aborted" },
+      });
+      expect(
+        yield* postStored(world, "readRun", { runId }, owner)
+      ).toMatchObject({
+        status: 200,
+        body: { plan: { goal: "Owner A only" } },
+      });
+      expect(
+        yield* postStored(world, "inspectRun", { runId }, owner)
+      ).toMatchObject({
+        status: 200,
+        body: { docs: { brief: "Owner A only" }, status: "waiting-for-joel" },
       });
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000

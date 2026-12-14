@@ -90755,7 +90755,7 @@ var after = async (previous2, task) => {
   await observe(task);
 };
 var capacityObserver = (ctx, env) => {
-  const enabled = env.MISCHIEF_FLEET_ADMISSION === "on";
+  const projectEnabled = env.MISCHIEF_FLEET_ADMISSION === "on";
   let project;
   let provider2;
   let projectUpdates = Promise.resolve();
@@ -90774,15 +90774,13 @@ var capacityObserver = (ctx, env) => {
     };
   };
   const observeGo = (kind) => {
-    if (enabled) {
-      ctx.waitUntil(
-        // @effect-diagnostics-next-line asyncFunction:off -- Durable Object RPC uses Promise APIs.
-        observe(async () => {
-          provider2 ??= env.CALLER_THINKS.getByName("capacity:opencode-go");
-          await provider2.observeGo(kind);
-        })
-      );
-    }
+    ctx.waitUntil(
+      // @effect-diagnostics-next-line asyncFunction:off -- Durable Object RPC uses Promise APIs.
+      observe(async () => {
+        provider2 ??= env.CALLER_THINKS.getByName("capacity:opencode-go");
+        await provider2.observeGo(kind);
+      })
+    );
   };
   const goFetch2 = async (input, init) => {
     observeGo("request");
@@ -90793,9 +90791,9 @@ var capacityObserver = (ctx, env) => {
     return response;
   };
   return {
-    goFetch: enabled ? goFetch2 : void 0,
+    goFetch: goFetch2,
     started: (caller, id, expires) => {
-      if (enabled) {
+      if (projectEnabled) {
         projectUpdate(async () => {
           const target = projectOf(caller);
           if (target !== null) {
@@ -90809,7 +90807,7 @@ var capacityObserver = (ctx, env) => {
       }
     },
     stopped: (caller, id) => {
-      if (enabled) {
+      if (projectEnabled) {
         projectUpdate(async () => {
           const target = projectOf(caller);
           if (target !== null) {

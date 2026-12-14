@@ -25,7 +25,7 @@ const after = async (previous: Promise<void>, task: () => Promise<void>) => {
 };
 
 export const capacityObserver = (ctx: DurableObjectState, env: Env) => {
-  const enabled = env.MISCHIEF_FLEET_ADMISSION === "on";
+  const projectEnabled = env.MISCHIEF_FLEET_ADMISSION === "on";
 
   let project:
     | { readonly name: string; readonly stub: DurableObjectStub<CallerThinks> }
@@ -53,15 +53,13 @@ export const capacityObserver = (ctx: DurableObjectState, env: Env) => {
   };
 
   const observeGo = (kind: "request" | "limited") => {
-    if (enabled) {
-      ctx.waitUntil(
-        // @effect-diagnostics-next-line asyncFunction:off -- Durable Object RPC uses Promise APIs.
-        observe(async () => {
-          provider ??= env.CALLER_THINKS.getByName("capacity:opencode-go");
-          await provider.observeGo(kind);
-        })
-      );
-    }
+    ctx.waitUntil(
+      // @effect-diagnostics-next-line asyncFunction:off -- Durable Object RPC uses Promise APIs.
+      observe(async () => {
+        provider ??= env.CALLER_THINKS.getByName("capacity:opencode-go");
+        await provider.observeGo(kind);
+      })
+    );
   };
 
   // @effect-diagnostics-next-line asyncFunction:off -- the provider expects a native fetch implementation.
@@ -79,9 +77,9 @@ export const capacityObserver = (ctx: DurableObjectState, env: Env) => {
   };
 
   return {
-    goFetch: enabled ? goFetch : undefined,
+    goFetch,
     started: (caller: string, id: string, expires: number) => {
-      if (enabled) {
+      if (projectEnabled) {
         // @effect-diagnostics-next-line asyncFunction:off -- Durable Object RPC uses Promise APIs.
         projectUpdate(async () => {
           const target = projectOf(caller);
@@ -97,7 +95,7 @@ export const capacityObserver = (ctx: DurableObjectState, env: Env) => {
       }
     },
     stopped: (caller: string, id: string) => {
-      if (enabled) {
+      if (projectEnabled) {
         // @effect-diagnostics-next-line asyncFunction:off -- Durable Object RPC uses Promise APIs.
         projectUpdate(async () => {
           const target = projectOf(caller);

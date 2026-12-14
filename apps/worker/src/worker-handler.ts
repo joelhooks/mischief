@@ -5,6 +5,7 @@ import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 
 import { serveDeskWake } from "./desk-waker-http.js";
+import { fleetCredentialRefusal } from "./fleet-credential.js";
 import { fleetGrants } from "./fleet-defaults.js";
 import {
   fleetEvidenceNames,
@@ -150,6 +151,11 @@ const ordinaryAuthRequired = (did: string, capability: string) => {
   );
 };
 
+const fleetReachChecked = (capability: string) =>
+  capability === "submitPlan" ||
+  capability === "createSchedule" ||
+  capability === "reviseRun";
+
 const admit = async (
   request: Request,
   env: LookupEvidenceEnv,
@@ -256,6 +262,8 @@ const admit = async (
     };
   }
 
+  let submissionBody: string | undefined;
+
   if (resolved !== undefined) {
     try {
       await resolved.confirmKey?.();
@@ -269,6 +277,21 @@ const admit = async (
       return { refusal: await refuseFleetReply(request, caller.success.iss) };
     }
 
+    if (fleetReachChecked(capability)) {
+      submissionBody = await request.text();
+
+      const credentialRefusal = fleetCredentialRefusal(submissionBody);
+
+      if (credentialRefusal !== undefined) {
+        return {
+          refusal: Response.json(
+            { error: "FleetSubmissionRefused", message: credentialRefusal },
+            { status: 403 }
+          ),
+        };
+      }
+    }
+
     const refusal = fleetCapabilityRefusal(
       env.MISCHIEF_FLEET_DEFAULTS,
       resolved.name,
@@ -280,13 +303,12 @@ const admit = async (
     }
   }
 
-  return { fleetName, issuer: caller.success.iss };
+  return {
+    body: async () => submissionBody ?? (await request.text()),
+    fleetName,
+    issuer: caller.success.iss,
+  };
 };
-
-const fleetReachChecked = (capability: string) =>
-  capability === "submitPlan" ||
-  capability === "createSchedule" ||
-  capability === "reviseRun";
 
 const requestBodyRefusal = (
   capability: string,
@@ -446,7 +468,7 @@ export default {
       }
     }
 
-    const body = await request.text();
+    const body = await admission.body();
     const fleetMail = fleetName !== undefined;
 
     const refusal = requestBodyRefusal(

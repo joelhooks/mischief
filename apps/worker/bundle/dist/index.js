@@ -3295,8 +3295,8 @@ function getBrowserInfo() {
     { key: "firefox", pattern: /Firefox(?:\W+(\d+)\.(\d+)(?:\.(\d+))?)?/ },
     { key: "safari", pattern: /(?:Version\W+(\d+)\.(\d+)(?:\.(\d+))?)?(?:\W+Mobile\S*)?\W+Safari/ }
   ];
-  for (const { key, pattern } of browserPatterns) {
-    const match = pattern.exec(navigator.userAgent);
+  for (const { key, pattern: pattern2 } of browserPatterns) {
+    const match = pattern2.exec(navigator.userAgent);
     if (match) {
       const major = match[1] || 0;
       const minor = match[2] || 0;
@@ -25745,9 +25745,9 @@ var require_createActor_25900f76_cjs = __commonJS({
         return false;
       }
       const event = timer.event;
-      const pattern = key.event;
-      for (const field in pattern) {
-        if (event[field] !== pattern[field]) {
+      const pattern2 = key.event;
+      for (const field in pattern2) {
+        if (event[field] !== pattern2[field]) {
           return false;
         }
       }
@@ -29456,8 +29456,8 @@ var require_createActor_25900f76_cjs = __commonJS({
         return keys.length === Object.keys(candidate).length && keys.every((key) => Object.is(event[key], candidate[key]));
       }) === index3);
     }
-    function matchesEvent(event, pattern) {
-      return Object.entries(pattern).every(([key, value]) => Object.is(event[key], value));
+    function matchesEvent(event, pattern2) {
+      return Object.entries(pattern2).every(([key, value]) => Object.is(event[key], value));
     }
     function matchesEventDescriptor(eventType, descriptor) {
       if (descriptor === eventType) {
@@ -37993,8 +37993,8 @@ function UnionOptions(type) {
 }
 
 // ../../node_modules/.pnpm/typebox@1.3.27/node_modules/typebox/build/type/engine/patterns/pattern.mjs
-function ParsePatternIntoTypes(pattern) {
-  const parsed = Pattern(pattern);
+function ParsePatternIntoTypes(pattern2) {
+  const parsed = Pattern(pattern2);
   const result = guard_exports.IsEqual(parsed.length, 2) ? parsed[0] : [];
   return result;
 }
@@ -38019,8 +38019,8 @@ function IsTemplateLiteralFinite(types2) {
 }
 
 // ../../node_modules/.pnpm/typebox@1.3.27/node_modules/typebox/build/type/engine/template_literal/create.mjs
-function TemplateLiteralCreate(pattern) {
-  return memory_exports.Create({ ["~kind"]: "TemplateLiteral" }, { type: "string", pattern }, {});
+function TemplateLiteralCreate(pattern2) {
+  return memory_exports.Create({ ["~kind"]: "TemplateLiteral" }, { type: "string", pattern: pattern2 }, {});
 }
 
 // ../../node_modules/.pnpm/typebox@1.3.27/node_modules/typebox/build/type/engine/template_literal/decode.mjs
@@ -38055,13 +38055,13 @@ function DecodeTypes(types2) {
     guard_exports.IsEqual(types2.length, 1) && IsLiteral(types2[0]) ? types2[0] : DecodeTypesAsUnion(types2)
   );
 }
-function TemplateLiteralDecodeUnsafe(pattern) {
-  const types2 = ParsePatternIntoTypes(pattern);
-  const result = guard_exports.IsEqual(types2.length, 0) ? String2() : IsTemplateLiteralFinite(types2) ? DecodeTypes(types2) : TemplateLiteralCreate(pattern);
+function TemplateLiteralDecodeUnsafe(pattern2) {
+  const types2 = ParsePatternIntoTypes(pattern2);
+  const result = guard_exports.IsEqual(types2.length, 0) ? String2() : IsTemplateLiteralFinite(types2) ? DecodeTypes(types2) : TemplateLiteralCreate(pattern2);
   return result;
 }
-function TemplateLiteralDecode(pattern) {
-  const decoded = TemplateLiteralDecodeUnsafe(pattern);
+function TemplateLiteralDecode(pattern2) {
+  const decoded = TemplateLiteralDecodeUnsafe(pattern2);
   const result = IsTemplateLiteral(decoded) ? String2() : decoded;
   return result;
 }
@@ -38252,8 +38252,8 @@ function EvaluateIntersect(types2) {
   const result = EvaluateUnion(broadend);
   return result;
 }
-function EvaluateTemplateLiteral(pattern) {
-  const evaluated = TemplateLiteralDecode(pattern);
+function EvaluateTemplateLiteral(pattern2) {
+  const evaluated = TemplateLiteralDecode(pattern2);
   const result = EvaluateType(evaluated);
   return result;
 }
@@ -38308,10 +38308,10 @@ function FromStringKey(key, value) {
 }
 
 // ../../node_modules/.pnpm/typebox@1.3.27/node_modules/typebox/build/type/engine/record/from_key_template_literal.mjs
-function FromTemplateKey(pattern, value) {
-  const types2 = ParsePatternIntoTypes(pattern);
+function FromTemplateKey(pattern2, value) {
+  const types2 = ParsePatternIntoTypes(pattern2);
   const finite = IsTemplateLiteralFinite(types2);
-  const result = finite ? FromKey(EvaluateTemplateLiteral(pattern), value) : CreateRecord(pattern, value);
+  const result = finite ? FromKey(EvaluateTemplateLiteral(pattern2), value) : CreateRecord(pattern2, value);
   return result;
 }
 
@@ -38374,19 +38374,19 @@ function RecordDeferred(key, value, options2 = {}) {
 function Record(key, value, options2 = {}) {
   return RecordAction(key, value, options2);
 }
-function RecordFromPattern(pattern, value) {
-  return CreateRecord(pattern, value);
+function RecordFromPattern(pattern2, value) {
+  return CreateRecord(pattern2, value);
 }
-function RecordPatternToType(pattern) {
-  const result = guard_exports.IsEqual(pattern, StringKey) ? String2() : guard_exports.IsEqual(pattern, IntegerKey) ? Integer() : guard_exports.IsEqual(pattern, NumberKey) ? Number2() : TemplateLiteralDecodeUnsafe(pattern);
+function RecordPatternToType(pattern2) {
+  const result = guard_exports.IsEqual(pattern2, StringKey) ? String2() : guard_exports.IsEqual(pattern2, IntegerKey) ? Integer() : guard_exports.IsEqual(pattern2, NumberKey) ? Number2() : TemplateLiteralDecodeUnsafe(pattern2);
   return result;
 }
 function RecordPattern(type) {
   return guard_exports.Keys(type.patternProperties)[0];
 }
 function RecordKey(type) {
-  const pattern = RecordPattern(type);
-  const result = RecordPatternToType(pattern);
+  const pattern2 = RecordPattern(type);
+  const result = RecordPatternToType(pattern2);
   return result;
 }
 function RecordValue(type) {
@@ -38583,47 +38583,47 @@ var Pattern = (input) => If2(If2(Const("^", input), ([_0, input2]) => If2(Patter
 function JoinString(input) {
   return input.join("|");
 }
-function UnwrapTemplateLiteralPattern(pattern) {
-  return pattern.slice(1, pattern.length - 1);
+function UnwrapTemplateLiteralPattern(pattern2) {
+  return pattern2.slice(1, pattern2.length - 1);
 }
-function EncodeLiteral(value, right, pattern) {
-  return EncodeTypes(right, `${pattern}${value}`);
+function EncodeLiteral(value, right, pattern2) {
+  return EncodeTypes(right, `${pattern2}${value}`);
 }
-function EncodeBigInt(right, pattern) {
-  return EncodeTypes(right, `${pattern}${BigIntPattern}`);
+function EncodeBigInt(right, pattern2) {
+  return EncodeTypes(right, `${pattern2}${BigIntPattern}`);
 }
-function EncodeInteger(right, pattern) {
-  return EncodeTypes(right, `${pattern}${IntegerPattern}`);
+function EncodeInteger(right, pattern2) {
+  return EncodeTypes(right, `${pattern2}${IntegerPattern}`);
 }
-function EncodeNumber(right, pattern) {
-  return EncodeTypes(right, `${pattern}${NumberPattern}`);
+function EncodeNumber(right, pattern2) {
+  return EncodeTypes(right, `${pattern2}${NumberPattern}`);
 }
-function EncodeBoolean(right, pattern) {
-  return EncodeType(Union([Literal("false"), Literal("true")]), right, pattern);
+function EncodeBoolean(right, pattern2) {
+  return EncodeType(Union([Literal("false"), Literal("true")]), right, pattern2);
 }
-function EncodeString(right, pattern) {
-  return EncodeTypes(right, `${pattern}${StringPattern}`);
+function EncodeString(right, pattern2) {
+  return EncodeTypes(right, `${pattern2}${StringPattern}`);
 }
-function EncodeTemplateLiteral(templatePattern, right, pattern) {
-  return EncodeTypes(right, `${pattern}${UnwrapTemplateLiteralPattern(templatePattern)}`);
+function EncodeTemplateLiteral(templatePattern, right, pattern2) {
+  return EncodeTypes(right, `${pattern2}${UnwrapTemplateLiteralPattern(templatePattern)}`);
 }
-function EncodeTemplateLiteralDeferred(types2, right, pattern) {
+function EncodeTemplateLiteralDeferred(types2, right, pattern2) {
   const templateLiteral = TemplateLiteralAction(types2, {});
-  const result = EncodeType(templateLiteral, right, pattern);
+  const result = EncodeType(templateLiteral, right, pattern2);
   return result;
 }
-function EncodeEnum(values, right, pattern) {
+function EncodeEnum(values, right, pattern2) {
   const evaluated = EvaluateEnum(values);
-  return EncodeType(evaluated, right, pattern);
+  return EncodeType(evaluated, right, pattern2);
 }
-function EncodeUnion(types2, right, pattern, result = []) {
-  return guard_exports.ShiftLeft(types2, (head, tail) => EncodeUnion(tail, right, pattern, [...result, EncodeType(head, [], "")]), () => EncodeTypes(right, `${pattern}(${JoinString(result)})`));
+function EncodeUnion(types2, right, pattern2, result = []) {
+  return guard_exports.ShiftLeft(types2, (head, tail) => EncodeUnion(tail, right, pattern2, [...result, EncodeType(head, [], "")]), () => EncodeTypes(right, `${pattern2}(${JoinString(result)})`));
 }
-function EncodeType(type, right, pattern) {
-  return IsEnum(type) ? EncodeEnum(type.enum, right, pattern) : IsInteger3(type) ? EncodeInteger(right, pattern) : IsLiteral(type) ? EncodeLiteral(type.const, right, pattern) : IsBigInt3(type) ? EncodeBigInt(right, pattern) : IsBoolean4(type) ? EncodeBoolean(right, pattern) : IsNumber4(type) ? EncodeNumber(right, pattern) : IsString4(type) ? EncodeString(right, pattern) : IsTemplateLiteral(type) ? EncodeTemplateLiteral(type.pattern, right, pattern) : IsTemplateLiteralDeferred(type) ? EncodeTemplateLiteralDeferred(type.parameters[0], right, pattern) : IsUnion(type) ? EncodeUnion(type.anyOf, right, pattern) : NeverPattern;
+function EncodeType(type, right, pattern2) {
+  return IsEnum(type) ? EncodeEnum(type.enum, right, pattern2) : IsInteger3(type) ? EncodeInteger(right, pattern2) : IsLiteral(type) ? EncodeLiteral(type.const, right, pattern2) : IsBigInt3(type) ? EncodeBigInt(right, pattern2) : IsBoolean4(type) ? EncodeBoolean(right, pattern2) : IsNumber4(type) ? EncodeNumber(right, pattern2) : IsString4(type) ? EncodeString(right, pattern2) : IsTemplateLiteral(type) ? EncodeTemplateLiteral(type.pattern, right, pattern2) : IsTemplateLiteralDeferred(type) ? EncodeTemplateLiteralDeferred(type.parameters[0], right, pattern2) : IsUnion(type) ? EncodeUnion(type.anyOf, right, pattern2) : NeverPattern;
 }
-function EncodeTypes(types2, pattern) {
-  return guard_exports.ShiftLeft(types2, (left, right) => EncodeType(left, right, pattern), () => pattern);
+function EncodeTypes(types2, pattern2) {
+  return guard_exports.ShiftLeft(types2, (left, right) => EncodeType(left, right, pattern2), () => pattern2);
 }
 function EncodePattern(types2) {
   const encoded = EncodeTypes(types2, "");
@@ -38631,8 +38631,8 @@ function EncodePattern(types2) {
   return result;
 }
 function TemplateLiteralEncode(types2) {
-  const pattern = EncodePattern(types2);
-  const result = TemplateLiteralCreate(pattern);
+  const pattern2 = EncodePattern(types2);
+  const result = TemplateLiteralCreate(pattern2);
   return result;
 }
 
@@ -39379,8 +39379,8 @@ function FromLiteral3(mapping, value) {
 }
 
 // ../../node_modules/.pnpm/typebox@1.3.27/node_modules/typebox/build/type/engine/intrinsics/from_template_literal.mjs
-function FromTemplateLiteral(mapping, pattern) {
-  const evaluated = EvaluateTemplateLiteral(pattern);
+function FromTemplateLiteral(mapping, pattern2) {
+  const evaluated = EvaluateTemplateLiteral(pattern2);
   const result = FromType7(mapping, evaluated);
   return result;
 }
@@ -39682,8 +39682,8 @@ function FromLiteral4(value) {
 }
 
 // ../../node_modules/.pnpm/typebox@1.3.27/node_modules/typebox/build/type/engine/indexable/from_template_literal.mjs
-function FromTemplateLiteral2(pattern) {
-  const evaluated = EvaluateTemplateLiteral(pattern);
+function FromTemplateLiteral2(pattern2) {
+  const evaluated = EvaluateTemplateLiteral(pattern2);
   const result = FromType9(evaluated);
   return result;
 }
@@ -39887,8 +39887,8 @@ function MappedDeferred(identifier, type, as, property, options2 = {}) {
 }
 
 // ../../node_modules/.pnpm/typebox@1.3.27/node_modules/typebox/build/type/engine/mapped/mapped_variants.mjs
-function FromTemplateLiteral3(pattern) {
-  const evaluated = EvaluateTemplateLiteral(pattern);
+function FromTemplateLiteral3(pattern2) {
+  const evaluated = EvaluateTemplateLiteral(pattern2);
   const result = FromType13(evaluated);
   return result;
 }
@@ -40868,8 +40868,8 @@ function ErrorAdditionalItems(stack, context, schemaPath, instancePath, schema2,
 }
 
 // ../../node_modules/.pnpm/typebox@1.3.27/node_modules/typebox/build/schema/engine/_regexp.mjs
-function UnicodeRegExp(pattern) {
-  return new RegExp(pattern, "u");
+function UnicodeRegExp(pattern2) {
+  return new RegExp(pattern2, "u");
 }
 
 // ../../node_modules/.pnpm/typebox@1.3.27/node_modules/typebox/build/schema/engine/additionalProperties.mjs
@@ -42232,9 +42232,9 @@ function ErrorPattern(stack, context, schemaPath, instancePath, schema2, value) 
 
 // ../../node_modules/.pnpm/typebox@1.3.27/node_modules/typebox/build/schema/engine/patternProperties.mjs
 function BuildPatternProperties(stack, context, schema2, value) {
-  return emit_exports.ReduceAnd(guard_exports.Entries(schema2.patternProperties).map(([pattern, schema3]) => {
+  return emit_exports.ReduceAnd(guard_exports.Entries(schema2.patternProperties).map(([pattern2, schema3]) => {
     const [key, prop] = [Unique(), Unique()];
-    const regexp = CreateVariable(UnicodeRegExp(pattern));
+    const regexp = CreateVariable(UnicodeRegExp(pattern2));
     const notKey = emit_exports.Not(emit_exports.Call(emit_exports.Member(regexp, "test"), [key]));
     const isSchema = BuildSchemaPushStack(stack, context, schema3, prop);
     const addKey = context.AddKey(key);
@@ -42243,17 +42243,17 @@ function BuildPatternProperties(stack, context, schema2, value) {
   }));
 }
 function CheckPatternProperties(stack, context, schema2, value) {
-  return guard_exports.Every(guard_exports.Entries(schema2.patternProperties), 0, ([pattern, schema3]) => {
-    const regexp = UnicodeRegExp(pattern);
+  return guard_exports.Every(guard_exports.Entries(schema2.patternProperties), 0, ([pattern2, schema3]) => {
+    const regexp = UnicodeRegExp(pattern2);
     return guard_exports.Every(guard_exports.Entries(value), 0, ([key, prop]) => {
       return !regexp.test(key) || CheckSchemaPushStack(stack, context, schema3, prop) && context.AddKey(key);
     });
   });
 }
 function ErrorPatternProperties(stack, context, schemaPath, instancePath, schema2, value) {
-  return guard_exports.EveryAll(guard_exports.Entries(schema2.patternProperties), 0, ([pattern, schema3]) => {
-    const nextSchemaPath = `${schemaPath}/patternProperties/${pattern}`;
-    const regexp = UnicodeRegExp(pattern);
+  return guard_exports.EveryAll(guard_exports.Entries(schema2.patternProperties), 0, ([pattern2, schema3]) => {
+    const nextSchemaPath = `${schemaPath}/patternProperties/${pattern2}`;
+    const regexp = UnicodeRegExp(pattern2);
     return guard_exports.EveryAll(guard_exports.Entries(value), 0, ([key, value2]) => {
       const nextInstancePath = `${instancePath}/${key}`;
       const notKey = !regexp.test(key);
@@ -91611,12 +91611,12 @@ var watchUrl = (url, allowlist) => {
   }
   return parsed;
 };
-var validRegex = (pattern) => {
-  if (costlyRegex.test(pattern)) {
+var validRegex = (pattern2) => {
+  if (costlyRegex.test(pattern2)) {
     return false;
   }
   try {
-    return pattern !== "" && new RegExp(pattern, "u").source.length > 0;
+    return pattern2 !== "" && new RegExp(pattern2, "u").source.length > 0;
   } catch {
     return false;
   }
@@ -92524,7 +92524,7 @@ var watchUnavailable = () => watchRefusal(
 );
 
 // src/worker-handler.ts
-import { Effect as Effect104, Layer as Layer43, Option as Option78, Result as Result16, Schema as Schema140 } from "effect";
+import { Effect as Effect104, Layer as Layer43, Option as Option79, Result as Result16, Schema as Schema141 } from "effect";
 
 // src/desk-waker-http.ts
 import { Effect as Effect94, Layer as Layer36, Option as Option71, Schema as Schema129 } from "effect";
@@ -92601,19 +92601,162 @@ var serveDeskWake = async (request2, env, issuer, fleetName) => {
   }
 };
 
+// src/fleet-credential.ts
+import { Array as Arr2, Option as Option72, Predicate as Predicate13, Schema as Schema130 } from "effect";
+var SecretKind = Schema130.Literals([
+  "openssh-private-key",
+  "pem-private-key",
+  "jwk-private-key",
+  "openai-style-key",
+  "github-token",
+  "slack-token",
+  "slack-webhook",
+  "aws-access-key",
+  "stripe-live-key",
+  "labelled-secret"
+]);
+var LEFT = String.raw`(?<![A-Za-z0-9_-])`;
+var RIGHT = String.raw`(?![A-Za-z0-9_-])`;
+var KEY_BODY = String.raw`\s+(?:[A-Za-z-]+:[^\n]*\n)*\s*(?:[A-Za-z0-9+/=]\s*){64,}`;
+var pattern = (kind, source) => ({
+  kind,
+  matches: (text) => source.test(text)
+});
+var LABEL_VALUE = /(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9]*[_-])?(?:token|password|passwd|passphrase|secret|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[:=]\s*["']?(?<value>[A-Za-z0-9+/=_.~-]+)/giu;
+var IDENTIFIER_FORMS = [
+  /^[0-9a-f]+$/iu,
+  /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu,
+  /^eyJ[A-Za-z0-9_-]+={0,2}$/u
+];
+var identifierLike = (value) => IDENTIFIER_FORMS.some((form) => form.test(value));
+var shannon = (value) => {
+  const counts = /* @__PURE__ */ new Map();
+  for (const char of value) {
+    counts.set(char, (counts.get(char) ?? 0) + 1);
+  }
+  let bits = 0;
+  for (const count of counts.values()) {
+    const share = count / value.length;
+    bits -= share * Math.log2(share);
+  }
+  return bits;
+};
+var ENTROPY_FLOOR = 3.5;
+var highEntropy = (value) => value.length >= 20 && /[0-9]/u.test(value) && /[A-Za-z]/u.test(value) && shannon(value) >= ENTROPY_FLOOR;
+var labelled = (text) => Arr2.some([...text.matchAll(LABEL_VALUE)], (found) => {
+  const value = found.groups?.value ?? "";
+  return highEntropy(value) && !identifierLike(value);
+});
+var SK_KEY = new RegExp(
+  String.raw`${LEFT}sk-(?<tail>[A-Za-z0-9_-]{20,})${RIGHT}`,
+  "gu"
+);
+var SK_PREFIX = /^or-v\d+-(?<rest>[A-Za-z0-9_-]+)$/u;
+var mixedCase = (tail) => /[a-z]/u.test(tail) && /[A-Z]/u.test(tail) && /[0-9]/u.test(tail);
+var skKey = (text) => Arr2.some([...text.matchAll(SK_KEY)], (found) => {
+  const tail = found.groups?.tail ?? "";
+  const rest = SK_PREFIX.exec(tail)?.groups?.rest;
+  return rest === void 0 ? mixedCase(tail) : highEntropy(rest);
+});
+var JWK_OBJECT = /\{[^{}]*\}/gu;
+var JWK_KTY = /\\?"kty\\?"\s*:/u;
+var JWK_D = /\\?"d\\?"\s*:\s*\\?"[A-Za-z0-9_-]{16,}\\?"/u;
+var jwkPrivate = (text) => Arr2.some(
+  [...text.matchAll(JWK_OBJECT)],
+  ([object2]) => JWK_KTY.test(object2) && JWK_D.test(object2)
+);
+var ARMOR = "-".repeat(5);
+var PRIVATE_KEY = ["PRIVATE", "KEY"].join(" ");
+var DETECTORS = [
+  pattern(
+    "openssh-private-key",
+    new RegExp(
+      String.raw`${ARMOR}BEGIN OPENSSH ${PRIVATE_KEY}${ARMOR}${KEY_BODY}${ARMOR}END OPENSSH ${PRIVATE_KEY}${ARMOR}`,
+      "u"
+    )
+  ),
+  pattern(
+    "pem-private-key",
+    new RegExp(
+      String.raw`${ARMOR}BEGIN (?!OPENSSH )(?<label>(?:[A-Z0-9]+ )*${PRIVATE_KEY}(?: BLOCK)?)${ARMOR}${KEY_BODY}${ARMOR}END \k<label>${ARMOR}`,
+      "u"
+    )
+  ),
+  { kind: "jwk-private-key", matches: jwkPrivate },
+  { kind: "openai-style-key", matches: skKey },
+  pattern(
+    "github-token",
+    new RegExp(
+      String.raw`${LEFT}(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,})${RIGHT}`,
+      "u"
+    )
+  ),
+  pattern(
+    "slack-token",
+    new RegExp(String.raw`${LEFT}xox[abp]-[0-9]{6,}-[A-Za-z0-9-]{10,}`, "u")
+  ),
+  pattern(
+    "slack-webhook",
+    /https:\/\/hooks\.slack\.com\/(?:services|workflows|triggers)\/T[A-Z0-9]{6,}\/[A-Za-z0-9/_-]{16,}/u
+  ),
+  pattern(
+    "aws-access-key",
+    /(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])/u
+  ),
+  pattern(
+    "stripe-live-key",
+    new RegExp(String.raw`${LEFT}(?:sk|rk)_live_[A-Za-z0-9]{16,}`, "u")
+  ),
+  { kind: "labelled-secret", matches: labelled }
+];
+var jsonStrings = (value) => {
+  if (Predicate13.isString(value)) {
+    return [value];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap(jsonStrings);
+  }
+  if (Predicate13.isNull(value) || Predicate13.isNumber(value) || Predicate13.isBoolean(value)) {
+    return [];
+  }
+  return Object.entries(value).flatMap(([key, entry3]) => [
+    key,
+    ...jsonStrings(entry3)
+  ]);
+};
+var recordText = (record) => [
+  JSON.stringify(record),
+  ...jsonStrings(record)
+];
+var SubmissionJson = Schema130.fromJsonString(Schema130.JsonObject);
+var fleetCredentialRefusal = (body) => {
+  try {
+    const parsed = Schema130.decodeOption(SubmissionJson)(body);
+    if (Option72.isNone(parsed)) {
+      return "This submission could not be checked for credentials. Send a valid JSON object and retry.";
+    }
+    const found = [body, ...recordText(parsed.value)].some(
+      (text) => DETECTORS.some(({ matches }) => matches(text))
+    );
+    return found ? "this brief carries a credential; pass its secret-store name instead" : void 0;
+  } catch {
+    return "This submission could not be checked for credentials. Send a smaller JSON object and retry.";
+  }
+};
+
 // src/fleet-defaults.ts
-import { Option as Option72, Schema as Schema130 } from "effect";
+import { Option as Option73, Schema as Schema131 } from "effect";
 var PEON_RUN_CAPABILITIES = [
   "submitPlan",
   "inspectRun",
   "abortRun",
   "readRun"
 ];
-var FleetCapability = Schema130.Literals(PEON_RUN_CAPABILITIES);
-var FleetDefaults = Schema130.fromJsonString(
-  Schema130.Struct({
-    everyone: Schema130.Array(FleetCapability),
-    desks: Schema130.Array(FleetCapability)
+var FleetCapability = Schema131.Literals(PEON_RUN_CAPABILITIES);
+var FleetDefaults = Schema131.fromJsonString(
+  Schema131.Struct({
+    everyone: Schema131.Array(FleetCapability),
+    desks: Schema131.Array(FleetCapability)
   })
 );
 var DEFAULT_FLEET_GRANTS = JSON.stringify({
@@ -92622,19 +92765,19 @@ var DEFAULT_FLEET_GRANTS = JSON.stringify({
 });
 var DEFAULT_ADMISSION_RESERVED_NAMES = "claude-bridge-owner,cliproxy-owner,joel-iphone,mailbox,operator,pennywise-owner,rubicon-fitness-owner,servo,ship,switchboard,titan";
 var DESK2 = /^[a-z0-9-]+\/(?:[a-z0-9-]+-)?desk[0-9]*$/u;
-var fleetGrants = (config, name) => Schema130.decodeOption(FleetDefaults)(
+var fleetGrants = (config, name) => Schema131.decodeOption(FleetDefaults)(
   config === void 0 || config === "" ? DEFAULT_FLEET_GRANTS : config,
   {
     onExcessProperty: "error"
   }
 ).pipe(
-  Option72.map(
+  Option73.map(
     ({ everyone, desks }) => new Set(DESK2.test(name) ? [...everyone, ...desks] : everyone)
   )
 );
 
 // src/fleet-evidence-http.ts
-import { Effect as Effect97, Layer as Layer38, Result as Result15, Schema as Schema134 } from "effect";
+import { Effect as Effect97, Layer as Layer38, Result as Result15, Schema as Schema135 } from "effect";
 import { HttpRouter as HttpRouter4, HttpServer as HttpServer4 } from "effect/http";
 import { HttpApiBuilder as HttpApiBuilder5 } from "effect/http-api";
 
@@ -92642,23 +92785,23 @@ import { HttpApiBuilder as HttpApiBuilder5 } from "effect/http-api";
 import { Effect as Effect96, Layer as Layer37 } from "effect";
 
 // src/service-auth.ts
-import { Clock as Clock20, Data as Data11, Effect as Effect95, Option as Option73, Schema as Schema133 } from "effect";
+import { Clock as Clock20, Data as Data11, Effect as Effect95, Option as Option74, Schema as Schema134 } from "effect";
 
 // src/auth-refused.ts
-import { Schema as Schema131 } from "effect";
-var FleetRefusalCodeSchema = Schema131.Literals([
+import { Schema as Schema133 } from "effect";
+var FleetRefusalCodeSchema = Schema133.Literals([
   "NotRegistered",
   "FleetDirectoryUnconfirmed",
   "FleetKeyRefreshCoolingDown"
 ]);
-var RetryAfterSeconds = Schema131.Int.check(Schema131.isGreaterThan(0));
-var AuthRefused = class extends Schema131.TaggedError()(
+var RetryAfterSeconds = Schema133.Int.check(Schema133.isGreaterThan(0));
+var AuthRefused = class extends Schema133.TaggedError()(
   "AuthRefused",
   {
-    reason: Schema131.String,
-    code: Schema131.optionalKey(FleetRefusalCodeSchema),
-    unavailable: Schema131.optionalKey(Schema131.Boolean),
-    retryAfter: Schema131.optional(RetryAfterSeconds)
+    reason: Schema133.String,
+    code: Schema133.optionalKey(FleetRefusalCodeSchema),
+    unavailable: Schema133.optionalKey(Schema133.Boolean),
+    retryAfter: Schema133.optional(RetryAfterSeconds)
   }
 ) {
 };
@@ -92669,15 +92812,15 @@ var CachedKeyRejected = class extends Data11.TaggedError("CachedKeyRejected") {
 var NSID_PREFIX = "sh.mschf.mischief.";
 var SKEW_SECONDS = 5;
 var MINT = `Mint a fresh Rat King service token with serviceToken from @rat-king/mailbox-client/auth (ES256, signed with your DID's #atproto key): iss your DID, aud the host's audience, lxm ${NSID_PREFIX}<capability>, a unique jti of at least 16 characters, iat now and exp at most 60 seconds later. Send it as Authorization: Bearer <token>. If your DID is not on the host's allowlist, ask the Mischief operator to add your DID document.`;
-var RetryHint = Schema133.Struct({ retryAfter: RetryAfterSeconds });
+var RetryHint = Schema134.Struct({ retryAfter: RetryAfterSeconds });
 var serviceAuthRefusal = (request2, verifying, failure6) => {
-  const fleetCode = Schema133.decodeUnknownOption(FleetRefusalCodeSchema)(
+  const fleetCode = Schema134.decodeUnknownOption(FleetRefusalCodeSchema)(
     failure6.error
   );
-  const retryAfter = failure6.status === 503 ? Option73.getOrUndefined(
-    Schema133.decodeUnknownOption(RetryHint)(failure6.response)
+  const retryAfter = failure6.status === 503 ? Option74.getOrUndefined(
+    Schema134.decodeUnknownOption(RetryHint)(failure6.response)
   )?.retryAfter : void 0;
-  if (Option73.isSome(fleetCode)) {
+  if (Option74.isSome(fleetCode)) {
     return new AuthRefused({
       code: fleetCode.value,
       reason: failure6.message ?? failure6.error,
@@ -92777,45 +92920,45 @@ var replayLedger = (ledgerFor, readOnly) => Layer37.succeed(
 );
 
 // src/fleet-evidence-http.ts
-var LookupEvidenceConflict = class extends Schema134.TaggedError()(
+var LookupEvidenceConflict = class extends Schema135.TaggedError()(
   "LookupEvidenceConflict",
   {
-    code: Schema134.Literals([
+    code: Schema135.Literals([
       "LookupEvidenceWindowActive",
       "LookupEvidenceNotPrepared",
       "LookupArmRefused",
       "LookupEvidenceAdmissionOff"
     ]),
-    reason: Schema134.String
+    reason: Schema135.String
   },
   { httpApiStatus: 409 }
 ) {
 };
-var LookupEvidenceNotFound = Schema134.TaggedStruct("LookupEvidenceNotFound", {
-  reason: Schema134.String
+var LookupEvidenceNotFound = Schema135.TaggedStruct("LookupEvidenceNotFound", {
+  reason: Schema135.String
 }).annotate({ httpApiStatus: 404 });
-var LookupEvidenceUnavailable = Schema134.TaggedStruct(
+var LookupEvidenceUnavailable = Schema135.TaggedStruct(
   "LookupEvidenceUnavailable",
-  { reason: Schema134.String }
+  { reason: Schema135.String }
 ).annotate({ httpApiStatus: 503 });
-var controlConflict = Schema134.Union([
+var controlConflict = Schema135.Union([
   LookupEvidenceConflict,
   LookupEvidenceUnavailable
 ]);
-var controlMissing = Schema134.Union([
+var controlMissing = Schema135.Union([
   LookupEvidenceNotFound,
   LookupEvidenceUnavailable
 ]);
-var exactWindow = Schema134.Struct({ correlationId: LookupCorrelationId });
+var exactWindow = Schema135.Struct({ correlationId: LookupCorrelationId });
 var prepareFleetLookupEvidence = defineContract(
   "prepareFleetLookupEvidence",
   {
     description: "Generate the opaque ID for one private lookup evidence window",
     failure: controlConflict,
-    input: Schema134.Struct({}),
-    output: Schema134.Struct({
+    input: Schema135.Struct({}),
+    output: Schema135.Struct({
       correlationId: LookupCorrelationId,
-      serviceDid: Schema134.String
+      serviceDid: Schema135.String
     })
   }
 );
@@ -92824,8 +92967,8 @@ var activateFleetLookupEvidence = defineContract(
   {
     description: "Activate a privately prepared lookup window from a Rat King arm grant",
     failure: controlConflict,
-    input: Schema134.Struct({ arm: SignedLookupArm, fixture: ArmedFixtureSchema }),
-    output: Schema134.Struct({ active: Schema134.Literal(true) })
+    input: Schema135.Struct({ arm: SignedLookupArm, fixture: ArmedFixtureSchema }),
+    output: Schema135.Struct({ active: Schema135.Literal(true) })
   }
 );
 var inspectFleetLookupEvidence = defineContract(
@@ -92843,7 +92986,7 @@ var closeFleetLookupEvidence = defineContract("closeFleetLookupEvidence", {
   description: "Stop capturing lookup evidence for one exact window",
   failure: controlMissing,
   input: exactWindow,
-  output: Schema134.Struct({ closed: Schema134.Literal(true) })
+  output: Schema135.Struct({ closed: Schema135.Literal(true) })
 });
 var fleetEvidenceNames = /* @__PURE__ */ new Set([
   prepareFleetLookupEvidence.name,
@@ -92973,7 +93116,7 @@ var serveFleetEvidence = async (request2, env, capability) => {
 };
 
 // src/fleet-resolver.ts
-import { Clock as Clock21, Effect as Effect98, Function as Function2, Option as Option74 } from "effect";
+import { Clock as Clock21, Effect as Effect98, Function as Function2, Option as Option75 } from "effect";
 var fleetRefusal = (status, reason, busy2 = false, code, retryAfter) => new ServiceAuthFailure2({
   error: code ?? (busy2 ? "FleetAdmissionBusy" : refusalCode(status)),
   message: `${reason}. ${retryGuide(status)}.`,
@@ -93004,7 +93147,7 @@ var fleetResolver = (env, callers, onResolved, digest, background, refresh) => d
   Effect98.fn("FleetAdmission.resolve")(function* resolve2(did2) {
     const listed = callers.find(({ id }) => id === did2);
     const name = callerName(did2);
-    if (listed !== void 0 || Option74.isNone(name)) {
+    if (listed !== void 0 || Option75.isNone(name)) {
       return listed;
     }
     if (needsExplicitEntry(name.value, env)) {
@@ -93094,7 +93237,7 @@ var fleetResolver = (env, callers, onResolved, digest, background, refresh) => d
 );
 
 // src/peon-http.ts
-import { Clock as Clock23, Effect as Effect99, Layer as Layer39, Schema as Schema135 } from "effect";
+import { Clock as Clock23, Effect as Effect99, Layer as Layer39, Schema as Schema136 } from "effect";
 import { HttpRouter as HttpRouter5, HttpServer as HttpServer5 } from "effect/http";
 import { HttpApiBuilder as HttpApiBuilder6 } from "effect/http-api";
 var peonCommandRpc = (operation) => peonRpc(operation).pipe(
@@ -93156,7 +93299,7 @@ var peonServices = (env, owner) => {
     destroyPeon: (input) => Effect99.gen(function* destroy() {
       const entry3 = yield* entryFor(input.peonId);
       if (entry3.state === "destroyed") {
-        return yield* Schema135.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
+        return yield* Schema136.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
           Effect99.orDie
         );
       }
@@ -93166,7 +93309,7 @@ var peonServices = (env, owner) => {
     inspectPeon: ({ peonId }) => Effect99.gen(function* inspect() {
       const entry3 = yield* entryFor(peonId);
       if (entry3.state === "destroyed") {
-        return yield* Schema135.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
+        return yield* Schema136.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
           Effect99.orDie
         );
       }
@@ -93278,47 +93421,47 @@ var servePeon = async (request2, env, owner, capability) => {
 };
 
 // src/reply-sender.ts
-import { DateTime as DateTime8, Effect as Effect100, Option as Option76, Schema as Schema137 } from "effect";
+import { DateTime as DateTime8, Effect as Effect100, Option as Option77, Schema as Schema138 } from "effect";
 
 // src/run-address.ts
-import { Option as Option75, Schema as Schema136 } from "effect";
-var decodeAddress = Schema136.decodeUnknownOption(
-  Schema136.fromJsonString(
-    Schema136.Struct({
-      replyTo: Schema136.optionalKey(Schema136.String),
-      runId: Schema136.optionalKey(Schema136.String)
+import { Option as Option76, Schema as Schema137 } from "effect";
+var decodeAddress = Schema137.decodeUnknownOption(
+  Schema137.fromJsonString(
+    Schema137.Struct({
+      replyTo: Schema137.optionalKey(Schema137.String),
+      runId: Schema137.optionalKey(Schema137.String)
     })
   )
 );
 var runIdOf = (body) => decodeAddress(body).pipe(
-  Option75.flatMap(
-    ({ replyTo, runId: runId2 }) => Option75.orElse(
-      Option75.fromUndefinedOr(runId2),
-      () => Option75.fromUndefinedOr(
+  Option76.flatMap(
+    ({ replyTo, runId: runId2 }) => Option76.orElse(
+      Option76.fromUndefinedOr(runId2),
+      () => Option76.fromUndefinedOr(
         replyTo?.includes("/") === true ? replyTo.split("/")[0] : void 0
       )
     )
   ),
-  Option75.filter((runId2) => runId2 !== "")
+  Option76.filter((runId2) => runId2 !== "")
 );
 var NO_RUN_ID = "this request names no run. Every run capability takes a JSON body with runId. deliverReply can find its run from replyTo only when replyTo is <runId>/<step>#<visit>; a Rat King message id (an ask sent as real mail, like 3mxoabjvtfwka) has no run in it, so add the run's runId (inspectRun shows the ask under awaiting). Add runId to the body and send it again; GET /openapi.json lists every capability";
 
 // src/reply-sender.ts
-var decodeLine2 = Schema137.decodeUnknownOption(
-  Schema137.fromJsonString(
-    Schema137.Struct({
-      from: Schema137.optionalKey(Schema137.String),
-      replyTo: Schema137.optionalKey(Schema137.String)
+var decodeLine2 = Schema138.decodeUnknownOption(
+  Schema138.fromJsonString(
+    Schema138.Struct({
+      from: Schema138.optionalKey(Schema138.String),
+      replyTo: Schema138.optionalKey(Schema138.String)
     })
   )
 );
-var ownName = (did2) => Option76.map(
-  Option76.orElse(nameFor(did2), () => fleetNameOf(did2)),
+var ownName = (did2) => Option77.map(
+  Option77.orElse(nameFor(did2), () => fleetNameOf(did2)),
   canonicalSender
 );
 var senderComparison = (did2, from4) => {
   const own = ownName(did2);
-  if (Option76.isNone(own)) {
+  if (Option77.isNone(own)) {
     return "no-fleet-name";
   }
   if (from4 === void 0) {
@@ -93338,7 +93481,7 @@ var reasonFor = (comparison, who, from4) => {
   }
   return `this reply says it is from ${from4}, but the authenticated caller is ${who}. Over the Worker a caller can answer only as itself. ${from4} answers by mailing Mischief's Postbox, or by calling deliverReply itself with from set to ${from4}. Nothing changed.`;
 };
-var comparisonOf = (did2, line) => Option76.match(line, {
+var comparisonOf = (did2, line) => Option77.match(line, {
   onNone: () => "undecodable",
   onSome: ({ from: from4 }) => senderComparison(did2, from4)
 });
@@ -93346,34 +93489,34 @@ var replySenderRefusal = (did2, body) => {
   const line = decodeLine2(body);
   const comparison = comparisonOf(did2, line);
   if (comparison === "match") {
-    return Option76.none();
+    return Option77.none();
   }
-  const { from: from4, replyTo = "" } = Option76.getOrElse(line, () => ({
+  const { from: from4, replyTo = "" } = Option77.getOrElse(line, () => ({
     from: void 0,
     replyTo: ""
   }));
-  const who = Option76.getOrElse(ownName(did2), () => did2);
-  return Option76.some(
+  const who = Option77.getOrElse(ownName(did2), () => did2);
+  return Option77.some(
     new ReplyRefused({
       reason: reasonFor(comparison, who, from4),
       replyTo
     })
   );
 };
-var replyRefusedResponse = (refusal3) => Response.json(Schema137.encodeSync(ReplyRefused)(refusal3), { status: 422 });
+var replyRefusedResponse = (refusal3) => Response.json(Schema138.encodeSync(ReplyRefused)(refusal3), { status: 422 });
 var bodyRefusal = (capability, iss, body, env) => {
   if (capability === "submitPlan" || capability === "createSchedule") {
-    return Option76.map(
-      Option76.fromUndefinedOr(
+    return Option77.map(
+      Option77.fromUndefinedOr(
         submitMailReachReason(iss, body, env.MISCHIEF_MAIL_REACH)
       ),
       (reason) => Response.json({ error: reason }, { status: 403 })
     );
   }
   if (capability === "deliverReply") {
-    return Option76.map(replySenderRefusal(iss, body), replyRefusedResponse);
+    return Option77.map(replySenderRefusal(iss, body), replyRefusedResponse);
   }
-  return Option76.none();
+  return Option77.none();
 };
 var replyAuditLine = (entry3) => `deliverReply ${JSON.stringify({
   at: entry3.at,
@@ -93385,20 +93528,20 @@ var replyAuditLine = (entry3) => `deliverReply ${JSON.stringify({
   route: "public",
   runId: entry3.runId ?? null
 })}`;
-var decodeTag = Schema137.decodeUnknownOption(
-  Schema137.fromJsonString(Schema137.Struct({ _tag: Schema137.String }))
+var decodeTag = Schema138.decodeUnknownOption(
+  Schema138.fromJsonString(Schema138.Struct({ _tag: Schema138.String }))
 );
 var resultOf2 = async (response) => {
   if (response.ok) {
     return "accepted";
   }
   const tag = decodeTag(await response.clone().text());
-  return Option76.exists(tag, ({ _tag }) => _tag === "AlreadyJournaled") ? "already-journaled" : "refused";
+  return Option77.exists(tag, ({ _tag }) => _tag === "AlreadyJournaled") ? "already-journaled" : "refused";
 };
 var logReply = Effect100.fn("reply.audit")(function* logReply2(entry3) {
   const now = yield* DateTime8.now;
   const line = decodeLine2(entry3.body);
-  const from4 = Option76.getOrUndefined(line)?.from;
+  const from4 = Option77.getOrUndefined(line)?.from;
   yield* Effect100.logInfo(
     replyAuditLine({
       at: DateTime8.formatIso(now),
@@ -93407,7 +93550,7 @@ var logReply = Effect100.fn("reply.audit")(function* logReply2(entry3) {
       issuer: entry3.issuer,
       reason: entry3.reason,
       result: entry3.result,
-      runId: Option76.getOrUndefined(runIdOf(entry3.body))
+      runId: Option77.getOrUndefined(runIdOf(entry3.body))
     })
   );
 });
@@ -93421,8 +93564,8 @@ var auditPublicReply = async (capability, issuer, body, response, reason) => {
 };
 
 // src/schedule-address.ts
-import { Option as Option77, Schema as Schema138 } from "effect";
-var ScheduleCapability = Schema138.Literals([
+import { Option as Option78, Schema as Schema139 } from "effect";
+var ScheduleCapability = Schema139.Literals([
   "createSchedule",
   "inspectSchedule",
   "completeSchedule"
@@ -93430,19 +93573,19 @@ var ScheduleCapability = Schema138.Literals([
 var SCHEDULE_CAPABILITIES = new Set(
   ScheduleCapability.literals
 );
-var decodeAddress2 = Schema138.decodeUnknownOption(
-  Schema138.fromJsonString(
-    Schema138.Struct({ scheduleId: Schema138.optionalKey(Schema138.String) })
+var decodeAddress2 = Schema139.decodeUnknownOption(
+  Schema139.fromJsonString(
+    Schema139.Struct({ scheduleId: Schema139.optionalKey(Schema139.String) })
   )
 );
 var scheduleIdOf = (body) => decodeAddress2(body).pipe(
-  Option77.flatMap(({ scheduleId: scheduleId2 }) => Option77.fromUndefinedOr(scheduleId2)),
-  Option77.filter((scheduleId2) => scheduleId2 !== "")
+  Option78.flatMap(({ scheduleId: scheduleId2 }) => Option78.fromUndefinedOr(scheduleId2)),
+  Option78.filter((scheduleId2) => scheduleId2 !== "")
 );
 var NO_SCHEDULE_ID = "this request names no schedule. createSchedule, inspectSchedule and completeSchedule each take a JSON body with scheduleId; add it and send the request again. GET /openapi.json lists every capability";
 
 // src/static-caller-config.ts
-import { Schema as Schema139 } from "effect";
+import { Schema as Schema140 } from "effect";
 
 // src/static-routes.ts
 var openApi = { name: "openApi", path: "/openapi.json" };
@@ -93466,21 +93609,21 @@ var staticRoutes = new Map(
 var staticLxms = new Set(
   Array.from(staticRoutes.keys(), (name) => `${NSID_PREFIX}${name}`)
 );
-var StaticCallerDocuments = Schema139.fromJsonString(
-  Schema139.Array(
-    Schema139.Struct({
+var StaticCallerDocuments = Schema140.fromJsonString(
+  Schema140.Array(
+    Schema140.Struct({
       ...Document2.fields,
-      mischief: Schema139.optionalKey(
-        Schema139.Struct({
-          lxms: Schema139.optionalKey(
-            Schema139.Array(
-              Schema139.String.check(
-                Schema139.makeFilter(
+      mischief: Schema140.optionalKey(
+        Schema140.Struct({
+          lxms: Schema140.optionalKey(
+            Schema140.Array(
+              Schema140.String.check(
+                Schema140.makeFilter(
                   (lxm) => staticLxms.has(lxm) ? void 0 : `Unknown static caller lxm ${JSON.stringify(lxm)}. Use the exact lxm of a routed Mischief capability, then retry the plan.`
                 )
               )
             ).check(
-              Schema139.isMinLength(1, {
+              Schema140.isMinLength(1, {
                 message: "An empty static caller lxm grant would refuse every route. List at least one routed Mischief lxm, then retry the plan."
               })
             )
@@ -93705,7 +93848,7 @@ var refuseFleetReply = async (request2, issuer) => await auditPublicReply(
 );
 var fleetCapabilityRefusal = (config, name, capability) => {
   const grants = fleetGrants(config, name);
-  if (Option78.isNone(grants)) {
+  if (Option79.isNone(grants)) {
     fleetDecision(name, "invalid defaults");
     return Response.json(
       {
@@ -93741,6 +93884,7 @@ var ordinaryAuthRequired = (did2, capability) => {
     failure6 instanceof CachedKeyRejected ? failure6.refusal : failure6
   );
 };
+var fleetReachChecked = (capability) => capability === "submitPlan" || capability === "createSchedule" || capability === "reviseRun";
 var admit = async (request2, env, did2, callers, capability, background) => {
   let resolved;
   const lxm = `${NSID_PREFIX}${capability}`;
@@ -93809,6 +93953,7 @@ var admit = async (request2, env, did2, callers, capability, background) => {
       )
     };
   }
+  let submissionBody;
   if (resolved !== void 0) {
     try {
       await resolved.confirmKey?.();
@@ -93819,6 +93964,18 @@ var admit = async (request2, env, did2, callers, capability, background) => {
       fleetDecision(resolved.name, FLEET_REPLY_REFUSAL);
       return { refusal: await refuseFleetReply(request2, caller.success.iss) };
     }
+    if (fleetReachChecked(capability)) {
+      submissionBody = await request2.text();
+      const credentialRefusal = fleetCredentialRefusal(submissionBody);
+      if (credentialRefusal !== void 0) {
+        return {
+          refusal: Response.json(
+            { error: "FleetSubmissionRefused", message: credentialRefusal },
+            { status: 403 }
+          )
+        };
+      }
+    }
     const refusal3 = fleetCapabilityRefusal(
       env.MISCHIEF_FLEET_DEFAULTS,
       resolved.name,
@@ -93828,11 +93985,14 @@ var admit = async (request2, env, did2, callers, capability, background) => {
       return { refusal: refusal3 };
     }
   }
-  return { fleetName, issuer: caller.success.iss };
+  return {
+    body: async () => submissionBody ?? await request2.text(),
+    fleetName,
+    issuer: caller.success.iss
+  };
 };
-var fleetReachChecked = (capability) => capability === "submitPlan" || capability === "createSchedule" || capability === "reviseRun";
-var requestBodyRefusal = (capability, issuer, body, env, fleet) => fleet && fleetReachChecked(capability) ? Option78.map(
-  Option78.fromUndefinedOr(
+var requestBodyRefusal = (capability, issuer, body, env, fleet) => fleet && fleetReachChecked(capability) ? Option79.map(
+  Option79.fromUndefinedOr(
     submissionReachReason(issuer, body, env.MISCHIEF_MAIL_REACH, true)
   ),
   (reason) => Response.json({ error: reason }, { status: 403 })
@@ -93848,13 +94008,13 @@ var worker_handler_default = {
         version: __BUNDLE_VERSION__
       });
     }
-    const callers = Schema140.decodeUnknownOption(StaticCallerDocuments)(
+    const callers = Schema141.decodeUnknownOption(StaticCallerDocuments)(
       env.MISCHIEF_CALLERS ?? ""
     );
     const { pathname } = new URL(request2.url);
     const capability = pathname === openApi.path ? openApi.name : pathname.slice(1);
     const route2 = staticRoutes.get(capability);
-    if (env.MISCHIEF_DID === void 0 || env.MISCHIEF_DID === "" || Option78.isNone(callers)) {
+    if (env.MISCHIEF_DID === void 0 || env.MISCHIEF_DID === "" || Option79.isNone(callers)) {
       return Response.json({ error: NOT_CONFIGURED }, { status: 503 });
     }
     if (fleetEvidenceNames.has(capability)) {
@@ -93932,7 +94092,7 @@ var worker_handler_default = {
         await dispose();
       }
     }
-    const body = await request2.text();
+    const body = await admission.body();
     const fleetMail = fleetName !== void 0;
     const refusal3 = requestBodyRefusal(
       capability,
@@ -93941,12 +94101,12 @@ var worker_handler_default = {
       env,
       fleetMail
     );
-    if (Option78.isSome(refusal3)) {
+    if (Option79.isSome(refusal3)) {
       return await auditPublicReply(capability, issuer, body, refusal3.value);
     }
     if (route2 === "schedule") {
       const scheduleId2 = scheduleIdOf(body);
-      if (Option78.isNone(scheduleId2)) {
+      if (Option79.isNone(scheduleId2)) {
         return Response.json({ error: NO_SCHEDULE_ID }, { status: 400 });
       }
       const name = `${issuer}/${scheduleId2.value}`;
@@ -93965,7 +94125,7 @@ var worker_handler_default = {
       );
     }
     const runId2 = runIdOf(body);
-    if (Option78.isNone(runId2)) {
+    if (Option79.isNone(runId2)) {
       return await auditPublicReply(
         capability,
         issuer,

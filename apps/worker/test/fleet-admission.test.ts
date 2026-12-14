@@ -2243,6 +2243,76 @@ it.live(
 );
 
 it.live(
+  "directory mutation refuses Rat King credential matches before writing, while static callers are unchanged",
+  () =>
+    Effect.gen(function* scanFleetSubmission() {
+      const caller = yield* freshCaller("example.credential-proof.pi");
+      const mail = yield* mailboxFixture([caller]);
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        watchMail: mail,
+      });
+
+      const logs: string[] = [];
+      yield* start(world, logs);
+
+      const credential = `ghp_${"a".repeat(36)}`;
+      const runId = "credential-proof";
+      const input = { plan: questionPlan, runId };
+
+      const carrying = {
+        ...input,
+        docs: { brief: `Do not store ${credential}` },
+      };
+
+      for (const [capability, payload] of [
+        ["submitPlan", carrying],
+        [
+          "reviseRun",
+          { ...input, plan: { ...questionPlan, goal: credential } },
+        ],
+        [
+          "createSchedule",
+          { ...input, event: { data: [{ auth: credential }] } },
+        ],
+      ] as const) {
+        const refusal = yield* postStored(world, capability, payload, caller);
+
+        expect(refusal).toMatchObject({
+          status: 403,
+          body: {
+            error: "FleetSubmissionRefused",
+            message:
+              "this brief carries a credential; pass its secret-store name instead",
+          },
+        });
+        expect(JSON.stringify(refusal.body)).not.toContain(credential);
+      }
+
+      expect(
+        (yield* postStored(world, "inspectRun", { runId }, caller)).status
+      ).toBe(422);
+      expect(
+        (yield* postStored(
+          world,
+          "submitPlan",
+          {
+            ...input,
+            docs: { brief: "Lease build_api_key from the secret store." },
+          },
+          caller
+        )).status
+      ).toBe(200);
+      expect((yield* postStored(world, "submitPlan", carrying)).status).toBe(
+        200
+      );
+      expect(logs.join("")).not.toContain(credential);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
   "directory admission never grants watch routes, even to desk names",
   () =>
     Effect.gen(function* deskCannotWatch() {

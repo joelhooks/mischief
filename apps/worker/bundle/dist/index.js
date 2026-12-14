@@ -65705,21 +65705,25 @@ import { Clock as Clock6, Effect as Effect40 } from "effect";
 // src/caller-thinks.ts
 import { Result as Result9, Schema as Schema69 } from "effect";
 var DEFAULT_CALLER_THINKS = 40;
+var DEFAULT_FLEET_CALLER_THINKS = 8;
+var FLEET_CALLER_THINKS_VAR = "MISCHIEF_FLEET_CALLER_THINKS";
+var CALLER_THINKS_VAR = "MISCHIEF_CALLER_THINKS";
 var CALLER_RETRY_MS = 3e4;
 var CallerThinksRefused = class extends Schema69.TaggedError()(
   "CallerThinksRefused",
-  { given: Schema69.String }
+  { given: Schema69.String, setting: Schema69.String, fallback: Schema69.Int }
 ) {
   get message() {
-    return `MISCHIEF_CALLER_THINKS="${this.given}" is refused: it protects other callers' model capacity, so it must be a positive whole number such as ${DEFAULT_CALLER_THINKS}. Set MISCHIEF_CALLER_THINKS=${DEFAULT_CALLER_THINKS}, or leave it unset for the default of ${DEFAULT_CALLER_THINKS}, then start the host again`;
+    return `${this.setting}="${this.given}" is refused: it protects other callers' model capacity, so it must be a positive whole number. Set ${this.setting}=${this.fallback}, or leave it unset for that default, then start the host again`;
   }
 };
-var callerThinksFrom = (text) => {
+var callerThinksFrom = (text, setting2 = CALLER_THINKS_VAR) => {
+  const fallback = setting2 === FLEET_CALLER_THINKS_VAR ? DEFAULT_FLEET_CALLER_THINKS : DEFAULT_CALLER_THINKS;
   const given = (text ?? "").trim();
   if (given === "") {
-    return Result9.succeed(DEFAULT_CALLER_THINKS);
+    return Result9.succeed(fallback);
   }
-  return /^[1-9]\d*$/u.test(given) && Number.isSafeInteger(Number(given)) ? Result9.succeed(Number(given)) : Result9.fail(new CallerThinksRefused({ given }));
+  return /^[1-9]\d*$/u.test(given) && Number.isSafeInteger(Number(given)) ? Result9.succeed(Number(given)) : Result9.fail(new CallerThinksRefused({ fallback, given, setting: setting2 }));
 };
 var Lease = Schema69.Struct({ expires: Schema69.Finite });
 var Count2 = Schema69.Struct({ count: Schema69.Int });
@@ -65815,14 +65819,15 @@ var callerThinkHost = (ports) => ({
     function* acquireCallerThink(input) {
       const now = yield* Clock6.currentTimeMillis;
       yield* ports.arm(now + CALLER_RETRY_MS);
+      const share = input.share ?? ports.share;
       return {
         ...ports.ledger.acquire({
           ...input,
           now,
-          share: ports.share,
+          share,
           ttlMs: ports.ttlMs
         }),
-        share: ports.share
+        share
       };
     }
   ),
@@ -86758,12 +86763,17 @@ ${body}`).pipe(Effect65.flatMap(({ envelope }) => mailroom.send(envelope)))
 var CallerThinks = class extends DurableObject2 {
   ledger;
   host;
+  fleetShare;
   constructor(ctx, env) {
     super(ctx, env);
     const configured = callerThinksFrom(env.MISCHIEF_CALLER_THINKS);
     if (Result11.isFailure(configured)) {
       throw configured.failure;
     }
+    this.fleetShare = callerThinksFrom(
+      env.MISCHIEF_FLEET_CALLER_THINKS,
+      FLEET_CALLER_THINKS_VAR
+    );
     this.ledger = callerThinkLedger(ctx.storage);
     const postbox2 = () => env.POSTBOX.getByName(POSTBOX_NAME);
     this.host = callerThinkHost({
@@ -86792,13 +86802,15 @@ var CallerThinks = class extends DurableObject2 {
       ttlMs: THINK_STREAM_TIMEOUT_MS + 6e4
     });
   }
-  async acquire(caller, id, objectName, key) {
+  async acquire(caller, id, objectName, key, fleet = false) {
+    const share = fleet ? Result11.getOrThrow(this.fleetShare) : void 0;
     return await Effect66.runPromise(
       this.host.acquire({
         caller,
         id,
         key,
         objectName,
+        share,
         to: [...Option53.toArray(nameFor(caller)), "pi-durable/desk"]
       })
     );
@@ -90819,6 +90831,7 @@ var PlanRun = class extends DurableObject6 {
             provider: "caller-share",
             status: 429
           });
+          const { fleetMail } = this;
           return Effect85.gen(function* acquireShare() {
             const object2 = shareObject();
             if (Option65.isNone(object2)) {
@@ -90828,7 +90841,13 @@ var PlanRun = class extends DurableObject6 {
             }
             const { caller, name, share } = object2.value;
             return yield* Effect85.tryPromise(
-              async () => await share.acquire(caller, id, name, call.key)
+              async () => await share.acquire(
+                caller,
+                id,
+                name,
+                call.key,
+                fleetMail.selfOnly()
+              )
             ).pipe(
               withDeadline("CallerThinks.acquire"),
               Effect85.mapError(

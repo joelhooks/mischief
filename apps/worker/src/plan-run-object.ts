@@ -82,6 +82,7 @@ export interface Env {
   readonly FLEET_DIRECTORY?: DurableObjectNamespace<FleetDirectory>;
   readonly MISCHIEF_FLEET_ADMISSION?: string;
   readonly MISCHIEF_FLEET_DEFAULTS?: string;
+  readonly MISCHIEF_FLEET_CALLER_THINKS?: string;
   readonly MISCHIEF_ADMISSION_RESERVED_NAMES?: string;
   readonly WATCH?: DurableObjectNamespace<WatchObject>;
   readonly MISCHIEF_WATCH_HTTP_HOSTS?: string;
@@ -237,6 +238,8 @@ export class PlanRun extends DurableObject<Env> {
               status: 429,
             });
 
+          const { fleetMail } = this;
+
           return Effect.gen(function* acquireShare() {
             const object = shareObject();
 
@@ -249,7 +252,14 @@ export class PlanRun extends DurableObject<Env> {
             const { caller, name, share } = object.value;
 
             return yield* Effect.tryPromise(
-              async () => await share.acquire(caller, id, name, call.key)
+              async () =>
+                await share.acquire(
+                  caller,
+                  id,
+                  name,
+                  call.key,
+                  fleetMail.selfOnly()
+                )
             ).pipe(
               withDeadline("CallerThinks.acquire"),
               Effect.mapError((error) =>

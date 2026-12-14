@@ -97,6 +97,7 @@ it.effect(
         "MISCHIEF_CALLER_THINKS",
         "MISCHIEF_DID",
         "MISCHIEF_FLEET_ADMISSION",
+        "MISCHIEF_FLEET_CALLER_THINKS",
         "MISCHIEF_FLEET_DEFAULTS",
         "MISCHIEF_GUARD_MS",
         "MISCHIEF_HOLD_ALARM_TO",
@@ -111,6 +112,7 @@ it.effect(
       ]);
       expect(configuration.vars.MISCHIEF_THINK_CONCURRENCY).toBe("16");
       expect(configuration.vars.MISCHIEF_CALLER_THINKS).toBe("40");
+      expect(configuration.vars.MISCHIEF_FLEET_CALLER_THINKS).toBe("8");
       expect(prepared.bundle).toMatch(/export \{[^}]*\bCallerThinks\b/u);
       expect(prepared.bundle).toMatch(/export \{[^}]*\bPlanRun\b/u);
       expect(prepared.bundle).toMatch(/export \{[^}]*\bServiceTokenLedger\b/u);

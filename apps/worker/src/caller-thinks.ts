@@ -3,27 +3,43 @@ import { Result, Schema } from "effect";
 
 export const DEFAULT_CALLER_THINKS = 40;
 
+export const DEFAULT_FLEET_CALLER_THINKS = 8;
+
+export const FLEET_CALLER_THINKS_VAR = "MISCHIEF_FLEET_CALLER_THINKS";
+
+const CALLER_THINKS_VAR = "MISCHIEF_CALLER_THINKS";
+
 export const CALLER_RETRY_MS = 30_000;
 
 export class CallerThinksRefused extends Schema.TaggedError<CallerThinksRefused>()(
   "CallerThinksRefused",
-  { given: Schema.String }
+  { given: Schema.String, setting: Schema.String, fallback: Schema.Int }
 ) {
   override get message() {
-    return `MISCHIEF_CALLER_THINKS="${this.given}" is refused: it protects other callers' model capacity, so it must be a positive whole number such as ${DEFAULT_CALLER_THINKS}. Set MISCHIEF_CALLER_THINKS=${DEFAULT_CALLER_THINKS}, or leave it unset for the default of ${DEFAULT_CALLER_THINKS}, then start the host again`;
+    return `${this.setting}="${this.given}" is refused: it protects other callers' model capacity, so it must be a positive whole number. Set ${this.setting}=${this.fallback}, or leave it unset for that default, then start the host again`;
   }
 }
 
-export const callerThinksFrom = (text?: string) => {
+export const callerThinksFrom = (
+  text?: string,
+  setting:
+    | typeof CALLER_THINKS_VAR
+    | typeof FLEET_CALLER_THINKS_VAR = CALLER_THINKS_VAR
+) => {
+  const fallback =
+    setting === FLEET_CALLER_THINKS_VAR
+      ? DEFAULT_FLEET_CALLER_THINKS
+      : DEFAULT_CALLER_THINKS;
+
   const given = (text ?? "").trim();
 
   if (given === "") {
-    return Result.succeed(DEFAULT_CALLER_THINKS);
+    return Result.succeed(fallback);
   }
 
   return /^[1-9]\d*$/u.test(given) && Number.isSafeInteger(Number(given))
     ? Result.succeed(Number(given))
-    : Result.fail(new CallerThinksRefused({ given }));
+    : Result.fail(new CallerThinksRefused({ fallback, given, setting }));
 };
 
 const Lease = Schema.Struct({ expires: Schema.Finite });

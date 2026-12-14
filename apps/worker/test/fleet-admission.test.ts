@@ -2250,8 +2250,10 @@ it.live(
     Effect.gen(function* scanFleetSubmission() {
       const caller = yield* freshCaller("example.credential-proof.pi");
       const mail = yield* mailboxFixture([caller]);
+      const bundle = yield* mailPolicyBundle;
 
       const world = yield* prepare(30_000, [], undefined, {
+        bundle,
         fleetAdmission: "on",
         watchMail: mail,
       });
@@ -2263,10 +2265,8 @@ it.live(
       const runId = "credential-proof";
       const input = { plan: questionPlan, runId };
 
-      const carrying = {
-        ...input,
-        docs: { brief: `Do not store ${credential}` },
-      };
+      const credentialBody = `Do not store ${credential}`;
+      const carrying = { ...input, docs: { brief: credentialBody } };
 
       for (const [capability, payload, error] of [
         ["submitPlan", carrying, "FleetSubmissionRefused"],
@@ -2308,9 +2308,11 @@ it.live(
       ).toBe(200);
       const nested = `${'{"child":'.repeat(8)}${JSON.stringify("x".repeat(24_000))}${"}".repeat(8)}`;
 
+      const scanBody = "private scan limit fixture";
+
       const brief = Array.from(
         { length: 6 },
-        (_, index) => `Inspect: ${nested} (${index})`
+        (_, index) => `${scanBody}: ${nested} (${index})`
       );
 
       expect(
@@ -2327,7 +2329,47 @@ it.live(
       expect((yield* postStored(world, "submitPlan", carrying)).status).toBe(
         200
       );
-      expect(logs.join("")).not.toContain(credential);
+      const oversizedBody = "private oversized fixture";
+      const token = yield* bearer(caller, "submitPlan");
+
+      expect(
+        yield* postAs(
+          world,
+          "test/body/submitPlan?oversized",
+          { ...input, docs: { brief: oversizedBody } },
+          token
+        )
+      ).toMatchObject({
+        status: 413,
+        body: { bodyUsed: false, result: { error: "FleetBodyTooLarge" } },
+      });
+
+      const output = logs.join("");
+
+      const audits = output
+        .split("\n")
+        .filter((line) => line.includes("Fleet request body refused"));
+
+      expect(audits).toHaveLength(3);
+
+      for (const [index, kind] of [
+        "FleetSubmissionRefused",
+        "FleetCredentialScanLimit",
+        "FleetBodyTooLarge",
+      ].entries()) {
+        expect(audits[index]).toContain(
+          `Fleet request body refused {"name":"example/credential-proof","capability":"submitPlan","kind":"${kind}"}`
+        );
+      }
+
+      for (const bodyText of [
+        credential,
+        credentialBody,
+        scanBody,
+        oversizedBody,
+      ]) {
+        expect(output).not.toContain(bodyText);
+      }
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
 );

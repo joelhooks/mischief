@@ -2,15 +2,6 @@ import { Schema } from "effect";
 
 export const MAX_FLEET_BODY_BYTES = 1_048_576;
 
-export const fleetBodyTooLarge = () =>
-  Response.json(
-    {
-      error: "FleetBodyTooLarge",
-      message: `Directory requests may carry at most ${MAX_FLEET_BODY_BYTES} bytes. Send a smaller JSON body and retry.`,
-    },
-    { status: 413 }
-  );
-
 const readChunk = Schema.decodeUnknownSync(Schema.Uint8Array);
 
 // @effect-diagnostics-next-line asyncFunction:off -- Worker request admission reads a native stream at the HTTP boundary.

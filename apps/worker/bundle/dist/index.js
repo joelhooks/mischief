@@ -92630,13 +92630,6 @@ var serveDeskWake = async (request2, env, issuer, fleetName) => {
 // src/fleet-body.ts
 import { Schema as Schema131 } from "effect";
 var MAX_FLEET_BODY_BYTES = 1048576;
-var fleetBodyTooLarge = () => Response.json(
-  {
-    error: "FleetBodyTooLarge",
-    message: `Directory requests may carry at most ${MAX_FLEET_BODY_BYTES} bytes. Send a smaller JSON body and retry.`
-  },
-  { status: 413 }
-);
 var readChunk2 = Schema131.decodeUnknownSync(Schema131.Uint8Array);
 var readFleetBody = async (request2) => {
   const declared = request2.headers.get("content-length");
@@ -94133,6 +94126,19 @@ var ordinaryAuthRequired = (did2, capability) => {
   );
 };
 var fleetReachChecked = (capability) => capability === "submitPlan" || capability === "createSchedule" || capability === "reviseRun";
+var refuseDirectoryBody = (name, capability, kind, message) => {
+  Effect104.runSync(
+    Effect104.logInfo(
+      `Fleet request body refused ${JSON.stringify({ name, capability, kind })}`
+    )
+  );
+  return {
+    refusal: Response.json(
+      { error: kind, message },
+      { status: kind === "FleetBodyTooLarge" ? 413 : 403 }
+    )
+  };
+};
 var directoryBody = async (request2, env, name, capability, issuer) => {
   const refusal3 = fleetCapabilityRefusal(env, name, capability);
   if (refusal3 !== null) {
@@ -94148,19 +94154,21 @@ var directoryBody = async (request2, env, name, capability, issuer) => {
   }
   const body = await readFleetBody(request2);
   if (body === null) {
-    return { refusal: fleetBodyTooLarge() };
+    return refuseDirectoryBody(
+      name,
+      capability,
+      "FleetBodyTooLarge",
+      `Directory requests may carry at most ${MAX_FLEET_BODY_BYTES} bytes. Send a smaller JSON body and retry.`
+    );
   }
   const credentialRefusal = fleetReachChecked(capability) ? fleetCredentialRefusal(body) : null;
   if (credentialRefusal !== null) {
-    return {
-      refusal: Response.json(
-        {
-          error: credentialRefusal === FLEET_SCAN_LIMIT ? "FleetCredentialScanLimit" : "FleetSubmissionRefused",
-          message: credentialRefusal
-        },
-        { status: 403 }
-      )
-    };
+    return refuseDirectoryBody(
+      name,
+      capability,
+      credentialRefusal === FLEET_SCAN_LIMIT ? "FleetCredentialScanLimit" : "FleetSubmissionRefused",
+      credentialRefusal
+    );
   }
   return { body };
 };
@@ -94246,7 +94254,7 @@ var admit = async (request2, env, did2, callers, capability, background) => {
       capability,
       caller.success.iss
     );
-    if (checked.refusal !== void 0) {
+    if ("refusal" in checked) {
       return { refusal: checked.refusal };
     }
     submissionBody = checked.body;

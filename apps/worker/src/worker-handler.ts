@@ -6,7 +6,7 @@ import { Effect, Layer, Option, Result, Schema } from "effect";
 
 import { callerThinksFrom, FLEET_CALLER_THINKS_VAR } from "./caller-thinks.js";
 import { serveDeskWake } from "./desk-waker-http.js";
-import { fleetBodyTooLarge, readFleetBody } from "./fleet-body.js";
+import { MAX_FLEET_BODY_BYTES, readFleetBody } from "./fleet-body.js";
 import {
   FLEET_SCAN_LIMIT,
   fleetCredentialRefusal,
@@ -182,6 +182,29 @@ const fleetReachChecked = (capability: string) =>
   capability === "createSchedule" ||
   capability === "reviseRun";
 
+const refuseDirectoryBody = (
+  name: string,
+  capability: string,
+  kind:
+    | "FleetBodyTooLarge"
+    | "FleetCredentialScanLimit"
+    | "FleetSubmissionRefused",
+  message: string
+) => {
+  Effect.runSync(
+    Effect.logInfo(
+      `Fleet request body refused ${JSON.stringify({ name, capability, kind })}`
+    )
+  );
+
+  return {
+    refusal: Response.json(
+      { error: kind, message },
+      { status: kind === "FleetBodyTooLarge" ? 413 : 403 }
+    ),
+  };
+};
+
 const directoryBody = async (
   request: Request,
   env: LookupEvidenceEnv,
@@ -206,7 +229,12 @@ const directoryBody = async (
   const body = await readFleetBody(request);
 
   if (body === null) {
-    return { refusal: fleetBodyTooLarge() };
+    return refuseDirectoryBody(
+      name,
+      capability,
+      "FleetBodyTooLarge",
+      `Directory requests may carry at most ${MAX_FLEET_BODY_BYTES} bytes. Send a smaller JSON body and retry.`
+    );
   }
 
   const credentialRefusal = fleetReachChecked(capability)
@@ -214,18 +242,14 @@ const directoryBody = async (
     : null;
 
   if (credentialRefusal !== null) {
-    return {
-      refusal: Response.json(
-        {
-          error:
-            credentialRefusal === FLEET_SCAN_LIMIT
-              ? "FleetCredentialScanLimit"
-              : "FleetSubmissionRefused",
-          message: credentialRefusal,
-        },
-        { status: 403 }
-      ),
-    };
+    return refuseDirectoryBody(
+      name,
+      capability,
+      credentialRefusal === FLEET_SCAN_LIMIT
+        ? "FleetCredentialScanLimit"
+        : "FleetSubmissionRefused",
+      credentialRefusal
+    );
   }
 
   return { body };
@@ -354,7 +378,7 @@ const admit = async (
       caller.success.iss
     );
 
-    if (checked.refusal !== undefined) {
+    if ("refusal" in checked) {
       return { refusal: checked.refusal };
     }
 

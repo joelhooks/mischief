@@ -174,6 +174,8 @@ export {
   type Plan,
 } from "./plans/schema.js";
 
+export { fleetPlanNeedsDesk } from "./plans/fleet-plan.js";
+
 export { missingCriteria } from "./plans/criteria.js";
 
 export { PlanRefused, validatePlan } from "./plans/validate.js";

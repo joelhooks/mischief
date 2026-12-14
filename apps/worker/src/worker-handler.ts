@@ -18,6 +18,10 @@ import {
 import type { LookupEvidenceEnv } from "./fleet-lookup-arm.js";
 import { tokenDigestOf } from "./fleet-lookup-evidence.js";
 import { markFleetMail, submissionReachReason } from "./fleet-mail-policy.js";
+import {
+  fleetPlanRefusal,
+  sandboxTemplateRefusal,
+} from "./fleet-plan-policy.js";
 import { fleetResolver } from "./fleet-resolver.js";
 import type { ResolvedFleetPeer } from "./fleet-resolver.js";
 import { servePeon } from "./peon-http.js";
@@ -103,6 +107,12 @@ const fleetCapabilityRefusal = (
   name: string,
   capability: string
 ) => {
+  if (staticRoutes.get(capability) === "peon") {
+    fleetDecision(name, "sandbox templates are desk-only");
+
+    return sandboxTemplateRefusal();
+  }
+
   const grants = fleetGrants(config, name);
 
   if (Option.isNone(grants)) {
@@ -323,7 +333,7 @@ const requestBodyRefusal = (
           submissionReachReason(issuer, body, env.MISCHIEF_MAIL_REACH, true)
         ),
         (reason) => Response.json({ error: reason }, { status: 403 })
-      )
+      ).pipe(Option.orElse(() => fleetPlanRefusal(body)))
     : bodyRefusal(capability, issuer, body, env);
 
 declare const __BUNDLE_COMMIT__: string;

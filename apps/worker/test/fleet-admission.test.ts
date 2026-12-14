@@ -2313,6 +2313,116 @@ it.live(
 );
 
 it.live(
+  "directory submission allows model-only templates but not repository or host execution",
+  () =>
+    Effect.gen(function* classifyTemplate() {
+      const caller = yield* freshCaller("example.sandbox-proof.pi");
+      const mail = yield* mailboxFixture([caller]);
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        stepKinds: "call",
+        watchMail: mail,
+      });
+
+      yield* start(world);
+
+      const think = {
+        kind: "think",
+        prompt: "Read the supplied brief and summarize it.",
+      } as const;
+
+      const done = { type: "final" } as const;
+      const next = { done: { target: "done" } };
+
+      const plan = {
+        ...questionPlan,
+        machine: {
+          ...questionPlan.machine,
+          states: { done, question: { meta: { step: think }, on: next } },
+        },
+      };
+
+      const workspace = { repo: "example/project", sha: "a".repeat(40) };
+
+      const overrides = [
+        { ...plan, defaults: { agent: { workspace } } },
+        {
+          ...plan,
+          machine: {
+            ...plan.machine,
+            states: {
+              done,
+              question: {
+                meta: {
+                  step: {
+                    kind: "parallel",
+                    join: "allSettled",
+                    branches: {
+                      repo: {
+                        initial: "open",
+                        states: {
+                          open: {
+                            meta: { step: { ...think, agent: { workspace } } },
+                            on: next,
+                          },
+                          done,
+                        },
+                      },
+                    },
+                  },
+                },
+                on: next,
+              },
+            },
+          },
+        },
+        {
+          ...plan,
+          machine: {
+            ...plan.machine,
+            states: {
+              done,
+              question: {
+                meta: { step: { kind: "call", capability: "clone-peon" } },
+                on: next,
+              },
+            },
+          },
+        },
+      ] as const;
+
+      const runId = "sandbox-proof";
+
+      for (const blocked of overrides) {
+        expect(
+          yield* postStored(
+            world,
+            "submitPlan",
+            { runId, plan: blocked },
+            caller
+          )
+        ).toMatchObject({
+          status: 403,
+          body: { error: "SandboxTemplatesDeskOnly" },
+        });
+      }
+
+      expect(yield* postStored(world, "spawnPeon", {}, caller)).toMatchObject({
+        status: 403,
+        body: { error: "SandboxTemplatesDeskOnly" },
+      });
+      expect(
+        yield* post(world, "submitPlan", { runId, plan }, caller)
+      ).toMatchObject({
+        status: 200,
+        body: { status: "done" },
+      });
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
   "directory admission never grants watch routes, even to desk names",
   () =>
     Effect.gen(function* deskCannotWatch() {

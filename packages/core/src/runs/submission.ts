@@ -1,10 +1,8 @@
-import { Effect, Option, Schema } from "effect";
+import { Effect, Schema } from "effect";
 
-import { DocKey } from "../plans/schema.js";
+import { DocKey, initialPlanInput } from "../plans/schema.js";
 import { PlanRefused, validatePlan } from "../plans/validate.js";
 import type { Docs } from "./schema.js";
-
-const decodeJsonObject = Schema.decodeUnknownOption(Schema.JsonObject);
 
 const docKeyGuard = Schema.is(DocKey);
 
@@ -23,12 +21,6 @@ export const checkSubmission = Effect.fn("checkSubmission")(
       });
     }
 
-    return yield* validatePlan(
-      Option.match(decodeJsonObject(input), {
-        onNone: () => input,
-        onSome: (fields) => ({ ...fields, version: 1 }),
-      }),
-      Object.keys(docs)
-    );
+    return yield* validatePlan(initialPlanInput(input), Object.keys(docs));
   }
 );

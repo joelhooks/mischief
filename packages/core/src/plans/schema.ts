@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 
 export const Probability = Schema.Finite.check(
   Schema.isBetween({ maximum: 1, minimum: 0 })
@@ -337,6 +337,14 @@ export const AmendmentSchema = Schema.Struct({
 export type Amendment = typeof AmendmentSchema.Type;
 
 export const strict = { onExcessProperty: "error" } as const;
+
+const planFields = Schema.decodeUnknownOption(Schema.JsonObject);
+
+export const initialPlanInput = (input: Schema.Json) =>
+  Option.match(planFields(input), {
+    onNone: () => input,
+    onSome: (fields) => ({ ...fields, version: 1 }),
+  });
 
 export const decodePlan = Schema.decodeUnknownEffect(PlanSchema, strict);
 

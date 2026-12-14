@@ -176,10 +176,21 @@ const jsonStrings = (value: Schema.Json): readonly string[] => {
 };
 
 const isPrivateJwk = Schema.is(
-  Schema.Struct({
-    d: Schema.String,
-    kty: Schema.String,
-  })
+  Schema.Union([
+    Schema.Struct({
+      d: Schema.String,
+      e: Schema.String,
+      kty: Schema.Literal("RSA"),
+      n: Schema.String,
+    }),
+    Schema.Struct({
+      crv: Schema.String,
+      d: Schema.String,
+      kty: Schema.Literals(["EC", "OKP"]),
+      x: Schema.String,
+    }),
+    Schema.Struct({ k: Schema.String, kty: Schema.Literal("oct") }),
+  ])
 );
 
 const containsPrivateJwk = (value: Schema.Json): boolean => {
@@ -201,9 +212,79 @@ const containsPrivateJwk = (value: Schema.Json): boolean => {
 
 const decodeJsonText = Schema.decodeOption(Schema.fromJsonString(Schema.Json));
 
-const containsPrivateJwkText = (text: string) =>
-  /^\s*[[{]/u.test(text) &&
-  Option.exists(decodeJsonText(text), containsPrivateJwk);
+const MAX_SPAN = 262_144;
+
+const MAX_DEPTH = 128;
+
+const MAX_TEXT_SCAN = 1_048_576;
+
+const SCAN_LIMIT = "limit";
+
+const quotedEnd = (text: string, start: number, stop: number) => {
+  let cursor = start;
+
+  while (cursor < stop) {
+    const char = text[cursor];
+
+    if (char === '"') {
+      return cursor;
+    }
+
+    cursor += char === "\\" ? 2 : 1;
+  }
+
+  return stop;
+};
+
+const objectEnd = (text: string, start: number, stop: number) => {
+  let depth = 1;
+
+  for (let cursor = start + 1; cursor < stop; cursor += 1) {
+    const char = text[cursor];
+
+    if (char === '"') {
+      cursor = quotedEnd(text, cursor + 1, stop);
+    } else if (char === "{" || char === "[") {
+      depth += 1;
+
+      if (depth > MAX_DEPTH) {
+        return SCAN_LIMIT;
+      }
+    } else if (char === "}" || char === "]") {
+      depth -= 1;
+
+      if (depth === 0) {
+        return cursor + 1;
+      }
+    }
+  }
+
+  return stop < text.length ? SCAN_LIMIT : null;
+};
+
+const scanPrivateJwkText = (text: string) => {
+  let remaining = MAX_TEXT_SCAN;
+
+  for (const { index } of text.matchAll(/\{\s*"/gu)) {
+    const stop = Math.min(text.length, index + MAX_SPAN, index + remaining);
+    const end = objectEnd(text, index, stop);
+
+    if (end === SCAN_LIMIT) {
+      return SCAN_LIMIT;
+    }
+
+    remaining -= (end ?? stop) - index;
+
+    if (
+      end !== null &&
+      Option.exists(decodeJsonText(text.slice(index, end)), containsPrivateJwk)
+    ) {
+      return "found";
+    }
+  }
+
+  return "clean";
+};
 
 const recordText = (record: Schema.Json) => [
   JSON.stringify(record),
@@ -211,6 +292,12 @@ const recordText = (record: Schema.Json) => [
 ];
 
 const SubmissionJson = Schema.fromJsonString(Schema.JsonObject);
+
+const CREDENTIAL_REFUSAL =
+  "this brief carries a credential; pass its secret-store name instead";
+
+const SCAN_REFUSAL =
+  "This submission could not be checked for credentials. Send a smaller JSON object and retry.";
 
 export const fleetCredentialRefusal = (body: string) => {
   try {
@@ -220,18 +307,29 @@ export const fleetCredentialRefusal = (body: string) => {
       return "This submission could not be checked for credentials. Send a valid JSON object and retry.";
     }
 
-    const found =
+    if (
       containsPrivateJwk(parsed.value) ||
-      [body, ...recordText(parsed.value)].some(
-        (text) =>
-          DETECTORS.some(({ matches }) => matches(text)) ||
-          containsPrivateJwkText(text)
-      );
+      [body, ...recordText(parsed.value)].some((text) =>
+        DETECTORS.some(({ matches }) => matches(text))
+      )
+    ) {
+      return CREDENTIAL_REFUSAL;
+    }
 
-    return found
-      ? "this brief carries a credential; pass its secret-store name instead"
-      : undefined;
+    for (const text of jsonStrings(parsed.value)) {
+      const finding = scanPrivateJwkText(text);
+
+      if (finding === "found") {
+        return CREDENTIAL_REFUSAL;
+      }
+
+      if (finding === SCAN_LIMIT) {
+        return SCAN_REFUSAL;
+      }
+    }
+
+    return null;
   } catch {
-    return "This submission could not be checked for credentials. Send a smaller JSON object and retry.";
+    return SCAN_REFUSAL;
   }
 };

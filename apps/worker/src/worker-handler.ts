@@ -302,7 +302,7 @@ const admit = async (
 
       const credentialRefusal = fleetCredentialRefusal(submissionBody);
 
-      if (credentialRefusal !== undefined) {
+      if (credentialRefusal !== null) {
         return {
           refusal: Response.json(
             { error: "FleetSubmissionRefused", message: credentialRefusal },

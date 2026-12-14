@@ -92751,10 +92751,21 @@ var jsonStrings = (value) => {
   ]);
 };
 var isPrivateJwk = Schema131.is(
-  Schema131.Struct({
-    d: Schema131.String,
-    kty: Schema131.String
-  })
+  Schema131.Union([
+    Schema131.Struct({
+      d: Schema131.String,
+      e: Schema131.String,
+      kty: Schema131.Literal("RSA"),
+      n: Schema131.String
+    }),
+    Schema131.Struct({
+      crv: Schema131.String,
+      d: Schema131.String,
+      kty: Schema131.Literals(["EC", "OKP"]),
+      x: Schema131.String
+    }),
+    Schema131.Struct({ k: Schema131.String, kty: Schema131.Literal("oct") })
+  ])
 );
 var containsPrivateJwk = (value) => {
   if (Array.isArray(value)) {
@@ -92766,24 +92777,86 @@ var containsPrivateJwk = (value) => {
   return isPrivateJwk(value) || Object.values(value).some(containsPrivateJwk);
 };
 var decodeJsonText = Schema131.decodeOption(Schema131.fromJsonString(Schema131.Json));
-var containsPrivateJwkText = (text) => /^\s*[[{]/u.test(text) && Option73.exists(decodeJsonText(text), containsPrivateJwk);
+var MAX_SPAN = 262144;
+var MAX_DEPTH = 128;
+var MAX_TEXT_SCAN = 1048576;
+var SCAN_LIMIT = "limit";
+var quotedEnd = (text, start, stop2) => {
+  let cursor = start;
+  while (cursor < stop2) {
+    const char = text[cursor];
+    if (char === '"') {
+      return cursor;
+    }
+    cursor += char === "\\" ? 2 : 1;
+  }
+  return stop2;
+};
+var objectEnd = (text, start, stop2) => {
+  let depth = 1;
+  for (let cursor = start + 1; cursor < stop2; cursor += 1) {
+    const char = text[cursor];
+    if (char === '"') {
+      cursor = quotedEnd(text, cursor + 1, stop2);
+    } else if (char === "{" || char === "[") {
+      depth += 1;
+      if (depth > MAX_DEPTH) {
+        return SCAN_LIMIT;
+      }
+    } else if (char === "}" || char === "]") {
+      depth -= 1;
+      if (depth === 0) {
+        return cursor + 1;
+      }
+    }
+  }
+  return stop2 < text.length ? SCAN_LIMIT : null;
+};
+var scanPrivateJwkText = (text) => {
+  let remaining3 = MAX_TEXT_SCAN;
+  for (const { index: index3 } of text.matchAll(/\{\s*"/gu)) {
+    const stop2 = Math.min(text.length, index3 + MAX_SPAN, index3 + remaining3);
+    const end2 = objectEnd(text, index3, stop2);
+    if (end2 === SCAN_LIMIT) {
+      return SCAN_LIMIT;
+    }
+    remaining3 -= (end2 ?? stop2) - index3;
+    if (end2 !== null && Option73.exists(decodeJsonText(text.slice(index3, end2)), containsPrivateJwk)) {
+      return "found";
+    }
+  }
+  return "clean";
+};
 var recordText = (record) => [
   JSON.stringify(record),
   ...jsonStrings(record)
 ];
 var SubmissionJson = Schema131.fromJsonString(Schema131.JsonObject);
+var CREDENTIAL_REFUSAL = "this brief carries a credential; pass its secret-store name instead";
+var SCAN_REFUSAL = "This submission could not be checked for credentials. Send a smaller JSON object and retry.";
 var fleetCredentialRefusal = (body) => {
   try {
     const parsed = Schema131.decodeOption(SubmissionJson)(body);
     if (Option73.isNone(parsed)) {
       return "This submission could not be checked for credentials. Send a valid JSON object and retry.";
     }
-    const found = containsPrivateJwk(parsed.value) || [body, ...recordText(parsed.value)].some(
-      (text) => DETECTORS.some(({ matches }) => matches(text)) || containsPrivateJwkText(text)
-    );
-    return found ? "this brief carries a credential; pass its secret-store name instead" : void 0;
+    if (containsPrivateJwk(parsed.value) || [body, ...recordText(parsed.value)].some(
+      (text) => DETECTORS.some(({ matches }) => matches(text))
+    )) {
+      return CREDENTIAL_REFUSAL;
+    }
+    for (const text of jsonStrings(parsed.value)) {
+      const finding = scanPrivateJwkText(text);
+      if (finding === "found") {
+        return CREDENTIAL_REFUSAL;
+      }
+      if (finding === SCAN_LIMIT) {
+        return SCAN_REFUSAL;
+      }
+    }
+    return null;
   } catch {
-    return "This submission could not be checked for credentials. Send a smaller JSON object and retry.";
+    return SCAN_REFUSAL;
   }
 };
 
@@ -94050,7 +94123,7 @@ var admit = async (request2, env, did2, callers, capability, background) => {
     if (fleetReachChecked(capability)) {
       submissionBody = await request2.text();
       const credentialRefusal = fleetCredentialRefusal(submissionBody);
-      if (credentialRefusal !== void 0) {
+      if (credentialRefusal !== null) {
         return {
           refusal: Response.json(
             { error: "FleetSubmissionRefused", message: credentialRefusal },

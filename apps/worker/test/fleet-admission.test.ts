@@ -2306,7 +2306,11 @@ it.live(
         )).status
       ).toBe(200);
       const nested = `${'{"child":'.repeat(8)}${JSON.stringify("x".repeat(24_000))}${"}".repeat(8)}`;
-      const brief = Array.from({ length: 6 }, () => `Inspect: ${nested}`);
+
+      const brief = Array.from(
+        { length: 6 },
+        (_, index) => `Inspect: ${nested} (${index})`
+      );
 
       expect(
         yield* postStored(

@@ -61,11 +61,23 @@ it("shares the brace-walk budget across the submission", () => {
 
   const request = (count: number) =>
     JSON.stringify({
-      docs: { brief: Array.from({ length: count }, () => brief) },
+      docs: {
+        brief: Array.from(
+          { length: count },
+          (_, index) => `${brief} (${index})`
+        ),
+      },
     });
 
   expect(fleetCredentialRefusal(request(1))).toBeNull();
   expect(fleetCredentialRefusal(request(6))).toBe(FLEET_SCAN_LIMIT);
+  expect(
+    fleetCredentialRefusal(
+      JSON.stringify({
+        docs: { brief: Array.from({ length: 6 }, () => brief) },
+      })
+    )
+  ).toBeNull();
 });
 
 it("scans malformed key armor with 100 KB of whitespace promptly", () => {
@@ -83,4 +95,50 @@ it("scans malformed key armor with 100 KB of whitespace promptly", () => {
     fleetCredentialRefusal(JSON.stringify({ docs: { brief: armor } }))
   ).toBeNull();
   expect(performance.now() - start).toBeLessThan(1000);
+});
+
+it("detects ordinary key armor and refuses paired armor beyond its parser bounds", () => {
+  const boundary = "-".repeat(5);
+  const label = "RSA PRIVATE KEY";
+
+  const body = (headers: readonly string[], encoded: string) =>
+    JSON.stringify({
+      docs: {
+        brief: [
+          `${boundary}BEGIN ${label}${boundary}`,
+          ...headers,
+          encoded,
+          `${boundary}END ${label}${boundary}`,
+        ].join("\n"),
+      },
+    });
+
+  expect(fleetCredentialRefusal(body(["Meta: note"], "A".repeat(64)))).toBe(
+    "this brief carries a credential; pass its secret-store name instead"
+  );
+  expect(
+    fleetCredentialRefusal(body([`Meta: ${"x".repeat(513)}`], "A".repeat(64)))
+  ).toBe(FLEET_SCAN_LIMIT);
+  expect(
+    fleetCredentialRefusal(
+      body(
+        Array.from({ length: 17 }, () => "Meta: note"),
+        "A".repeat(64)
+      )
+    )
+  ).toBe(FLEET_SCAN_LIMIT);
+  expect(fleetCredentialRefusal(body([], "A".repeat(16_385)))).toBe(
+    FLEET_SCAN_LIMIT
+  );
+});
+
+it("refuses a submission with almost 1 MiB of BEGIN markers promptly", () => {
+  const boundary = "-".repeat(5);
+  const marker = `${boundary}BEGIN RSA PRIVATE KEY${boundary}\n`;
+  const brief = marker.repeat(Math.floor(1_000_000 / marker.length));
+  const body = JSON.stringify({ docs: { brief } });
+  const start = performance.now();
+
+  expect(fleetCredentialRefusal(body)).toBe(FLEET_SCAN_LIMIT);
+  expect(performance.now() - start).toBeLessThan(500);
 });

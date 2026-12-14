@@ -92684,7 +92684,7 @@ var SecretKind = Schema133.Literals([
 ]);
 var LEFT = String.raw`(?<![A-Za-z0-9_-])`;
 var RIGHT = String.raw`(?![A-Za-z0-9_-])`;
-var KEY_BODY = String.raw`(?=\s)(?:\s*[A-Za-z-]+:[^\n]*\n)*(?:\s*[A-Za-z0-9+/=]){64,}\s*`;
+var KEY_BODY = String.raw`(?=\s)(?:\s*[A-Za-z-]{1,64}:[^\n]{0,512}\n){0,16}(?:\s*[A-Za-z0-9+/=]){64,16384}\s*`;
 var pattern = (kind, source) => ({
   kind,
   matches: (text) => source.test(text)
@@ -92734,21 +92734,11 @@ var jwkPrivate = (text) => Arr2.some(
 );
 var ARMOR = "-".repeat(5);
 var PRIVATE_KEY = ["PRIVATE", "KEY"].join(" ");
+var ARMOR_LABEL = String.raw`(?<label>(?:[A-Z0-9]+ )*${PRIVATE_KEY}(?: BLOCK)?)`;
+var ARMOR_START = `${ARMOR}BEGIN `;
+var ARMOR_HEADER = `${ARMOR_START}${ARMOR_LABEL}${ARMOR}`;
+var MAX_ARMOR_CANDIDATES = 256;
 var DETECTORS = [
-  pattern(
-    "openssh-private-key",
-    new RegExp(
-      String.raw`${ARMOR}BEGIN OPENSSH ${PRIVATE_KEY}${ARMOR}${KEY_BODY}${ARMOR}END OPENSSH ${PRIVATE_KEY}${ARMOR}`,
-      "u"
-    )
-  ),
-  pattern(
-    "pem-private-key",
-    new RegExp(
-      String.raw`${ARMOR}BEGIN (?!OPENSSH )(?<label>(?:[A-Z0-9]+ )*${PRIVATE_KEY}(?: BLOCK)?)${ARMOR}${KEY_BODY}${ARMOR}END \k<label>${ARMOR}`,
-      "u"
-    )
-  ),
   { kind: "jwk-private-key", matches: jwkPrivate },
   { kind: "openai-style-key", matches: skKey },
   pattern(
@@ -92776,21 +92766,6 @@ var DETECTORS = [
   ),
   { kind: "labelled-secret", matches: labelled }
 ];
-var jsonStrings = (value) => {
-  if (Predicate13.isString(value)) {
-    return [value];
-  }
-  if (Array.isArray(value)) {
-    return value.flatMap(jsonStrings);
-  }
-  if (Predicate13.isNull(value) || Predicate13.isNumber(value) || Predicate13.isBoolean(value)) {
-    return [];
-  }
-  return Object.entries(value).flatMap(([key, entry3]) => [
-    key,
-    ...jsonStrings(entry3)
-  ]);
-};
 var isPrivateJwk = Schema133.is(
   Schema133.Union([
     Schema133.Struct({
@@ -92871,10 +92846,97 @@ var scanPrivateJwkText = (text, budget) => {
   }
   return "clean";
 };
-var recordText = (record) => [
-  JSON.stringify(record),
-  ...jsonStrings(record)
-];
+var scanArmor = (text, budget) => {
+  const candidates = [];
+  for (const { index: index3 } of text.matchAll(new RegExp(ARMOR_START, "gu"))) {
+    budget.armor -= 1;
+    if (budget.armor < 0) {
+      return SCAN_LIMIT;
+    }
+    candidates.push(index3);
+  }
+  const hasFooter = new RegExp(`${ARMOR}END ${ARMOR_LABEL}${ARMOR}`, "u");
+  if (candidates.length === 0 || !hasFooter.test(text)) {
+    return "clean";
+  }
+  const header = new RegExp(ARMOR_HEADER, "uy");
+  const key = new RegExp(
+    String.raw`${ARMOR_HEADER}${KEY_BODY}${ARMOR}END \k<label>${ARMOR}`,
+    "uy"
+  );
+  for (const index3 of candidates) {
+    header.lastIndex = index3;
+    if (!header.test(text)) {
+      continue;
+    }
+    key.lastIndex = index3;
+    if (key.test(text)) {
+      return "found";
+    }
+    return SCAN_LIMIT;
+  }
+  return "clean";
+};
+var credentialScan = () => {
+  const budget = {
+    armor: MAX_ARMOR_CANDIDATES,
+    remaining: MAX_SUBMISSION_SCAN
+  };
+  const seen = /* @__PURE__ */ new Set();
+  const scanText = (text, decoded) => {
+    if (seen.has(text)) {
+      return "clean";
+    }
+    seen.add(text);
+    budget.remaining -= decoded ? text.length : 0;
+    if (budget.remaining < 0) {
+      return SCAN_LIMIT;
+    }
+    const armor = scanArmor(text, budget);
+    if (armor !== "clean") {
+      return armor;
+    }
+    if (DETECTORS.some(({ matches }) => matches(text))) {
+      return "found";
+    }
+    return decoded ? scanPrivateJwkText(text, budget) : "clean";
+  };
+  const scanRecord = (record) => {
+    const pending = [record];
+    while (pending.length > 0) {
+      budget.remaining -= 1;
+      if (budget.remaining < 0) {
+        return SCAN_LIMIT;
+      }
+      const value = pending.pop();
+      if (Predicate13.isString(value)) {
+        const finding = scanText(value, true);
+        if (finding !== "clean") {
+          return finding;
+        }
+      } else if (Arr2.isArray(value)) {
+        for (const child of value) {
+          pending.push(child);
+        }
+      } else if (value !== void 0 && !Predicate13.isNull(value) && !Predicate13.isBoolean(value) && !Predicate13.isNumber(value)) {
+        if (isPrivateJwk(value)) {
+          return "found";
+        }
+        for (const [key, child] of Object.entries(value)) {
+          pending.push(key, child);
+        }
+      }
+    }
+    return "clean";
+  };
+  return { scanRecord, scanText };
+};
+var refusalFor = (finding) => {
+  if (finding === "found") {
+    return CREDENTIAL_REFUSAL;
+  }
+  return finding === SCAN_LIMIT ? FLEET_SCAN_LIMIT : null;
+};
 var SubmissionJson = Schema133.fromJsonString(Schema133.JsonObject);
 var CREDENTIAL_REFUSAL = "this brief carries a credential; pass its secret-store name instead";
 var FLEET_SCAN_LIMIT = "This submission could not be checked for credentials. Send a smaller JSON object and retry.";
@@ -92884,22 +92946,12 @@ var fleetCredentialRefusal = (body) => {
     if (Option73.isNone(parsed)) {
       return "This submission could not be checked for credentials. Send a valid JSON object and retry.";
     }
-    if (containsPrivateJwk(parsed.value) || [body, ...recordText(parsed.value)].some(
-      (text) => DETECTORS.some(({ matches }) => matches(text))
-    )) {
-      return CREDENTIAL_REFUSAL;
+    const { scanRecord, scanText } = credentialScan();
+    const finding = scanRecord(parsed.value);
+    if (finding !== "clean") {
+      return refusalFor(finding);
     }
-    const budget = { remaining: MAX_SUBMISSION_SCAN };
-    for (const text of jsonStrings(parsed.value)) {
-      const finding = scanPrivateJwkText(text, budget);
-      if (finding === "found") {
-        return CREDENTIAL_REFUSAL;
-      }
-      if (finding === SCAN_LIMIT) {
-        return FLEET_SCAN_LIMIT;
-      }
-    }
-    return null;
+    return refusalFor(scanText(body, false)) ?? refusalFor(scanText(JSON.stringify(parsed.value), false));
   } catch {
     return FLEET_SCAN_LIMIT;
   }

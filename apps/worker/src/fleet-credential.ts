@@ -175,6 +175,36 @@ const jsonStrings = (value: Schema.Json): readonly string[] => {
   ]);
 };
 
+const isPrivateJwk = Schema.is(
+  Schema.Struct({
+    d: Schema.String,
+    kty: Schema.String,
+  })
+);
+
+const containsPrivateJwk = (value: Schema.Json): boolean => {
+  if (Array.isArray(value)) {
+    return value.some(containsPrivateJwk);
+  }
+
+  if (
+    Predicate.isNull(value) ||
+    Predicate.isString(value) ||
+    Predicate.isNumber(value) ||
+    Predicate.isBoolean(value)
+  ) {
+    return false;
+  }
+
+  return isPrivateJwk(value) || Object.values(value).some(containsPrivateJwk);
+};
+
+const decodeJsonText = Schema.decodeOption(Schema.fromJsonString(Schema.Json));
+
+const containsPrivateJwkText = (text: string) =>
+  /^\s*[[{]/u.test(text) &&
+  Option.exists(decodeJsonText(text), containsPrivateJwk);
+
 const recordText = (record: Schema.Json) => [
   JSON.stringify(record),
   ...jsonStrings(record),
@@ -190,9 +220,13 @@ export const fleetCredentialRefusal = (body: string) => {
       return "This submission could not be checked for credentials. Send a valid JSON object and retry.";
     }
 
-    const found = [body, ...recordText(parsed.value)].some((text) =>
-      DETECTORS.some(({ matches }) => matches(text))
-    );
+    const found =
+      containsPrivateJwk(parsed.value) ||
+      [body, ...recordText(parsed.value)].some(
+        (text) =>
+          DETECTORS.some(({ matches }) => matches(text)) ||
+          containsPrivateJwkText(text)
+      );
 
     return found
       ? "this brief carries a credential; pass its secret-store name instead"

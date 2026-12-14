@@ -4,15 +4,22 @@ import { DurableObject } from "cloudflare:workers";
 import { Effect, Option, Result } from "effect";
 
 import { callerThinkHost } from "./caller-think-host.js";
-import { callerThinkLedger, callerThinksFrom } from "./caller-thinks.js";
+import {
+  callerThinkLedger,
+  callerThinksFrom,
+  FLEET_CALLER_THINKS_VAR,
+} from "./caller-thinks.js";
 import { mailConfirmed } from "./escalation.js";
 import { nameFor } from "./fleet-names.js";
 import type { Env } from "./plan-run-object.js";
 import { POSTBOX_NAME } from "./postbox-object.js";
 
+const LEASE_TTL_MS = THINK_STREAM_TIMEOUT_MS + 60_000;
+
 export class CallerThinks extends DurableObject<Env> {
   private readonly ledger;
   private readonly host;
+  private readonly fleetShare;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -22,6 +29,10 @@ export class CallerThinks extends DurableObject<Env> {
       throw configured.failure;
     }
 
+    this.fleetShare = callerThinksFrom(
+      env.MISCHIEF_FLEET_CALLER_THINKS,
+      FLEET_CALLER_THINKS_VAR
+    );
     this.ledger = callerThinkLedger(ctx.storage);
     const postbox = () => env.POSTBOX.getByName(POSTBOX_NAME);
 
@@ -51,18 +62,49 @@ export class CallerThinks extends DurableObject<Env> {
           notice.text
         ),
       share: configured.success,
-      ttlMs: THINK_STREAM_TIMEOUT_MS + 60_000,
+      ttlMs: LEASE_TTL_MS,
     });
   }
 
-  async acquire(caller: string, id: string, objectName: string, key: string) {
+  async acquire(
+    caller: string,
+    id: string,
+    objectName: string,
+    key: string,
+    fleet = false
+  ) {
+    const share = fleet ? Result.getOrThrow(this.fleetShare) : undefined;
+
     return await Effect.runPromise(
       this.host.acquire({
         caller,
         id,
         key,
         objectName,
+        share,
         to: [...Option.toArray(nameFor(caller)), "pi-durable/desk"],
+      })
+    );
+  }
+
+  async observeProject(project: string, id: string, expires: number) {
+    await Effect.runPromise(
+      this.host.observe((now) => {
+        this.ledger.observeProject({
+          project,
+          id,
+          expires,
+          now,
+          ttlMs: LEASE_TTL_MS,
+        });
+      })
+    );
+  }
+
+  async observeGo(kind: "request" | "limited") {
+    await Effect.runPromise(
+      this.host.observe((now) => {
+        this.ledger.observeGo(kind, now);
       })
     );
   }

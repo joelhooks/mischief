@@ -4,7 +4,13 @@ import { staticResolver } from "@rat-king/mailbox-client/auth";
 import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 
+import { callerThinksFrom, FLEET_CALLER_THINKS_VAR } from "./caller-thinks.js";
 import { serveDeskWake } from "./desk-waker-http.js";
+import { MAX_FLEET_BODY_BYTES, readFleetBody } from "./fleet-body.js";
+import {
+  FLEET_SCAN_LIMIT,
+  fleetCredentialRefusal,
+} from "./fleet-credential.js";
 import { fleetGrants } from "./fleet-defaults.js";
 import {
   fleetEvidenceNames,
@@ -17,6 +23,10 @@ import {
 import type { LookupEvidenceEnv } from "./fleet-lookup-arm.js";
 import { tokenDigestOf } from "./fleet-lookup-evidence.js";
 import { markFleetMail, submissionReachReason } from "./fleet-mail-policy.js";
+import {
+  fleetPlanRefusal,
+  SANDBOX_TEMPLATE_REASON,
+} from "./fleet-plan-policy.js";
 import { fleetResolver } from "./fleet-resolver.js";
 import type { ResolvedFleetPeer } from "./fleet-resolver.js";
 import { servePeon } from "./peon-http.js";
@@ -85,24 +95,24 @@ const fleetDecision = (name: string, reason?: string) => {
 const FLEET_REPLY_REFUSAL =
   "Fleet callers cannot use deliverReply. Send the signed reply through Mischief's Rat King Postbox.";
 
-const refuseFleetReply = async (request: Request, issuer: string) =>
-  await auditPublicReply(
-    "deliverReply",
-    issuer,
-    await request.text(),
-    Response.json(
-      { error: "NotGranted", message: FLEET_REPLY_REFUSAL },
-      { status: 403 }
-    ),
-    FLEET_REPLY_REFUSAL
-  );
+const fleetDenialMessage = (capability: string) => {
+  if (capability === "deliverReply") {
+    return FLEET_REPLY_REFUSAL;
+  }
+
+  if (staticRoutes.get(capability) === "peon") {
+    return SANDBOX_TEMPLATE_REASON;
+  }
+
+  return "Fleet defaults do not grant this capability. Use an allowed capability or ask the Mischief desk for an explicit caller grant, then retry with a fresh signed request.";
+};
 
 const fleetCapabilityRefusal = (
-  config: string | undefined,
+  env: LookupEvidenceEnv,
   name: string,
   capability: string
 ) => {
-  const grants = fleetGrants(config, name);
+  const grants = fleetGrants(env.MISCHIEF_FLEET_DEFAULTS, name);
 
   if (Option.isNone(grants)) {
     fleetDecision(name, "invalid defaults");
@@ -122,10 +132,27 @@ const fleetCapabilityRefusal = (
     return Response.json(
       {
         error: "NotGranted",
-        message:
-          "Fleet defaults do not grant this capability. Use an allowed capability or ask the Mischief desk for an explicit caller grant, then retry with a fresh signed request.",
+        message: fleetDenialMessage(capability),
       },
       { status: 403 }
+    );
+  }
+
+  const share = callerThinksFrom(
+    env.MISCHIEF_FLEET_CALLER_THINKS,
+    FLEET_CALLER_THINKS_VAR
+  );
+
+  if (Result.isFailure(share)) {
+    fleetDecision(name, "invalid directory think share");
+
+    return Response.json(
+      {
+        error: "InvalidFleetCallerShare",
+        message:
+          "MISCHIEF_FLEET_CALLER_THINKS must be a positive whole number. Ask the Mischief desk to set it to 8 or leave it unset, then retry with a fresh signed request.",
+      },
+      { status: 503 }
     );
   }
 
@@ -148,6 +175,84 @@ const ordinaryAuthRequired = (did: string, capability: string) => {
   return refused(
     failure instanceof CachedKeyRejected ? failure.refusal : failure
   );
+};
+
+const fleetReachChecked = (capability: string) =>
+  capability === "submitPlan" ||
+  capability === "createSchedule" ||
+  capability === "reviseRun";
+
+const refuseDirectoryBody = (
+  name: string,
+  capability: string,
+  kind:
+    | "FleetBodyTooLarge"
+    | "FleetCredentialScanLimit"
+    | "FleetSubmissionRefused",
+  message: string
+) => {
+  Effect.runSync(
+    Effect.logInfo(
+      `Fleet request body refused ${JSON.stringify({ name, capability, kind })}`
+    )
+  );
+
+  return {
+    refusal: Response.json(
+      { error: kind, message },
+      { status: kind === "FleetBodyTooLarge" ? 413 : 403 }
+    ),
+  };
+};
+
+const directoryBody = async (
+  request: Request,
+  env: LookupEvidenceEnv,
+  name: string,
+  capability: string,
+  issuer: string
+) => {
+  const refusal = fleetCapabilityRefusal(env, name, capability);
+
+  if (refusal !== null) {
+    return {
+      refusal: await auditPublicReply(
+        capability,
+        issuer,
+        "",
+        refusal,
+        fleetDenialMessage(capability)
+      ),
+    };
+  }
+
+  const body = await readFleetBody(request);
+
+  if (body === null) {
+    return refuseDirectoryBody(
+      name,
+      capability,
+      "FleetBodyTooLarge",
+      `Directory requests may carry at most ${MAX_FLEET_BODY_BYTES} bytes. Send a smaller JSON body and retry.`
+    );
+  }
+
+  const credentialRefusal = fleetReachChecked(capability)
+    ? fleetCredentialRefusal(body)
+    : null;
+
+  if (credentialRefusal !== null) {
+    return refuseDirectoryBody(
+      name,
+      capability,
+      credentialRefusal === FLEET_SCAN_LIMIT
+        ? "FleetCredentialScanLimit"
+        : "FleetSubmissionRefused",
+      credentialRefusal
+    );
+  }
+
+  return { body };
 };
 
 const admit = async (
@@ -217,6 +322,26 @@ const admit = async (
   }
 
   if (
+    caller.success.iss === LOOKUP_OPERATOR_DID &&
+    lookupEvidenceConfigured(env)
+  ) {
+    return { refusal: ordinaryAuthRequired(did, capability) };
+  }
+
+  if (!staticRoutes.has(capability)) {
+    return {
+      refusal: Response.json(
+        {
+          error: "UnknownCapability",
+          message:
+            "This Mischief lxm is not registered. Choose a capability from /openapi.json and retry with a fresh token signed for it.",
+        },
+        { status: 404 }
+      ),
+    };
+  }
+
+  if (
     callers.some(
       ({ id, mischief }) =>
         id === caller.success.iss &&
@@ -236,12 +361,7 @@ const admit = async (
     };
   }
 
-  if (
-    caller.success.iss === LOOKUP_OPERATOR_DID &&
-    lookupEvidenceConfigured(env)
-  ) {
-    return { refusal: ordinaryAuthRequired(did, capability) };
-  }
+  let submissionBody: string | undefined;
 
   if (resolved !== undefined) {
     try {
@@ -250,30 +370,27 @@ const admit = async (
       Effect.runSync(Effect.logWarning("Verified fleet key was not confirmed"));
     }
 
-    if (capability === "deliverReply") {
-      fleetDecision(resolved.name, FLEET_REPLY_REFUSAL);
-
-      return { refusal: await refuseFleetReply(request, caller.success.iss) };
-    }
-
-    const refusal = fleetCapabilityRefusal(
-      env.MISCHIEF_FLEET_DEFAULTS,
+    const checked = await directoryBody(
+      request,
+      env,
       resolved.name,
-      capability
+      capability,
+      caller.success.iss
     );
 
-    if (refusal !== null) {
-      return { refusal };
+    if ("refusal" in checked) {
+      return { refusal: checked.refusal };
     }
+
+    submissionBody = checked.body;
   }
 
-  return { fleetName, issuer: caller.success.iss };
+  return {
+    body: async () => submissionBody ?? (await request.text()),
+    fleetName,
+    issuer: caller.success.iss,
+  };
 };
-
-const fleetReachChecked = (capability: string) =>
-  capability === "submitPlan" ||
-  capability === "createSchedule" ||
-  capability === "reviseRun";
 
 const requestBodyRefusal = (
   capability: string,
@@ -288,7 +405,7 @@ const requestBodyRefusal = (
           submissionReachReason(issuer, body, env.MISCHIEF_MAIL_REACH, true)
         ),
         (reason) => Response.json({ error: reason }, { status: 403 })
-      )
+      ).pipe(Option.orElse(() => fleetPlanRefusal(body)))
     : bodyRefusal(capability, issuer, body, env);
 
 declare const __BUNDLE_COMMIT__: string;
@@ -433,7 +550,7 @@ export default {
       }
     }
 
-    const body = await request.text();
+    const body = await admission.body();
     const fleetMail = fleetName !== undefined;
 
     const refusal = requestBodyRefusal(

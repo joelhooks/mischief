@@ -1,3 +1,6 @@
+import { Schema } from "effect";
+
+import { MAX_FLEET_BODY_BYTES } from "../../src/fleet-body.js";
 import { OBJECT_HEADER } from "../../src/postbox-mail.js";
 // @effect-diagnostics asyncFunction:off -- This workerd test fixture calls Durable Objects through fetch.
 import worker from "../../src/worker.js";
@@ -16,6 +19,27 @@ export {
 export default {
   async fetch(request: Request, env: Parameters<typeof worker.fetch>[1]) {
     const url = new URL(request.url);
+
+    if (url.pathname.startsWith("/test/body/")) {
+      url.pathname = url.pathname.slice("/test/body".length);
+      const routed = new Request(url, request);
+
+      if (url.searchParams.has("oversized")) {
+        routed.headers.set("content-length", String(MAX_FLEET_BODY_BYTES + 1));
+      }
+
+      const response = await worker.fetch(routed, env);
+
+      const result = Schema.decodeUnknownSync(Schema.Json)(
+        await response.json()
+      );
+
+      return Response.json(
+        { bodyUsed: routed.bodyUsed, result },
+        { status: response.status }
+      );
+    }
+
     const name = request.headers.get(OBJECT_HEADER);
 
     if (name === null || !url.pathname.startsWith("/test/")) {

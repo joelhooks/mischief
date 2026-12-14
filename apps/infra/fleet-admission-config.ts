@@ -1,6 +1,10 @@
 import { Config, Effect, Schema } from "effect";
 
 import {
+  callerThinksFrom,
+  FLEET_CALLER_THINKS_VAR,
+} from "../worker/src/caller-thinks.ts";
+import {
   DEFAULT_ADMISSION_RESERVED_NAMES,
   DEFAULT_FLEET_GRANTS,
   FleetDefaults,
@@ -17,18 +21,25 @@ export const fleetAdmissionVars = Effect.gen(function* fleetAdmissionVars() {
     Config.map((value) => (value === "" ? DEFAULT_FLEET_GRANTS : value))
   );
 
-  if (mode === "on") {
-    yield* Schema.decodeEffect(FleetDefaults)(defaults, {
-      onExcessProperty: "error",
-    });
-  }
+  yield* Schema.decodeEffect(FleetDefaults)(defaults, {
+    onExcessProperty: "error",
+  });
 
   const reserved = yield* Config.String(
     "MISCHIEF_ADMISSION_RESERVED_NAMES"
   ).pipe(Config.withDefault(DEFAULT_ADMISSION_RESERVED_NAMES));
 
+  const fleetShare = yield* Config.String(FLEET_CALLER_THINKS_VAR).pipe(
+    Config.withDefault("")
+  );
+
+  const share = yield* Effect.fromResult(
+    callerThinksFrom(fleetShare, FLEET_CALLER_THINKS_VAR)
+  );
+
   return {
     MISCHIEF_FLEET_ADMISSION: mode,
+    MISCHIEF_FLEET_CALLER_THINKS: String(share),
     MISCHIEF_FLEET_DEFAULTS: defaults,
     MISCHIEF_ADMISSION_RESERVED_NAMES: reserved,
   };

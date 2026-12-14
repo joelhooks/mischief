@@ -15,29 +15,50 @@ it.effect(
       const defaults = yield* vars({ MISCHIEF_FLEET_DEFAULTS: "" });
 
       expect(defaults.MISCHIEF_FLEET_ADMISSION).toBe("off");
-      expect(defaults.MISCHIEF_FLEET_DEFAULTS).toContain(
-        '"desks":["armWatch"]'
-      );
+      expect(defaults.MISCHIEF_FLEET_CALLER_THINKS).toBe("8");
+      expect(JSON.parse(defaults.MISCHIEF_FLEET_DEFAULTS)).toEqual({
+        everyone: ["submitPlan", "inspectRun", "abortRun", "readRun"],
+        desks: [],
+      });
 
-      const custom = '{"everyone":["openApi"],"desks":[]}';
+      const custom = '{"everyone":["readRun"],"desks":[]}';
 
       expect(
         yield* vars({
           MISCHIEF_FLEET_ADMISSION: "on",
           MISCHIEF_FLEET_DEFAULTS: custom,
+          MISCHIEF_FLEET_CALLER_THINKS: "11",
           MISCHIEF_ADMISSION_RESERVED_NAMES: "fixture/operator",
         })
       ).toEqual({
         MISCHIEF_ADMISSION_RESERVED_NAMES: "fixture/operator",
         MISCHIEF_FLEET_ADMISSION: "on",
+        MISCHIEF_FLEET_CALLER_THINKS: "11",
         MISCHIEF_FLEET_DEFAULTS: custom,
       });
 
-      const unsafe = yield* vars({
-        MISCHIEF_FLEET_ADMISSION: "on",
-        MISCHIEF_FLEET_DEFAULTS: '{"everyone":["spawnPeon"],"desks":[]}',
+      const invalidShare = yield* vars({
+        MISCHIEF_FLEET_CALLER_THINKS: "0",
       }).pipe(Effect.result);
 
-      expect(Result.isFailure(unsafe)).toBe(true);
+      expect(Result.isFailure(invalidShare)).toBe(true);
+
+      for (const capability of [
+        "spawnPeon",
+        "notRegistered",
+        "armWatch",
+        "inspectDeskWake",
+        "createSchedule",
+      ]) {
+        const unsafe = yield* vars({
+          MISCHIEF_FLEET_ADMISSION: "on",
+          MISCHIEF_FLEET_DEFAULTS: JSON.stringify({
+            everyone: [],
+            desks: [capability],
+          }),
+        }).pipe(Effect.result);
+
+        expect(Result.isFailure(unsafe)).toBe(true);
+      }
     })
 );

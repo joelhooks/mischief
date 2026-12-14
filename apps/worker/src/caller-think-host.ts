@@ -20,21 +20,31 @@ export const callerThinkHost = (ports: {
       readonly objectName: string;
       readonly key: string;
       readonly to: readonly string[];
+      readonly share?: number | undefined;
     }) {
       const now = yield* Clock.currentTimeMillis;
       yield* ports.arm(now + CALLER_RETRY_MS);
+
+      const share = input.share ?? ports.share;
 
       return {
         ...ports.ledger.acquire({
           ...input,
           now,
-          share: ports.share,
+          share,
           ttlMs: ports.ttlMs,
         }),
-        share: ports.share,
+        share,
       };
     }
   ),
+  observe: Effect.fn("callerThinkHost.observe")(function* observeCapacity(
+    record: (now: number) => void
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    yield* ports.arm(now + CALLER_RETRY_MS);
+    record(now);
+  }),
   alarm: Effect.fn("callerThinkHost.alarm")(function* deliverCallerNotice() {
     const now = yield* Clock.currentTimeMillis;
     yield* ports.arm(now + CALLER_RETRY_MS);

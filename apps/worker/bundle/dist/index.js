@@ -92550,7 +92550,7 @@ var watchUnavailable = () => watchRefusal(
 );
 
 // src/worker-handler.ts
-import { Effect as Effect104, Layer as Layer43, Option as Option81, Result as Result16, Schema as Schema144 } from "effect";
+import { Effect as Effect104, Layer as Layer43, Option as Option81, Result as Result16, Schema as Schema145 } from "effect";
 
 // src/desk-waker-http.ts
 import { Effect as Effect94, Layer as Layer36, Option as Option72, Schema as Schema130 } from "effect";
@@ -92627,9 +92627,50 @@ var serveDeskWake = async (request2, env, issuer, fleetName) => {
   }
 };
 
+// src/fleet-body.ts
+import { Schema as Schema131 } from "effect";
+var MAX_FLEET_BODY_BYTES = 1048576;
+var fleetBodyTooLarge = () => Response.json(
+  {
+    error: "FleetBodyTooLarge",
+    message: `Directory requests may carry at most ${MAX_FLEET_BODY_BYTES} bytes. Send a smaller JSON body and retry.`
+  },
+  { status: 413 }
+);
+var readChunk2 = Schema131.decodeUnknownSync(Schema131.Uint8Array);
+var readFleetBody = async (request2) => {
+  const declared = request2.headers.get("content-length");
+  if (declared !== null && /^\d+$/u.test(declared) && Number(declared) > MAX_FLEET_BODY_BYTES) {
+    return null;
+  }
+  if (request2.body === null) {
+    return "";
+  }
+  const reader = request2.body.getReader();
+  const decoder2 = new TextDecoder();
+  const pieces = [];
+  let bytes3 = 0;
+  try {
+    let next = await reader.read();
+    while (!next.done) {
+      const chunk = readChunk2(next.value);
+      bytes3 += chunk.byteLength;
+      if (bytes3 > MAX_FLEET_BODY_BYTES) {
+        return null;
+      }
+      pieces.push(decoder2.decode(chunk, { stream: true }));
+      next = await reader.read();
+    }
+    return pieces.join("") + decoder2.decode();
+  } finally {
+    void reader.cancel().catch(() => null);
+    reader.releaseLock();
+  }
+};
+
 // src/fleet-credential.ts
-import { Array as Arr2, Option as Option73, Predicate as Predicate13, Schema as Schema131 } from "effect";
-var SecretKind = Schema131.Literals([
+import { Array as Arr2, Option as Option73, Predicate as Predicate13, Schema as Schema133 } from "effect";
+var SecretKind = Schema133.Literals([
   "openssh-private-key",
   "pem-private-key",
   "jwk-private-key",
@@ -92643,7 +92684,7 @@ var SecretKind = Schema131.Literals([
 ]);
 var LEFT = String.raw`(?<![A-Za-z0-9_-])`;
 var RIGHT = String.raw`(?![A-Za-z0-9_-])`;
-var KEY_BODY = String.raw`\s+(?:[A-Za-z-]+:[^\n]*\n)*\s*(?:[A-Za-z0-9+/=]\s*){64,}`;
+var KEY_BODY = String.raw`(?=\s)(?:\s*[A-Za-z-]+:[^\n]*\n)*(?:\s*[A-Za-z0-9+/=]){64,}\s*`;
 var pattern = (kind, source) => ({
   kind,
   matches: (text) => source.test(text)
@@ -92750,21 +92791,21 @@ var jsonStrings = (value) => {
     ...jsonStrings(entry3)
   ]);
 };
-var isPrivateJwk = Schema131.is(
-  Schema131.Union([
-    Schema131.Struct({
-      d: Schema131.String,
-      e: Schema131.String,
-      kty: Schema131.Literal("RSA"),
-      n: Schema131.String
+var isPrivateJwk = Schema133.is(
+  Schema133.Union([
+    Schema133.Struct({
+      d: Schema133.String,
+      e: Schema133.String,
+      kty: Schema133.Literal("RSA"),
+      n: Schema133.String
     }),
-    Schema131.Struct({
-      crv: Schema131.String,
-      d: Schema131.String,
-      kty: Schema131.Literals(["EC", "OKP"]),
-      x: Schema131.String
+    Schema133.Struct({
+      crv: Schema133.String,
+      d: Schema133.String,
+      kty: Schema133.Literals(["EC", "OKP"]),
+      x: Schema133.String
     }),
-    Schema131.Struct({ k: Schema131.String, kty: Schema131.Literal("oct") })
+    Schema133.Struct({ k: Schema133.String, kty: Schema133.Literal("oct") })
   ])
 );
 var containsPrivateJwk = (value) => {
@@ -92776,10 +92817,10 @@ var containsPrivateJwk = (value) => {
   }
   return isPrivateJwk(value) || Object.values(value).some(containsPrivateJwk);
 };
-var decodeJsonText = Schema131.decodeOption(Schema131.fromJsonString(Schema131.Json));
+var decodeJsonText = Schema133.decodeOption(Schema133.fromJsonString(Schema133.Json));
 var MAX_SPAN = 262144;
 var MAX_DEPTH = 128;
-var MAX_TEXT_SCAN = 1048576;
+var MAX_SUBMISSION_SCAN = 1048576;
 var SCAN_LIMIT = "limit";
 var quotedEnd = (text, start, stop2) => {
   let cursor = start;
@@ -92812,15 +92853,18 @@ var objectEnd = (text, start, stop2) => {
   }
   return stop2 < text.length ? SCAN_LIMIT : null;
 };
-var scanPrivateJwkText = (text) => {
-  let remaining3 = MAX_TEXT_SCAN;
+var scanPrivateJwkText = (text, budget) => {
   for (const { index: index3 } of text.matchAll(/\{\s*"/gu)) {
-    const stop2 = Math.min(text.length, index3 + MAX_SPAN, index3 + remaining3);
+    const stop2 = Math.min(
+      text.length,
+      index3 + MAX_SPAN,
+      index3 + budget.remaining
+    );
     const end2 = objectEnd(text, index3, stop2);
     if (end2 === SCAN_LIMIT) {
       return SCAN_LIMIT;
     }
-    remaining3 -= (end2 ?? stop2) - index3;
+    budget.remaining -= (end2 ?? stop2) - index3;
     if (end2 !== null && Option73.exists(decodeJsonText(text.slice(index3, end2)), containsPrivateJwk)) {
       return "found";
     }
@@ -92831,12 +92875,12 @@ var recordText = (record) => [
   JSON.stringify(record),
   ...jsonStrings(record)
 ];
-var SubmissionJson = Schema131.fromJsonString(Schema131.JsonObject);
+var SubmissionJson = Schema133.fromJsonString(Schema133.JsonObject);
 var CREDENTIAL_REFUSAL = "this brief carries a credential; pass its secret-store name instead";
-var SCAN_REFUSAL = "This submission could not be checked for credentials. Send a smaller JSON object and retry.";
+var FLEET_SCAN_LIMIT = "This submission could not be checked for credentials. Send a smaller JSON object and retry.";
 var fleetCredentialRefusal = (body) => {
   try {
-    const parsed = Schema131.decodeOption(SubmissionJson)(body);
+    const parsed = Schema133.decodeOption(SubmissionJson)(body);
     if (Option73.isNone(parsed)) {
       return "This submission could not be checked for credentials. Send a valid JSON object and retry.";
     }
@@ -92845,34 +92889,35 @@ var fleetCredentialRefusal = (body) => {
     )) {
       return CREDENTIAL_REFUSAL;
     }
+    const budget = { remaining: MAX_SUBMISSION_SCAN };
     for (const text of jsonStrings(parsed.value)) {
-      const finding = scanPrivateJwkText(text);
+      const finding = scanPrivateJwkText(text, budget);
       if (finding === "found") {
         return CREDENTIAL_REFUSAL;
       }
       if (finding === SCAN_LIMIT) {
-        return SCAN_REFUSAL;
+        return FLEET_SCAN_LIMIT;
       }
     }
     return null;
   } catch {
-    return SCAN_REFUSAL;
+    return FLEET_SCAN_LIMIT;
   }
 };
 
 // src/fleet-defaults.ts
-import { Option as Option74, Schema as Schema133 } from "effect";
+import { Option as Option74, Schema as Schema134 } from "effect";
 var PEON_RUN_CAPABILITIES = [
   "submitPlan",
   "inspectRun",
   "abortRun",
   "readRun"
 ];
-var FleetCapability = Schema133.Literals(PEON_RUN_CAPABILITIES);
-var FleetDefaults = Schema133.fromJsonString(
-  Schema133.Struct({
-    everyone: Schema133.Array(FleetCapability),
-    desks: Schema133.Array(FleetCapability)
+var FleetCapability = Schema134.Literals(PEON_RUN_CAPABILITIES);
+var FleetDefaults = Schema134.fromJsonString(
+  Schema134.Struct({
+    everyone: Schema134.Array(FleetCapability),
+    desks: Schema134.Array(FleetCapability)
   })
 );
 var DEFAULT_FLEET_GRANTS = JSON.stringify({
@@ -92881,7 +92926,7 @@ var DEFAULT_FLEET_GRANTS = JSON.stringify({
 });
 var DEFAULT_ADMISSION_RESERVED_NAMES = "claude-bridge-owner,cliproxy-owner,joel-iphone,mailbox,operator,pennywise-owner,rubicon-fitness-owner,servo,ship,switchboard,titan";
 var DESK2 = /^[a-z0-9-]+\/(?:[a-z0-9-]+-)?desk[0-9]*$/u;
-var fleetGrants = (config, name) => Schema133.decodeOption(FleetDefaults)(
+var fleetGrants = (config, name) => Schema134.decodeOption(FleetDefaults)(
   config === void 0 || config === "" ? DEFAULT_FLEET_GRANTS : config,
   {
     onExcessProperty: "error"
@@ -92893,7 +92938,7 @@ var fleetGrants = (config, name) => Schema133.decodeOption(FleetDefaults)(
 );
 
 // src/fleet-evidence-http.ts
-import { Effect as Effect97, Layer as Layer38, Result as Result15, Schema as Schema136 } from "effect";
+import { Effect as Effect97, Layer as Layer38, Result as Result15, Schema as Schema137 } from "effect";
 import { HttpRouter as HttpRouter4, HttpServer as HttpServer4 } from "effect/http";
 import { HttpApiBuilder as HttpApiBuilder5 } from "effect/http-api";
 
@@ -92901,23 +92946,23 @@ import { HttpApiBuilder as HttpApiBuilder5 } from "effect/http-api";
 import { Effect as Effect96, Layer as Layer37 } from "effect";
 
 // src/service-auth.ts
-import { Clock as Clock20, Data as Data11, Effect as Effect95, Option as Option75, Schema as Schema135 } from "effect";
+import { Clock as Clock20, Data as Data11, Effect as Effect95, Option as Option75, Schema as Schema136 } from "effect";
 
 // src/auth-refused.ts
-import { Schema as Schema134 } from "effect";
-var FleetRefusalCodeSchema = Schema134.Literals([
+import { Schema as Schema135 } from "effect";
+var FleetRefusalCodeSchema = Schema135.Literals([
   "NotRegistered",
   "FleetDirectoryUnconfirmed",
   "FleetKeyRefreshCoolingDown"
 ]);
-var RetryAfterSeconds = Schema134.Int.check(Schema134.isGreaterThan(0));
-var AuthRefused = class extends Schema134.TaggedError()(
+var RetryAfterSeconds = Schema135.Int.check(Schema135.isGreaterThan(0));
+var AuthRefused = class extends Schema135.TaggedError()(
   "AuthRefused",
   {
-    reason: Schema134.String,
-    code: Schema134.optionalKey(FleetRefusalCodeSchema),
-    unavailable: Schema134.optionalKey(Schema134.Boolean),
-    retryAfter: Schema134.optional(RetryAfterSeconds)
+    reason: Schema135.String,
+    code: Schema135.optionalKey(FleetRefusalCodeSchema),
+    unavailable: Schema135.optionalKey(Schema135.Boolean),
+    retryAfter: Schema135.optional(RetryAfterSeconds)
   }
 ) {
 };
@@ -92928,13 +92973,13 @@ var CachedKeyRejected = class extends Data11.TaggedError("CachedKeyRejected") {
 var NSID_PREFIX = "sh.mschf.mischief.";
 var SKEW_SECONDS = 5;
 var MINT = `Mint a fresh Rat King service token with serviceToken from @rat-king/mailbox-client/auth (ES256, signed with your DID's #atproto key): iss your DID, aud the host's audience, lxm ${NSID_PREFIX}<capability>, a unique jti of at least 16 characters, iat now and exp at most 60 seconds later. Send it as Authorization: Bearer <token>. If your DID is not on the host's allowlist, ask the Mischief operator to add your DID document.`;
-var RetryHint = Schema135.Struct({ retryAfter: RetryAfterSeconds });
+var RetryHint = Schema136.Struct({ retryAfter: RetryAfterSeconds });
 var serviceAuthRefusal = (request2, verifying, failure6) => {
-  const fleetCode = Schema135.decodeUnknownOption(FleetRefusalCodeSchema)(
+  const fleetCode = Schema136.decodeUnknownOption(FleetRefusalCodeSchema)(
     failure6.error
   );
   const retryAfter = failure6.status === 503 ? Option75.getOrUndefined(
-    Schema135.decodeUnknownOption(RetryHint)(failure6.response)
+    Schema136.decodeUnknownOption(RetryHint)(failure6.response)
   )?.retryAfter : void 0;
   if (Option75.isSome(fleetCode)) {
     return new AuthRefused({
@@ -93036,45 +93081,45 @@ var replayLedger = (ledgerFor, readOnly) => Layer37.succeed(
 );
 
 // src/fleet-evidence-http.ts
-var LookupEvidenceConflict = class extends Schema136.TaggedError()(
+var LookupEvidenceConflict = class extends Schema137.TaggedError()(
   "LookupEvidenceConflict",
   {
-    code: Schema136.Literals([
+    code: Schema137.Literals([
       "LookupEvidenceWindowActive",
       "LookupEvidenceNotPrepared",
       "LookupArmRefused",
       "LookupEvidenceAdmissionOff"
     ]),
-    reason: Schema136.String
+    reason: Schema137.String
   },
   { httpApiStatus: 409 }
 ) {
 };
-var LookupEvidenceNotFound = Schema136.TaggedStruct("LookupEvidenceNotFound", {
-  reason: Schema136.String
+var LookupEvidenceNotFound = Schema137.TaggedStruct("LookupEvidenceNotFound", {
+  reason: Schema137.String
 }).annotate({ httpApiStatus: 404 });
-var LookupEvidenceUnavailable = Schema136.TaggedStruct(
+var LookupEvidenceUnavailable = Schema137.TaggedStruct(
   "LookupEvidenceUnavailable",
-  { reason: Schema136.String }
+  { reason: Schema137.String }
 ).annotate({ httpApiStatus: 503 });
-var controlConflict = Schema136.Union([
+var controlConflict = Schema137.Union([
   LookupEvidenceConflict,
   LookupEvidenceUnavailable
 ]);
-var controlMissing = Schema136.Union([
+var controlMissing = Schema137.Union([
   LookupEvidenceNotFound,
   LookupEvidenceUnavailable
 ]);
-var exactWindow = Schema136.Struct({ correlationId: LookupCorrelationId });
+var exactWindow = Schema137.Struct({ correlationId: LookupCorrelationId });
 var prepareFleetLookupEvidence = defineContract(
   "prepareFleetLookupEvidence",
   {
     description: "Generate the opaque ID for one private lookup evidence window",
     failure: controlConflict,
-    input: Schema136.Struct({}),
-    output: Schema136.Struct({
+    input: Schema137.Struct({}),
+    output: Schema137.Struct({
       correlationId: LookupCorrelationId,
-      serviceDid: Schema136.String
+      serviceDid: Schema137.String
     })
   }
 );
@@ -93083,8 +93128,8 @@ var activateFleetLookupEvidence = defineContract(
   {
     description: "Activate a privately prepared lookup window from a Rat King arm grant",
     failure: controlConflict,
-    input: Schema136.Struct({ arm: SignedLookupArm, fixture: ArmedFixtureSchema }),
-    output: Schema136.Struct({ active: Schema136.Literal(true) })
+    input: Schema137.Struct({ arm: SignedLookupArm, fixture: ArmedFixtureSchema }),
+    output: Schema137.Struct({ active: Schema137.Literal(true) })
   }
 );
 var inspectFleetLookupEvidence = defineContract(
@@ -93102,7 +93147,7 @@ var closeFleetLookupEvidence = defineContract("closeFleetLookupEvidence", {
   description: "Stop capturing lookup evidence for one exact window",
   failure: controlMissing,
   input: exactWindow,
-  output: Schema136.Struct({ closed: Schema136.Literal(true) })
+  output: Schema137.Struct({ closed: Schema137.Literal(true) })
 });
 var fleetEvidenceNames = /* @__PURE__ */ new Set([
   prepareFleetLookupEvidence.name,
@@ -93232,9 +93277,9 @@ var serveFleetEvidence = async (request2, env, capability) => {
 };
 
 // src/fleet-plan-policy.ts
-import { Option as Option76, Schema as Schema137 } from "effect";
-var SubmissionPlan = Schema137.fromJsonString(
-  Schema137.Struct({ plan: Schema137.Json })
+import { Option as Option76, Schema as Schema138 } from "effect";
+var SubmissionPlan = Schema138.fromJsonString(
+  Schema138.Struct({ plan: Schema138.Json })
 );
 var sandboxTemplateRefusal = () => Response.json(
   {
@@ -93243,7 +93288,7 @@ var sandboxTemplateRefusal = () => Response.json(
   },
   { status: 403 }
 );
-var fleetPlanRefusal = (body) => Schema137.decodeOption(SubmissionPlan)(body).pipe(
+var fleetPlanRefusal = (body) => Schema138.decodeOption(SubmissionPlan)(body).pipe(
   Option76.flatMap(({ plan }) => fleetPlanNeedsDesk(plan)),
   Option76.match({
     onNone: () => Option76.some(
@@ -93381,7 +93426,7 @@ var fleetResolver = (env, callers, onResolved, digest, background, refresh) => d
 );
 
 // src/peon-http.ts
-import { Clock as Clock23, Effect as Effect99, Layer as Layer39, Schema as Schema138 } from "effect";
+import { Clock as Clock23, Effect as Effect99, Layer as Layer39, Schema as Schema139 } from "effect";
 import { HttpRouter as HttpRouter5, HttpServer as HttpServer5 } from "effect/http";
 import { HttpApiBuilder as HttpApiBuilder6 } from "effect/http-api";
 var peonCommandRpc = (operation) => peonRpc(operation).pipe(
@@ -93443,7 +93488,7 @@ var peonServices = (env, owner) => {
     destroyPeon: (input) => Effect99.gen(function* destroy() {
       const entry3 = yield* entryFor(input.peonId);
       if (entry3.state === "destroyed") {
-        return yield* Schema138.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
+        return yield* Schema139.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
           Effect99.orDie
         );
       }
@@ -93453,7 +93498,7 @@ var peonServices = (env, owner) => {
     inspectPeon: ({ peonId }) => Effect99.gen(function* inspect() {
       const entry3 = yield* entryFor(peonId);
       if (entry3.state === "destroyed") {
-        return yield* Schema138.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
+        return yield* Schema139.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
           Effect99.orDie
         );
       }
@@ -93565,15 +93610,15 @@ var servePeon = async (request2, env, owner, capability) => {
 };
 
 // src/reply-sender.ts
-import { DateTime as DateTime8, Effect as Effect100, Option as Option79, Schema as Schema140 } from "effect";
+import { DateTime as DateTime8, Effect as Effect100, Option as Option79, Schema as Schema141 } from "effect";
 
 // src/run-address.ts
-import { Option as Option78, Schema as Schema139 } from "effect";
-var decodeAddress = Schema139.decodeUnknownOption(
-  Schema139.fromJsonString(
-    Schema139.Struct({
-      replyTo: Schema139.optionalKey(Schema139.String),
-      runId: Schema139.optionalKey(Schema139.String)
+import { Option as Option78, Schema as Schema140 } from "effect";
+var decodeAddress = Schema140.decodeUnknownOption(
+  Schema140.fromJsonString(
+    Schema140.Struct({
+      replyTo: Schema140.optionalKey(Schema140.String),
+      runId: Schema140.optionalKey(Schema140.String)
     })
   )
 );
@@ -93591,11 +93636,11 @@ var runIdOf = (body) => decodeAddress(body).pipe(
 var NO_RUN_ID = "this request names no run. Every run capability takes a JSON body with runId. deliverReply can find its run from replyTo only when replyTo is <runId>/<step>#<visit>; a Rat King message id (an ask sent as real mail, like 3mxoabjvtfwka) has no run in it, so add the run's runId (inspectRun shows the ask under awaiting). Add runId to the body and send it again; GET /openapi.json lists every capability";
 
 // src/reply-sender.ts
-var decodeLine2 = Schema140.decodeUnknownOption(
-  Schema140.fromJsonString(
-    Schema140.Struct({
-      from: Schema140.optionalKey(Schema140.String),
-      replyTo: Schema140.optionalKey(Schema140.String)
+var decodeLine2 = Schema141.decodeUnknownOption(
+  Schema141.fromJsonString(
+    Schema141.Struct({
+      from: Schema141.optionalKey(Schema141.String),
+      replyTo: Schema141.optionalKey(Schema141.String)
     })
   )
 );
@@ -93647,7 +93692,7 @@ var replySenderRefusal = (did2, body) => {
     })
   );
 };
-var replyRefusedResponse = (refusal3) => Response.json(Schema140.encodeSync(ReplyRefused)(refusal3), { status: 422 });
+var replyRefusedResponse = (refusal3) => Response.json(Schema141.encodeSync(ReplyRefused)(refusal3), { status: 422 });
 var bodyRefusal = (capability, iss, body, env) => {
   if (capability === "submitPlan" || capability === "createSchedule") {
     return Option79.map(
@@ -93672,8 +93717,8 @@ var replyAuditLine = (entry3) => `deliverReply ${JSON.stringify({
   route: "public",
   runId: entry3.runId ?? null
 })}`;
-var decodeTag = Schema140.decodeUnknownOption(
-  Schema140.fromJsonString(Schema140.Struct({ _tag: Schema140.String }))
+var decodeTag = Schema141.decodeUnknownOption(
+  Schema141.fromJsonString(Schema141.Struct({ _tag: Schema141.String }))
 );
 var resultOf2 = async (response) => {
   if (response.ok) {
@@ -93708,8 +93753,8 @@ var auditPublicReply = async (capability, issuer, body, response, reason) => {
 };
 
 // src/schedule-address.ts
-import { Option as Option80, Schema as Schema141 } from "effect";
-var ScheduleCapability = Schema141.Literals([
+import { Option as Option80, Schema as Schema143 } from "effect";
+var ScheduleCapability = Schema143.Literals([
   "createSchedule",
   "inspectSchedule",
   "completeSchedule"
@@ -93717,9 +93762,9 @@ var ScheduleCapability = Schema141.Literals([
 var SCHEDULE_CAPABILITIES = new Set(
   ScheduleCapability.literals
 );
-var decodeAddress2 = Schema141.decodeUnknownOption(
-  Schema141.fromJsonString(
-    Schema141.Struct({ scheduleId: Schema141.optionalKey(Schema141.String) })
+var decodeAddress2 = Schema143.decodeUnknownOption(
+  Schema143.fromJsonString(
+    Schema143.Struct({ scheduleId: Schema143.optionalKey(Schema143.String) })
   )
 );
 var scheduleIdOf = (body) => decodeAddress2(body).pipe(
@@ -93729,7 +93774,7 @@ var scheduleIdOf = (body) => decodeAddress2(body).pipe(
 var NO_SCHEDULE_ID = "this request names no schedule. createSchedule, inspectSchedule and completeSchedule each take a JSON body with scheduleId; add it and send the request again. GET /openapi.json lists every capability";
 
 // src/static-caller-config.ts
-import { Schema as Schema143 } from "effect";
+import { Schema as Schema144 } from "effect";
 
 // src/static-routes.ts
 var openApi = { name: "openApi", path: "/openapi.json" };
@@ -93753,21 +93798,21 @@ var staticRoutes = new Map(
 var staticLxms = new Set(
   Array.from(staticRoutes.keys(), (name) => `${NSID_PREFIX}${name}`)
 );
-var StaticCallerDocuments = Schema143.fromJsonString(
-  Schema143.Array(
-    Schema143.Struct({
+var StaticCallerDocuments = Schema144.fromJsonString(
+  Schema144.Array(
+    Schema144.Struct({
       ...Document2.fields,
-      mischief: Schema143.optionalKey(
-        Schema143.Struct({
-          lxms: Schema143.optionalKey(
-            Schema143.Array(
-              Schema143.String.check(
-                Schema143.makeFilter(
+      mischief: Schema144.optionalKey(
+        Schema144.Struct({
+          lxms: Schema144.optionalKey(
+            Schema144.Array(
+              Schema144.String.check(
+                Schema144.makeFilter(
                   (lxm) => staticLxms.has(lxm) ? void 0 : `Unknown static caller lxm ${JSON.stringify(lxm)}. Use the exact lxm of a routed Mischief capability, then retry the plan.`
                 )
               )
             ).check(
-              Schema143.isMinLength(1, {
+              Schema144.isMinLength(1, {
                 message: "An empty static caller lxm grant would refuse every route. List at least one routed Mischief lxm, then retry the plan."
               })
             )
@@ -93980,10 +94025,10 @@ var fleetDecision = (name, reason) => {
   );
 };
 var FLEET_REPLY_REFUSAL = "Fleet callers cannot use deliverReply. Send the signed reply through Mischief's Rat King Postbox.";
-var refuseFleetReply = async (request2, issuer) => await auditPublicReply(
+var refuseFleetReply = async (body, issuer) => await auditPublicReply(
   "deliverReply",
   issuer,
-  await request2.text(),
+  body,
   Response.json(
     { error: "NotGranted", message: FLEET_REPLY_REFUSAL },
     { status: 403 }
@@ -94033,6 +94078,34 @@ var ordinaryAuthRequired = (did2, capability) => {
   );
 };
 var fleetReachChecked = (capability) => capability === "submitPlan" || capability === "createSchedule" || capability === "reviseRun";
+var directoryBody = async (request2, config, name, capability, issuer) => {
+  const publicReply = capability === "deliverReply";
+  const refusal3 = publicReply ? null : fleetCapabilityRefusal(config, name, capability);
+  if (refusal3 !== null) {
+    return { refusal: refusal3 };
+  }
+  const body = await readFleetBody(request2);
+  if (body === null) {
+    return { refusal: fleetBodyTooLarge() };
+  }
+  if (publicReply) {
+    fleetDecision(name, FLEET_REPLY_REFUSAL);
+    return { refusal: await refuseFleetReply(body, issuer) };
+  }
+  const credentialRefusal = fleetReachChecked(capability) ? fleetCredentialRefusal(body) : null;
+  if (credentialRefusal !== null) {
+    return {
+      refusal: Response.json(
+        {
+          error: credentialRefusal === FLEET_SCAN_LIMIT ? "FleetCredentialScanLimit" : "FleetSubmissionRefused",
+          message: credentialRefusal
+        },
+        { status: 403 }
+      )
+    };
+  }
+  return { body };
+};
 var admit = async (request2, env, did2, callers, capability, background) => {
   let resolved;
   const lxm = `${NSID_PREFIX}${capability}`;
@@ -94108,30 +94181,17 @@ var admit = async (request2, env, did2, callers, capability, background) => {
     } catch {
       Effect104.runSync(Effect104.logWarning("Verified fleet key was not confirmed"));
     }
-    if (capability === "deliverReply") {
-      fleetDecision(resolved.name, FLEET_REPLY_REFUSAL);
-      return { refusal: await refuseFleetReply(request2, caller.success.iss) };
-    }
-    const refusal3 = fleetCapabilityRefusal(
+    const checked = await directoryBody(
+      request2,
       env.MISCHIEF_FLEET_DEFAULTS,
       resolved.name,
-      capability
+      capability,
+      caller.success.iss
     );
-    if (refusal3 !== null) {
-      return { refusal: refusal3 };
+    if (checked.refusal !== void 0) {
+      return { refusal: checked.refusal };
     }
-    if (fleetReachChecked(capability)) {
-      submissionBody = await request2.text();
-      const credentialRefusal = fleetCredentialRefusal(submissionBody);
-      if (credentialRefusal !== null) {
-        return {
-          refusal: Response.json(
-            { error: "FleetSubmissionRefused", message: credentialRefusal },
-            { status: 403 }
-          )
-        };
-      }
-    }
+    submissionBody = checked.body;
   }
   return {
     body: async () => submissionBody ?? await request2.text(),
@@ -94156,7 +94216,7 @@ var worker_handler_default = {
         version: __BUNDLE_VERSION__
       });
     }
-    const callers = Schema144.decodeUnknownOption(StaticCallerDocuments)(
+    const callers = Schema145.decodeUnknownOption(StaticCallerDocuments)(
       env.MISCHIEF_CALLERS ?? ""
     );
     const { pathname } = new URL(request2.url);

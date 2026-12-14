@@ -2305,6 +2305,20 @@ it.live(
           caller
         )).status
       ).toBe(200);
+      const nested = `${'{"child":'.repeat(8)}${JSON.stringify("x".repeat(24_000))}${"}".repeat(8)}`;
+      const brief = Array.from({ length: 6 }, () => `Inspect: ${nested}`);
+
+      expect(
+        yield* postStored(
+          world,
+          "submitPlan",
+          { ...input, docs: { brief } },
+          caller
+        )
+      ).toMatchObject({
+        status: 403,
+        body: { error: "FleetCredentialScanLimit" },
+      });
       expect((yield* postStored(world, "submitPlan", carrying)).status).toBe(
         200
       );

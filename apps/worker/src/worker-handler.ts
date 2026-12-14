@@ -5,7 +5,11 @@ import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 
 import { serveDeskWake } from "./desk-waker-http.js";
-import { fleetCredentialRefusal } from "./fleet-credential.js";
+import { fleetBodyTooLarge, readFleetBody } from "./fleet-body.js";
+import {
+  FLEET_SCAN_LIMIT,
+  fleetCredentialRefusal,
+} from "./fleet-credential.js";
 import { fleetGrants } from "./fleet-defaults.js";
 import {
   fleetEvidenceNames,
@@ -90,11 +94,11 @@ const fleetDecision = (name: string, reason?: string) => {
 const FLEET_REPLY_REFUSAL =
   "Fleet callers cannot use deliverReply. Send the signed reply through Mischief's Rat King Postbox.";
 
-const refuseFleetReply = async (request: Request, issuer: string) =>
+const refuseFleetReply = async (body: string, issuer: string) =>
   await auditPublicReply(
     "deliverReply",
     issuer,
-    await request.text(),
+    body,
     Response.json(
       { error: "NotGranted", message: FLEET_REPLY_REFUSAL },
       { status: 403 }
@@ -165,6 +169,57 @@ const fleetReachChecked = (capability: string) =>
   capability === "submitPlan" ||
   capability === "createSchedule" ||
   capability === "reviseRun";
+
+const directoryBody = async (
+  request: Request,
+  config: string | undefined,
+  name: string,
+  capability: string,
+  issuer: string
+) => {
+  const publicReply = capability === "deliverReply";
+
+  const refusal = publicReply
+    ? null
+    : fleetCapabilityRefusal(config, name, capability);
+
+  if (refusal !== null) {
+    return { refusal };
+  }
+
+  const body = await readFleetBody(request);
+
+  if (body === null) {
+    return { refusal: fleetBodyTooLarge() };
+  }
+
+  if (publicReply) {
+    fleetDecision(name, FLEET_REPLY_REFUSAL);
+
+    return { refusal: await refuseFleetReply(body, issuer) };
+  }
+
+  const credentialRefusal = fleetReachChecked(capability)
+    ? fleetCredentialRefusal(body)
+    : null;
+
+  if (credentialRefusal !== null) {
+    return {
+      refusal: Response.json(
+        {
+          error:
+            credentialRefusal === FLEET_SCAN_LIMIT
+              ? "FleetCredentialScanLimit"
+              : "FleetSubmissionRefused",
+          message: credentialRefusal,
+        },
+        { status: 403 }
+      ),
+    };
+  }
+
+  return { body };
+};
 
 const admit = async (
   request: Request,
@@ -281,36 +336,19 @@ const admit = async (
       Effect.runSync(Effect.logWarning("Verified fleet key was not confirmed"));
     }
 
-    if (capability === "deliverReply") {
-      fleetDecision(resolved.name, FLEET_REPLY_REFUSAL);
-
-      return { refusal: await refuseFleetReply(request, caller.success.iss) };
-    }
-
-    const refusal = fleetCapabilityRefusal(
+    const checked = await directoryBody(
+      request,
       env.MISCHIEF_FLEET_DEFAULTS,
       resolved.name,
-      capability
+      capability,
+      caller.success.iss
     );
 
-    if (refusal !== null) {
-      return { refusal };
+    if (checked.refusal !== undefined) {
+      return { refusal: checked.refusal };
     }
 
-    if (fleetReachChecked(capability)) {
-      submissionBody = await request.text();
-
-      const credentialRefusal = fleetCredentialRefusal(submissionBody);
-
-      if (credentialRefusal !== null) {
-        return {
-          refusal: Response.json(
-            { error: "FleetSubmissionRefused", message: credentialRefusal },
-            { status: 403 }
-          ),
-        };
-      }
-    }
+    submissionBody = checked.body;
   }
 
   return {

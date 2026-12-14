@@ -1,6 +1,10 @@
 import { expect, it } from "@effect/vitest";
+import type { Schema } from "effect";
 
-import { fleetCredentialRefusal } from "../src/fleet-credential.js";
+import {
+  FLEET_SCAN_LIMIT,
+  fleetCredentialRefusal,
+} from "../src/fleet-credential.js";
 
 it("refuses private JWKs with nested metadata in JSON and pretty-printed briefs", () => {
   const jwk = {
@@ -43,4 +47,40 @@ it("refuses private JWKs with nested metadata in JSON and pretty-printed briefs"
       })
     )
   ).toBeNull();
+});
+
+it("shares the brace-walk budget across the submission", () => {
+  const inner = { text: "x".repeat(24_000) };
+  let nested: Schema.Json = inner;
+
+  for (let depth = 0; depth < 8; depth += 1) {
+    nested = { child: nested };
+  }
+
+  const brief = `Inspect this: ${JSON.stringify(nested)}`;
+
+  const request = (count: number) =>
+    JSON.stringify({
+      docs: { brief: Array.from({ length: count }, () => brief) },
+    });
+
+  expect(fleetCredentialRefusal(request(1))).toBeNull();
+  expect(fleetCredentialRefusal(request(6))).toBe(FLEET_SCAN_LIMIT);
+});
+
+it("scans malformed key armor with 100 KB of whitespace promptly", () => {
+  const boundary = "-".repeat(5);
+
+  const armor = [
+    `${boundary}BEGIN PRIVATE KEY${boundary}`,
+    " ".repeat(100_000),
+    "!",
+  ].join("\n");
+
+  const start = performance.now();
+
+  expect(
+    fleetCredentialRefusal(JSON.stringify({ docs: { brief: armor } }))
+  ).toBeNull();
+  expect(performance.now() - start).toBeLessThan(1000);
 });

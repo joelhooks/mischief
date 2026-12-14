@@ -24,7 +24,7 @@ const LEFT = String.raw`(?<![A-Za-z0-9_-])`;
 
 const RIGHT = String.raw`(?![A-Za-z0-9_-])`;
 
-const KEY_BODY = String.raw`\s+(?:[A-Za-z-]+:[^\n]*\n)*\s*(?:[A-Za-z0-9+/=]\s*){64,}`;
+const KEY_BODY = String.raw`(?=\s)(?:\s*[A-Za-z-]+:[^\n]*\n)*(?:\s*[A-Za-z0-9+/=]){64,}\s*`;
 
 const pattern = (kind: SecretKindValue, source: RegExp): Detector => ({
   kind,
@@ -216,7 +216,7 @@ const MAX_SPAN = 262_144;
 
 const MAX_DEPTH = 128;
 
-const MAX_TEXT_SCAN = 1_048_576;
+const MAX_SUBMISSION_SCAN = 1_048_576;
 
 const SCAN_LIMIT = "limit";
 
@@ -262,18 +262,21 @@ const objectEnd = (text: string, start: number, stop: number) => {
   return stop < text.length ? SCAN_LIMIT : null;
 };
 
-const scanPrivateJwkText = (text: string) => {
-  let remaining = MAX_TEXT_SCAN;
-
+const scanPrivateJwkText = (text: string, budget: { remaining: number }) => {
   for (const { index } of text.matchAll(/\{\s*"/gu)) {
-    const stop = Math.min(text.length, index + MAX_SPAN, index + remaining);
+    const stop = Math.min(
+      text.length,
+      index + MAX_SPAN,
+      index + budget.remaining
+    );
+
     const end = objectEnd(text, index, stop);
 
     if (end === SCAN_LIMIT) {
       return SCAN_LIMIT;
     }
 
-    remaining -= (end ?? stop) - index;
+    budget.remaining -= (end ?? stop) - index;
 
     if (
       end !== null &&
@@ -296,7 +299,7 @@ const SubmissionJson = Schema.fromJsonString(Schema.JsonObject);
 const CREDENTIAL_REFUSAL =
   "this brief carries a credential; pass its secret-store name instead";
 
-const SCAN_REFUSAL =
+export const FLEET_SCAN_LIMIT =
   "This submission could not be checked for credentials. Send a smaller JSON object and retry.";
 
 export const fleetCredentialRefusal = (body: string) => {
@@ -316,20 +319,22 @@ export const fleetCredentialRefusal = (body: string) => {
       return CREDENTIAL_REFUSAL;
     }
 
+    const budget = { remaining: MAX_SUBMISSION_SCAN };
+
     for (const text of jsonStrings(parsed.value)) {
-      const finding = scanPrivateJwkText(text);
+      const finding = scanPrivateJwkText(text, budget);
 
       if (finding === "found") {
         return CREDENTIAL_REFUSAL;
       }
 
       if (finding === SCAN_LIMIT) {
-        return SCAN_REFUSAL;
+        return FLEET_SCAN_LIMIT;
       }
     }
 
     return null;
   } catch {
-    return SCAN_REFUSAL;
+    return FLEET_SCAN_LIMIT;
   }
 };

@@ -15,11 +15,12 @@ it.effect(
       const defaults = yield* vars({ MISCHIEF_FLEET_DEFAULTS: "" });
 
       expect(defaults.MISCHIEF_FLEET_ADMISSION).toBe("off");
-      expect(defaults.MISCHIEF_FLEET_DEFAULTS).toContain(
-        '"desks":["armWatch"]'
-      );
+      expect(JSON.parse(defaults.MISCHIEF_FLEET_DEFAULTS)).toEqual({
+        everyone: ["submitPlan", "inspectRun", "abortRun", "readRun"],
+        desks: [],
+      });
 
-      const custom = '{"everyone":["openApi"],"desks":[]}';
+      const custom = '{"everyone":["readRun"],"desks":[]}';
 
       expect(
         yield* vars({
@@ -33,11 +34,22 @@ it.effect(
         MISCHIEF_FLEET_DEFAULTS: custom,
       });
 
-      const unsafe = yield* vars({
-        MISCHIEF_FLEET_ADMISSION: "on",
-        MISCHIEF_FLEET_DEFAULTS: '{"everyone":["spawnPeon"],"desks":[]}',
-      }).pipe(Effect.result);
+      for (const capability of [
+        "spawnPeon",
+        "notRegistered",
+        "armWatch",
+        "inspectDeskWake",
+        "createSchedule",
+      ]) {
+        const unsafe = yield* vars({
+          MISCHIEF_FLEET_ADMISSION: "on",
+          MISCHIEF_FLEET_DEFAULTS: JSON.stringify({
+            everyone: [],
+            desks: [capability],
+          }),
+        }).pipe(Effect.result);
 
-      expect(Result.isFailure(unsafe)).toBe(true);
+        expect(Result.isFailure(unsafe)).toBe(true);
+      }
     })
 );

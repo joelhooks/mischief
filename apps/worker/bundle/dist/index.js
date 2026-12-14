@@ -92381,84 +92381,39 @@ var serveDeskWake = async (request2, env, issuer, fleetName) => {
 };
 
 // src/fleet-defaults.ts
-import { Option as Option73, Schema as Schema131 } from "effect";
-
-// src/schedule-address.ts
 import { Option as Option72, Schema as Schema130 } from "effect";
-var ScheduleCapability = Schema130.Literals([
-  "createSchedule",
-  "inspectSchedule",
-  "completeSchedule"
-]);
-var SCHEDULE_CAPABILITIES = new Set(
-  ScheduleCapability.literals
-);
-var decodeAddress = Schema130.decodeUnknownOption(
-  Schema130.fromJsonString(
-    Schema130.Struct({ scheduleId: Schema130.optionalKey(Schema130.String) })
-  )
-);
-var scheduleIdOf = (body) => decodeAddress(body).pipe(
-  Option72.flatMap(({ scheduleId: scheduleId2 }) => Option72.fromUndefinedOr(scheduleId2)),
-  Option72.filter((scheduleId2) => scheduleId2 !== "")
-);
-var NO_SCHEDULE_ID = "this request names no schedule. createSchedule, inspectSchedule and completeSchedule each take a JSON body with scheduleId; add it and send the request again. GET /openapi.json lists every capability";
-
-// src/fleet-defaults.ts
-var DocumentCapability = Schema131.Union([
-  ScheduleCapability,
-  Schema131.Literals([
-    "submitPlan",
-    "inspectRun",
-    "answerRun",
-    "abortRun",
-    "resumeRun",
-    "reviseRun",
-    "thinkStatus",
-    "inspectDeskWake",
-    "openApi"
-  ])
-]);
-var FleetDefaults = Schema131.fromJsonString(
-  Schema131.Struct({
-    everyone: Schema131.Array(DocumentCapability),
-    desks: Schema131.Array(
-      Schema131.Literals([
-        "armWatch",
-        "listWatches",
-        "inspectWatch",
-        "cancelWatch",
-        "completeWatch"
-      ])
-    )
+var PEON_RUN_CAPABILITIES = [
+  "submitPlan",
+  "inspectRun",
+  "abortRun",
+  "readRun"
+];
+var FleetCapability = Schema130.Literals(PEON_RUN_CAPABILITIES);
+var FleetDefaults = Schema130.fromJsonString(
+  Schema130.Struct({
+    everyone: Schema130.Array(FleetCapability),
+    desks: Schema130.Array(FleetCapability)
   })
 );
 var DEFAULT_FLEET_GRANTS = JSON.stringify({
-  everyone: [
-    "submitPlan",
-    "inspectRun",
-    ...SCHEDULE_CAPABILITIES,
-    "thinkStatus",
-    "inspectDeskWake",
-    "openApi"
-  ],
-  desks: ["armWatch"]
+  everyone: PEON_RUN_CAPABILITIES,
+  desks: []
 });
 var DEFAULT_ADMISSION_RESERVED_NAMES = "claude-bridge-owner,cliproxy-owner,joel-iphone,mailbox,operator,pennywise-owner,rubicon-fitness-owner,servo,ship,switchboard,titan";
 var DESK2 = /^[a-z0-9-]+\/(?:[a-z0-9-]+-)?desk[0-9]*$/u;
-var fleetGrants = (config, name) => Schema131.decodeOption(FleetDefaults)(
+var fleetGrants = (config, name) => Schema130.decodeOption(FleetDefaults)(
   config === void 0 || config === "" ? DEFAULT_FLEET_GRANTS : config,
   {
     onExcessProperty: "error"
   }
 ).pipe(
-  Option73.map(
+  Option72.map(
     ({ everyone, desks }) => new Set(DESK2.test(name) ? [...everyone, ...desks] : everyone)
   )
 );
 
 // src/fleet-evidence-http.ts
-import { Effect as Effect96, Layer as Layer38, Result as Result15, Schema as Schema135 } from "effect";
+import { Effect as Effect96, Layer as Layer38, Result as Result15, Schema as Schema134 } from "effect";
 import { HttpRouter as HttpRouter4, HttpServer as HttpServer4 } from "effect/http";
 import { HttpApiBuilder as HttpApiBuilder5 } from "effect/http-api";
 
@@ -92466,23 +92421,23 @@ import { HttpApiBuilder as HttpApiBuilder5 } from "effect/http-api";
 import { Effect as Effect95, Layer as Layer37 } from "effect";
 
 // src/service-auth.ts
-import { Clock as Clock20, Data as Data11, Effect as Effect94, Option as Option74, Schema as Schema134 } from "effect";
+import { Clock as Clock20, Data as Data11, Effect as Effect94, Option as Option73, Schema as Schema133 } from "effect";
 
 // src/auth-refused.ts
-import { Schema as Schema133 } from "effect";
-var FleetRefusalCodeSchema = Schema133.Literals([
+import { Schema as Schema131 } from "effect";
+var FleetRefusalCodeSchema = Schema131.Literals([
   "NotRegistered",
   "FleetDirectoryUnconfirmed",
   "FleetKeyRefreshCoolingDown"
 ]);
-var RetryAfterSeconds = Schema133.Int.check(Schema133.isGreaterThan(0));
-var AuthRefused = class extends Schema133.TaggedError()(
+var RetryAfterSeconds = Schema131.Int.check(Schema131.isGreaterThan(0));
+var AuthRefused = class extends Schema131.TaggedError()(
   "AuthRefused",
   {
-    reason: Schema133.String,
-    code: Schema133.optionalKey(FleetRefusalCodeSchema),
-    unavailable: Schema133.optionalKey(Schema133.Boolean),
-    retryAfter: Schema133.optional(RetryAfterSeconds)
+    reason: Schema131.String,
+    code: Schema131.optionalKey(FleetRefusalCodeSchema),
+    unavailable: Schema131.optionalKey(Schema131.Boolean),
+    retryAfter: Schema131.optional(RetryAfterSeconds)
   }
 ) {
 };
@@ -92493,15 +92448,15 @@ var CachedKeyRejected = class extends Data11.TaggedError("CachedKeyRejected") {
 var NSID_PREFIX = "sh.mschf.mischief.";
 var SKEW_SECONDS = 5;
 var MINT = `Mint a fresh Rat King service token with serviceToken from @rat-king/mailbox-client/auth (ES256, signed with your DID's #atproto key): iss your DID, aud the host's audience, lxm ${NSID_PREFIX}<capability>, a unique jti of at least 16 characters, iat now and exp at most 60 seconds later. Send it as Authorization: Bearer <token>. If your DID is not on the host's allowlist, ask the Mischief operator to add your DID document.`;
-var RetryHint = Schema134.Struct({ retryAfter: RetryAfterSeconds });
+var RetryHint = Schema133.Struct({ retryAfter: RetryAfterSeconds });
 var serviceAuthRefusal = (request2, verifying, failure6) => {
-  const fleetCode = Schema134.decodeUnknownOption(FleetRefusalCodeSchema)(
+  const fleetCode = Schema133.decodeUnknownOption(FleetRefusalCodeSchema)(
     failure6.error
   );
-  const retryAfter = failure6.status === 503 ? Option74.getOrUndefined(
-    Schema134.decodeUnknownOption(RetryHint)(failure6.response)
+  const retryAfter = failure6.status === 503 ? Option73.getOrUndefined(
+    Schema133.decodeUnknownOption(RetryHint)(failure6.response)
   )?.retryAfter : void 0;
-  if (Option74.isSome(fleetCode)) {
+  if (Option73.isSome(fleetCode)) {
     return new AuthRefused({
       code: fleetCode.value,
       reason: failure6.message ?? failure6.error,
@@ -92601,45 +92556,45 @@ var replayLedger = (ledgerFor, readOnly) => Layer37.succeed(
 );
 
 // src/fleet-evidence-http.ts
-var LookupEvidenceConflict = class extends Schema135.TaggedError()(
+var LookupEvidenceConflict = class extends Schema134.TaggedError()(
   "LookupEvidenceConflict",
   {
-    code: Schema135.Literals([
+    code: Schema134.Literals([
       "LookupEvidenceWindowActive",
       "LookupEvidenceNotPrepared",
       "LookupArmRefused",
       "LookupEvidenceAdmissionOff"
     ]),
-    reason: Schema135.String
+    reason: Schema134.String
   },
   { httpApiStatus: 409 }
 ) {
 };
-var LookupEvidenceNotFound = Schema135.TaggedStruct("LookupEvidenceNotFound", {
-  reason: Schema135.String
+var LookupEvidenceNotFound = Schema134.TaggedStruct("LookupEvidenceNotFound", {
+  reason: Schema134.String
 }).annotate({ httpApiStatus: 404 });
-var LookupEvidenceUnavailable = Schema135.TaggedStruct(
+var LookupEvidenceUnavailable = Schema134.TaggedStruct(
   "LookupEvidenceUnavailable",
-  { reason: Schema135.String }
+  { reason: Schema134.String }
 ).annotate({ httpApiStatus: 503 });
-var controlConflict = Schema135.Union([
+var controlConflict = Schema134.Union([
   LookupEvidenceConflict,
   LookupEvidenceUnavailable
 ]);
-var controlMissing = Schema135.Union([
+var controlMissing = Schema134.Union([
   LookupEvidenceNotFound,
   LookupEvidenceUnavailable
 ]);
-var exactWindow = Schema135.Struct({ correlationId: LookupCorrelationId });
+var exactWindow = Schema134.Struct({ correlationId: LookupCorrelationId });
 var prepareFleetLookupEvidence = defineContract(
   "prepareFleetLookupEvidence",
   {
     description: "Generate the opaque ID for one private lookup evidence window",
     failure: controlConflict,
-    input: Schema135.Struct({}),
-    output: Schema135.Struct({
+    input: Schema134.Struct({}),
+    output: Schema134.Struct({
       correlationId: LookupCorrelationId,
-      serviceDid: Schema135.String
+      serviceDid: Schema134.String
     })
   }
 );
@@ -92648,8 +92603,8 @@ var activateFleetLookupEvidence = defineContract(
   {
     description: "Activate a privately prepared lookup window from a Rat King arm grant",
     failure: controlConflict,
-    input: Schema135.Struct({ arm: SignedLookupArm, fixture: ArmedFixtureSchema }),
-    output: Schema135.Struct({ active: Schema135.Literal(true) })
+    input: Schema134.Struct({ arm: SignedLookupArm, fixture: ArmedFixtureSchema }),
+    output: Schema134.Struct({ active: Schema134.Literal(true) })
   }
 );
 var inspectFleetLookupEvidence = defineContract(
@@ -92667,7 +92622,7 @@ var closeFleetLookupEvidence = defineContract("closeFleetLookupEvidence", {
   description: "Stop capturing lookup evidence for one exact window",
   failure: controlMissing,
   input: exactWindow,
-  output: Schema135.Struct({ closed: Schema135.Literal(true) })
+  output: Schema134.Struct({ closed: Schema134.Literal(true) })
 });
 var fleetEvidenceNames = /* @__PURE__ */ new Set([
   prepareFleetLookupEvidence.name,
@@ -92797,7 +92752,7 @@ var serveFleetEvidence = async (request2, env, capability) => {
 };
 
 // src/fleet-resolver.ts
-import { Clock as Clock21, Effect as Effect97, Function as Function2, Option as Option75 } from "effect";
+import { Clock as Clock21, Effect as Effect97, Function as Function2, Option as Option74 } from "effect";
 var fleetRefusal = (status, reason, busy2 = false, code, retryAfter) => new ServiceAuthFailure2({
   error: code ?? (busy2 ? "FleetAdmissionBusy" : refusalCode(status)),
   message: `${reason}. ${retryGuide(status)}.`,
@@ -92828,7 +92783,7 @@ var fleetResolver = (env, callers, onResolved, digest, background, refresh) => d
   Effect97.fn("FleetAdmission.resolve")(function* resolve2(did2) {
     const listed = callers.find(({ id }) => id === did2);
     const name = callerName(did2);
-    if (listed !== void 0 || Option75.isNone(name)) {
+    if (listed !== void 0 || Option74.isNone(name)) {
       return listed;
     }
     if (needsExplicitEntry(name.value, env)) {
@@ -92918,7 +92873,7 @@ var fleetResolver = (env, callers, onResolved, digest, background, refresh) => d
 );
 
 // src/peon-http.ts
-import { Clock as Clock23, Effect as Effect98, Layer as Layer39, Schema as Schema136 } from "effect";
+import { Clock as Clock23, Effect as Effect98, Layer as Layer39, Schema as Schema135 } from "effect";
 import { HttpRouter as HttpRouter5, HttpServer as HttpServer5 } from "effect/http";
 import { HttpApiBuilder as HttpApiBuilder6 } from "effect/http-api";
 var peonCommandRpc = (operation) => peonRpc(operation).pipe(
@@ -92980,7 +92935,7 @@ var peonServices = (env, owner) => {
     destroyPeon: (input) => Effect98.gen(function* destroy() {
       const entry3 = yield* entryFor(input.peonId);
       if (entry3.state === "destroyed") {
-        return yield* Schema136.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
+        return yield* Schema135.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
           Effect98.orDie
         );
       }
@@ -92990,7 +92945,7 @@ var peonServices = (env, owner) => {
     inspectPeon: ({ peonId }) => Effect98.gen(function* inspect() {
       const entry3 = yield* entryFor(peonId);
       if (entry3.state === "destroyed") {
-        return yield* Schema136.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
+        return yield* Schema135.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
           Effect98.orDie
         );
       }
@@ -93102,47 +93057,47 @@ var servePeon = async (request2, env, owner, capability) => {
 };
 
 // src/reply-sender.ts
-import { DateTime as DateTime8, Effect as Effect99, Option as Option77, Schema as Schema138 } from "effect";
+import { DateTime as DateTime8, Effect as Effect99, Option as Option76, Schema as Schema137 } from "effect";
 
 // src/run-address.ts
-import { Option as Option76, Schema as Schema137 } from "effect";
-var decodeAddress2 = Schema137.decodeUnknownOption(
-  Schema137.fromJsonString(
-    Schema137.Struct({
-      replyTo: Schema137.optionalKey(Schema137.String),
-      runId: Schema137.optionalKey(Schema137.String)
+import { Option as Option75, Schema as Schema136 } from "effect";
+var decodeAddress = Schema136.decodeUnknownOption(
+  Schema136.fromJsonString(
+    Schema136.Struct({
+      replyTo: Schema136.optionalKey(Schema136.String),
+      runId: Schema136.optionalKey(Schema136.String)
     })
   )
 );
-var runIdOf = (body) => decodeAddress2(body).pipe(
-  Option76.flatMap(
-    ({ replyTo, runId: runId2 }) => Option76.orElse(
-      Option76.fromUndefinedOr(runId2),
-      () => Option76.fromUndefinedOr(
+var runIdOf = (body) => decodeAddress(body).pipe(
+  Option75.flatMap(
+    ({ replyTo, runId: runId2 }) => Option75.orElse(
+      Option75.fromUndefinedOr(runId2),
+      () => Option75.fromUndefinedOr(
         replyTo?.includes("/") === true ? replyTo.split("/")[0] : void 0
       )
     )
   ),
-  Option76.filter((runId2) => runId2 !== "")
+  Option75.filter((runId2) => runId2 !== "")
 );
 var NO_RUN_ID = "this request names no run. Every run capability takes a JSON body with runId. deliverReply can find its run from replyTo only when replyTo is <runId>/<step>#<visit>; a Rat King message id (an ask sent as real mail, like 3mxoabjvtfwka) has no run in it, so add the run's runId (inspectRun shows the ask under awaiting). Add runId to the body and send it again; GET /openapi.json lists every capability";
 
 // src/reply-sender.ts
-var decodeLine2 = Schema138.decodeUnknownOption(
-  Schema138.fromJsonString(
-    Schema138.Struct({
-      from: Schema138.optionalKey(Schema138.String),
-      replyTo: Schema138.optionalKey(Schema138.String)
+var decodeLine2 = Schema137.decodeUnknownOption(
+  Schema137.fromJsonString(
+    Schema137.Struct({
+      from: Schema137.optionalKey(Schema137.String),
+      replyTo: Schema137.optionalKey(Schema137.String)
     })
   )
 );
-var ownName = (did2) => Option77.map(
-  Option77.orElse(nameFor(did2), () => fleetNameOf(did2)),
+var ownName = (did2) => Option76.map(
+  Option76.orElse(nameFor(did2), () => fleetNameOf(did2)),
   canonicalSender
 );
 var senderComparison = (did2, from4) => {
   const own = ownName(did2);
-  if (Option77.isNone(own)) {
+  if (Option76.isNone(own)) {
     return "no-fleet-name";
   }
   if (from4 === void 0) {
@@ -93162,7 +93117,7 @@ var reasonFor = (comparison, who, from4) => {
   }
   return `this reply says it is from ${from4}, but the authenticated caller is ${who}. Over the Worker a caller can answer only as itself. ${from4} answers by mailing Mischief's Postbox, or by calling deliverReply itself with from set to ${from4}. Nothing changed.`;
 };
-var comparisonOf = (did2, line) => Option77.match(line, {
+var comparisonOf = (did2, line) => Option76.match(line, {
   onNone: () => "undecodable",
   onSome: ({ from: from4 }) => senderComparison(did2, from4)
 });
@@ -93170,34 +93125,34 @@ var replySenderRefusal = (did2, body) => {
   const line = decodeLine2(body);
   const comparison = comparisonOf(did2, line);
   if (comparison === "match") {
-    return Option77.none();
+    return Option76.none();
   }
-  const { from: from4, replyTo = "" } = Option77.getOrElse(line, () => ({
+  const { from: from4, replyTo = "" } = Option76.getOrElse(line, () => ({
     from: void 0,
     replyTo: ""
   }));
-  const who = Option77.getOrElse(ownName(did2), () => did2);
-  return Option77.some(
+  const who = Option76.getOrElse(ownName(did2), () => did2);
+  return Option76.some(
     new ReplyRefused({
       reason: reasonFor(comparison, who, from4),
       replyTo
     })
   );
 };
-var replyRefusedResponse = (refusal3) => Response.json(Schema138.encodeSync(ReplyRefused)(refusal3), { status: 422 });
+var replyRefusedResponse = (refusal3) => Response.json(Schema137.encodeSync(ReplyRefused)(refusal3), { status: 422 });
 var bodyRefusal = (capability, iss, body, env) => {
   if (capability === "submitPlan" || capability === "createSchedule") {
-    return Option77.map(
-      Option77.fromUndefinedOr(
+    return Option76.map(
+      Option76.fromUndefinedOr(
         submitMailReachReason(iss, body, env.MISCHIEF_MAIL_REACH)
       ),
       (reason) => Response.json({ error: reason }, { status: 403 })
     );
   }
   if (capability === "deliverReply") {
-    return Option77.map(replySenderRefusal(iss, body), replyRefusedResponse);
+    return Option76.map(replySenderRefusal(iss, body), replyRefusedResponse);
   }
-  return Option77.none();
+  return Option76.none();
 };
 var replyAuditLine = (entry3) => `deliverReply ${JSON.stringify({
   at: entry3.at,
@@ -93209,20 +93164,20 @@ var replyAuditLine = (entry3) => `deliverReply ${JSON.stringify({
   route: "public",
   runId: entry3.runId ?? null
 })}`;
-var decodeTag = Schema138.decodeUnknownOption(
-  Schema138.fromJsonString(Schema138.Struct({ _tag: Schema138.String }))
+var decodeTag = Schema137.decodeUnknownOption(
+  Schema137.fromJsonString(Schema137.Struct({ _tag: Schema137.String }))
 );
 var resultOf2 = async (response) => {
   if (response.ok) {
     return "accepted";
   }
   const tag = decodeTag(await response.clone().text());
-  return Option77.exists(tag, ({ _tag }) => _tag === "AlreadyJournaled") ? "already-journaled" : "refused";
+  return Option76.exists(tag, ({ _tag }) => _tag === "AlreadyJournaled") ? "already-journaled" : "refused";
 };
 var logReply = Effect99.fn("reply.audit")(function* logReply2(entry3) {
   const now = yield* DateTime8.now;
   const line = decodeLine2(entry3.body);
-  const from4 = Option77.getOrUndefined(line)?.from;
+  const from4 = Option76.getOrUndefined(line)?.from;
   yield* Effect99.logInfo(
     replyAuditLine({
       at: DateTime8.formatIso(now),
@@ -93231,7 +93186,7 @@ var logReply = Effect99.fn("reply.audit")(function* logReply2(entry3) {
       issuer: entry3.issuer,
       reason: entry3.reason,
       result: entry3.result,
-      runId: Option77.getOrUndefined(runIdOf(entry3.body))
+      runId: Option76.getOrUndefined(runIdOf(entry3.body))
     })
   );
 });
@@ -93243,6 +93198,27 @@ var auditPublicReply = async (capability, issuer, body, response, reason) => {
   }
   return response;
 };
+
+// src/schedule-address.ts
+import { Option as Option77, Schema as Schema138 } from "effect";
+var ScheduleCapability = Schema138.Literals([
+  "createSchedule",
+  "inspectSchedule",
+  "completeSchedule"
+]);
+var SCHEDULE_CAPABILITIES = new Set(
+  ScheduleCapability.literals
+);
+var decodeAddress2 = Schema138.decodeUnknownOption(
+  Schema138.fromJsonString(
+    Schema138.Struct({ scheduleId: Schema138.optionalKey(Schema138.String) })
+  )
+);
+var scheduleIdOf = (body) => decodeAddress2(body).pipe(
+  Option77.flatMap(({ scheduleId: scheduleId2 }) => Option77.fromUndefinedOr(scheduleId2)),
+  Option77.filter((scheduleId2) => scheduleId2 !== "")
+);
+var NO_SCHEDULE_ID = "this request names no schedule. createSchedule, inspectSchedule and completeSchedule each take a JSON body with scheduleId; add it and send the request again. GET /openapi.json lists every capability";
 
 // src/static-caller-config.ts
 import { Schema as Schema139 } from "effect";

@@ -128,7 +128,7 @@ it.effect(
   "an explicit opt-in emits the requested fleet defaults with the same directory migration",
   () =>
     Effect.gen(function* enabled() {
-      const defaults = '{"everyone":["inspectSchedule"],"desks":["armWatch"]}';
+      const defaults = '{"everyone":["inspectRun"],"desks":["abortRun"]}';
 
       const reserved = "example/control,example/alias";
 

@@ -17,11 +17,9 @@ export const fleetAdmissionVars = Effect.gen(function* fleetAdmissionVars() {
     Config.map((value) => (value === "" ? DEFAULT_FLEET_GRANTS : value))
   );
 
-  if (mode === "on") {
-    yield* Schema.decodeEffect(FleetDefaults)(defaults, {
-      onExcessProperty: "error",
-    });
-  }
+  yield* Schema.decodeEffect(FleetDefaults)(defaults, {
+    onExcessProperty: "error",
+  });
 
   const reserved = yield* Config.String(
     "MISCHIEF_ADMISSION_RESERVED_NAMES"

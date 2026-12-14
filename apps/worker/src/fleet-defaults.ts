@@ -1,50 +1,24 @@
 import { Option, Schema } from "effect";
 
-import {
-  ScheduleCapability,
-  SCHEDULE_CAPABILITIES,
-} from "./schedule-address.js";
+const PEON_RUN_CAPABILITIES = [
+  "submitPlan",
+  "inspectRun",
+  "abortRun",
+  "readRun",
+] as const;
 
-const DocumentCapability = Schema.Union([
-  ScheduleCapability,
-  Schema.Literals([
-    "submitPlan",
-    "inspectRun",
-    "answerRun",
-    "abortRun",
-    "resumeRun",
-    "reviseRun",
-    "thinkStatus",
-    "inspectDeskWake",
-    "openApi",
-  ]),
-]);
+const FleetCapability = Schema.Literals(PEON_RUN_CAPABILITIES);
 
 export const FleetDefaults = Schema.fromJsonString(
   Schema.Struct({
-    everyone: Schema.Array(DocumentCapability),
-    desks: Schema.Array(
-      Schema.Literals([
-        "armWatch",
-        "listWatches",
-        "inspectWatch",
-        "cancelWatch",
-        "completeWatch",
-      ])
-    ),
+    everyone: Schema.Array(FleetCapability),
+    desks: Schema.Array(FleetCapability),
   })
 );
 
 export const DEFAULT_FLEET_GRANTS = JSON.stringify({
-  everyone: [
-    "submitPlan",
-    "inspectRun",
-    ...SCHEDULE_CAPABILITIES,
-    "thinkStatus",
-    "inspectDeskWake",
-    "openApi",
-  ],
-  desks: ["armWatch"],
+  everyone: PEON_RUN_CAPABILITIES,
+  desks: [],
 });
 
 export const DEFAULT_ADMISSION_RESERVED_NAMES =

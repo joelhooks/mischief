@@ -5,7 +5,6 @@ import type { ServerResponse } from "node:http";
 
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { UnknownRun } from "@mischief/core";
 import {
   authenticateClaims,
   base64url,
@@ -27,12 +26,12 @@ import {
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { build } from "esbuild";
 
-import { DEFAULT_FLEET_GRANTS, FleetDefaults } from "../src/fleet-defaults.js";
 import {
   LookupCorrelationId,
   LookupEvidenceInspection,
   tokenDigestOf,
 } from "../src/fleet-lookup-evidence.js";
+import { FLEET_MAIL_HEADER } from "../src/fleet-mail-policy.js";
 import { GET_PEER, RESOLVE_NAME } from "../src/fleet-peer.js";
 import { OBJECT_HEADER } from "../src/postbox-mail.js";
 import cutover from "./fixtures/rat-king-cutover.json" with { type: "json" };
@@ -360,31 +359,27 @@ const mailboxFixture = (documents: readonly Caller[]) =>
     };
   });
 
-const spec = (world: Workerd, caller: Caller) =>
-  bearer(caller, "openApi").pipe(
+const spec = ({ port }: Workerd, caller: Caller) =>
+  bearer(caller, "inspectRun").pipe(
     Effect.flatMap((authorization) =>
-      getJson(world, "/openapi.json", authorization)
+      HttpClientRequest.post(`http://127.0.0.1:${port}/inspectRun`).pipe(
+        HttpClientRequest.setHeader("authorization", authorization),
+        HttpClientRequest.bodyJsonUnsafe({ runId: "admission-probe" }),
+        HttpClient.execute,
+        Effect.flatMap((response) =>
+          response.json.pipe(
+            Effect.map((body) => ({
+              body,
+              retryAfter: response.headers["retry-after"],
+              status: response.status,
+            }))
+          )
+        )
+      )
     )
   );
 
-const shippedGrants = Schema.decodeSync(FleetDefaults)(DEFAULT_FLEET_GRANTS);
-
-const explicitControlGrants = JSON.stringify({
-  everyone: [
-    ...shippedGrants.everyone,
-    "answerRun",
-    "abortRun",
-    "resumeRun",
-    "reviseRun",
-  ],
-  desks: [
-    ...shippedGrants.desks,
-    "listWatches",
-    "inspectWatch",
-    "cancelWatch",
-    "completeWatch",
-  ],
-});
+const admittedProbeStatus = 422;
 
 const questionPlan = {
   defaults: { agent: {} },
@@ -459,7 +454,6 @@ it.live(
       );
 
       const alarmTarget = yield* freshCaller("sample.desk.pi");
-      const otherDesk = yield* freshCaller("another.desk.pi");
 
       const mail = yield* mailboxFixture([
         desk,
@@ -471,7 +465,6 @@ it.live(
         phone,
         ...reserved,
         alarmTarget,
-        otherDesk,
       ]);
 
       const bundle = yield* mailPolicyBundle;
@@ -479,7 +472,6 @@ it.live(
       const world = yield* prepare(30_000, [listed], undefined, {
         bundle,
         fleetAdmission: "on",
-        fleetDefaults: explicitControlGrants,
         holdAlarmTo: "sample/desk",
         admissionReservedNames: "fixture-system",
         mailReach: JSON.stringify({ [desk.did]: ["example/worker"] }),
@@ -489,10 +481,14 @@ it.live(
 
       yield* start(world);
 
-      expect((yield* spec(world, listed)).status).toBe(200);
-      const own = { ...watch, notify: { cc: [], to: ["example/ops-desk2"] } };
+      expect((yield* spec(world, listed)).status).toBe(admittedProbeStatus);
       expect(
-        (yield* postStored(world, "armWatch", own, listed)).body
+        (yield* postStored(
+          world,
+          "armWatch",
+          { ...watch, notify: { cc: [], to: ["example/ops-desk2"] } },
+          listed
+        )).body
       ).toMatchObject({ code: "NotGranted" });
       expect(mail.queries).toEqual([]);
 
@@ -506,11 +502,11 @@ it.live(
       expect((yield* spec(world, alarmTarget)).status).toBe(401);
       expect(mail.queries).toEqual([]);
 
-      const badAudience = yield* bearer(desk, "openApi", {
+      const badAudience = yield* bearer(desk, "inspectRun", {
         aud: "did:web:wrong.example.invalid#mischief",
       });
 
-      expect((yield* getJson(world, "/openapi.json", badAudience)).status).toBe(
+      expect((yield* postAs(world, "inspectRun", {}, badAudience)).status).toBe(
         401
       );
       expect(mail.queries).toEqual([]);
@@ -527,104 +523,28 @@ it.live(
         { concurrency: "unbounded" }
       );
 
-      expect(accepted.map(({ status }) => status)).toEqual([
-        200, 200, 200, 200, 200, 200,
-      ]);
-      expect(
-        (yield* postStored(
-          world,
-          "inspectDeskWake",
-          { name: "another/desk" },
-          desk
-        )).status
-      ).toBe(403);
-      expect(
-        (yield* postStored(
-          world,
-          "inspectDeskWake",
-          { name: "example/ops-desk2" },
-          desk
-        )).body
-      ).toMatchObject({ state: "asleep" });
-      expect(
-        (yield* postStored(world, "thinkStatus", {}, desk)).body
-      ).toMatchObject({ host: { model: "redacted", wired: false } });
+      expect(accepted.map(({ status }) => status)).toEqual(
+        Array.from({ length: 6 }, () => admittedProbeStatus)
+      );
+
+      for (const capability of [
+        "inspectDeskWake",
+        "thinkStatus",
+        "openApi",
+        "armWatch",
+        "createSchedule",
+      ]) {
+        const response = yield* postStored(world, capability, {}, desk);
+        expect(response).toMatchObject({
+          status: 403,
+          body: { error: "NotGranted" },
+        });
+      }
+
       expect(
         (yield* postStored(world, "thinkStatus", {}, listed)).body
       ).toMatchObject({ host: { model: "faux", wired: true } });
       expect((yield* spec(world, bare)).status).toBe(401);
-      const armed = yield* postStored(world, "armWatch", own, desk);
-      expect(armed.status).toBe(200);
-
-      const { watchId } = yield* Schema.decodeUnknownEffect(
-        Schema.Struct({ watchId: Schema.String })
-      )(armed.body);
-
-      expect(
-        (yield* postStored(world, "listWatches", {}, desk)).body
-      ).toMatchObject({ watches: [{ watchId }] });
-      expect(
-        (yield* postStored(world, "inspectWatch", { watchId }, desk)).status
-      ).toBe(200);
-
-      const other = yield* postStored(
-        world,
-        "armWatch",
-        { ...watch, notify: { to: ["another/desk"], cc: [] } },
-        otherDesk
-      );
-
-      const otherId = yield* Schema.decodeUnknownEffect(
-        Schema.Struct({ watchId: Schema.String })
-      )(other.body);
-
-      expect(
-        (yield* postStored(
-          world,
-          "listWatches",
-          { owner: otherDesk.did },
-          desk
-        )).body
-      ).toMatchObject({ watches: [{ watchId }] });
-      expect(
-        (yield* postStored(world, "inspectWatch", otherId, desk)).body
-      ).toMatchObject({ code: "NotOwner" });
-      expect(
-        (yield* postStored(
-          world,
-          "cancelWatch",
-          { watchId, requestId: "cancel-fleet" },
-          desk
-        )).status
-      ).toBe(200);
-
-      const second = yield* postStored(
-        world,
-        "armWatch",
-        { ...own, requestId: "fleet-watch-complete" },
-        desk
-      );
-
-      const complete = yield* Schema.decodeUnknownEffect(
-        Schema.Struct({ watchId: Schema.String })
-      )(second.body);
-
-      expect(
-        (yield* postStored(
-          world,
-          "completeWatch",
-          { ...complete, requestId: "complete-fleet" },
-          desk
-        )).status
-      ).toBe(200);
-      expect(
-        (yield* postStored(
-          world,
-          "armWatch",
-          { ...watch, notify: { cc: [], to: ["example/worker"] } },
-          desk
-        )).body
-      ).toMatchObject({ code: "NotGranted" });
 
       expect((yield* spec(world, bareDeskSuffix)).status).toBe(401);
 
@@ -649,69 +569,21 @@ it.live(
         )).status
       ).toBe(200);
 
-      const revision = { runId, plan: questionPlan, dryRun: true };
-      expect(
-        (yield* postStored(world, "reviseRun", revision, worker)).status
-      ).toBe(200);
-      expect(
-        (yield* postStored(world, "reviseRun", revision, desk)).status
-      ).toBe(422);
-
-      const foreignRevision = {
-        ...revision,
-        plan: {
-          ...questionPlan,
-          envelope: { ...questionPlan.envelope, names: ["another/desk"] },
-        },
-      };
-
-      const refusedRevision = yield* postStored(
-        world,
+      for (const capability of [
         "reviseRun",
-        foreignRevision,
-        worker
-      );
-
-      expect(refusedRevision.status).toBe(403);
-      expect(JSON.stringify(refusedRevision.body)).toContain("outside caller");
-      expect(
-        (yield* postStored(world, "extendRun", { runId, maxSteps: 99 }, worker))
-          .status
-      ).toBe(403);
-      expect(
-        (yield* postStored(world, "pauseRun", { runId }, worker)).status
-      ).toBe(403);
-      expect((yield* post(world, "resumeRun", { runId }, worker)).status).toBe(
-        200
-      );
-      expect(
-        (yield* postStored(world, "resumeRun", { runId }, desk)).status
-      ).toBe(422);
-
-      const foreignAnswer = yield* postStored(
-        world,
+        "extendRun",
+        "pauseRun",
+        "resumeRun",
         "answerRun",
-        { runId, reply: "yes" },
-        desk
-      );
+      ]) {
+        expect(
+          yield* postStored(world, capability, { runId }, worker)
+        ).toMatchObject({
+          status: 403,
+          body: { error: "NotGranted" },
+        });
+      }
 
-      const foreignAbort = yield* postStored(
-        world,
-        "abortRun",
-        { runId },
-        desk
-      );
-
-      expect(
-        (yield* Schema.decodeUnknownEffect(UnknownRun)(foreignAnswer.body))
-          .runId
-      ).toBe(runId);
-      expect(
-        (yield* Schema.decodeUnknownEffect(UnknownRun)(foreignAbort.body)).runId
-      ).toBe(runId);
-      expect(
-        (yield* post(world, "answerRun", { runId, reply: "yes" }, worker)).body
-      ).toMatchObject({ status: "done" });
       const aborted = "fleet-owner-abort";
       expect(
         (yield* post(
@@ -732,17 +604,15 @@ it.live(
         403
       );
 
-      for (const capability of ["submitPlan", "createSchedule"]) {
-        const response = yield* postStored(
-          world,
-          capability,
-          { escalateTo: "example/worker", plan: questionPlan },
-          desk
-        );
+      const foreignMail = yield* postStored(
+        world,
+        "submitPlan",
+        { escalateTo: "example/worker", plan: questionPlan },
+        desk
+      );
 
-        expect(response.status).toBe(403);
-        expect(JSON.stringify(response.body)).toContain("outside caller");
-      }
+      expect(foreignMail.status).toBe(403);
+      expect(JSON.stringify(foreignMail.body)).toContain("outside caller");
 
       const judgeRun = "fleet-shadow-judge";
       expect(
@@ -789,8 +659,6 @@ it.live(
       expect(mail.queries).toEqual([
         "example/ops-desk2",
         desk.did,
-        "another/desk",
-        otherDesk.did,
         "example/worker",
         worker.did,
         "example/ops_team-desk",
@@ -895,12 +763,19 @@ it.live(
       const objectRequest = (
         capability: string,
         id: string,
-        payload: Schema.Json
-      ) =>
-        HttpClientRequest.post(
+        payload: Schema.Json,
+        fleet = false
+      ) => {
+        const name = `${desk.did}/${id}`;
+
+        const headers = fleet
+          ? { [OBJECT_HEADER]: name, [FLEET_MAIL_HEADER]: "self" }
+          : { [OBJECT_HEADER]: name };
+
+        return HttpClientRequest.post(
           `http://127.0.0.1:${world.port}/test/${capability}`
         ).pipe(
-          HttpClientRequest.setHeader(OBJECT_HEADER, `${desk.did}/${id}`),
+          HttpClientRequest.setHeaders(headers),
           HttpClientRequest.bodyJsonUnsafe(payload),
           HttpClient.execute,
           Effect.flatMap((response) =>
@@ -909,6 +784,7 @@ it.live(
             )
           )
         );
+      };
 
       for (const [capability, input] of [
         ["submitPlan", { plan: questionPlan, runId: "policy" }],
@@ -922,9 +798,12 @@ it.live(
           },
         ],
       ] as const) {
-        expect((yield* postStored(world, capability, input, desk)).status).toBe(
-          200
-        );
+        const stored =
+          capability === "submitPlan"
+            ? yield* postStored(world, capability, input, desk)
+            : yield* objectRequest(capability, "policy", input, true);
+
+        expect(stored.status).toBe(200);
 
         for (const recipient of ["example/worker", "shadow/judge"]) {
           const direct = yield* objectRequest(capability, "policy", {
@@ -953,16 +832,17 @@ it.live(
       const custom = yield* prepare(30_000, [], undefined, {
         bundle,
         fleetAdmission: "on",
-        fleetDefaults: '{"everyone":["openApi"],"desks":[]}',
+        fleetDefaults: '{"everyone":["abortRun"],"desks":[]}',
         watchMail: mail,
       });
 
       const logs: string[] = [];
       yield* start(custom, logs);
-      expect((yield* spec(custom, desk)).status).toBe(200);
-      expect((yield* postStored(custom, "thinkStatus", {}, desk)).status).toBe(
-        403
-      );
+      expect(
+        (yield* postStored(custom, "abortRun", { runId: "missing" }, desk))
+          .status
+      ).toBe(422);
+      expect((yield* spec(custom, desk)).status).toBe(403);
 
       const invalid = yield* prepare(30_000, [], undefined, {
         bundle,
@@ -973,7 +853,9 @@ it.live(
 
       yield* start(invalid);
       expect((yield* spec(invalid, desk)).status).toBe(503);
-      expect((yield* spec(invalid, invalid.driver)).status).toBe(200);
+      expect((yield* spec(invalid, invalid.driver)).status).toBe(
+        admittedProbeStatus
+      );
       const captured = logs.join("");
       expect(captured).toMatch(
         /Fleet caller admitted[^\n]*name: 'custom\/desk'[^\n]*reason: 'verified and granted'/u
@@ -1001,15 +883,7 @@ it.live(
 
       yield* start(world);
 
-      expect((yield* spec(world, desk)).status).toBe(200);
-      expect(
-        (yield* postStored(
-          world,
-          "armWatch",
-          { ...watch, notify: { to: ["example/desk"], cc: [] } },
-          desk
-        )).status
-      ).toBe(200);
+      expect((yield* spec(world, desk)).status).toBe(admittedProbeStatus);
       expect(mail.queries).toEqual(["example/desk", desk.did]);
       expect(mail.mailboxWakes).toEqual([desk.did]);
       yield* mail.verifyTokens;
@@ -1041,10 +915,12 @@ it.live(
         { concurrency: "unbounded" }
       );
 
-      expect(responses.map(({ status }) => status)).toEqual([200, 200, 200]);
+      expect(responses.map(({ status }) => status)).toEqual(
+        Array.from({ length: 3 }, () => admittedProbeStatus)
+      );
 
       for (const caller of callers) {
-        expect((yield* spec(world, caller)).status).toBe(200);
+        expect((yield* spec(world, caller)).status).toBe(admittedProbeStatus);
       }
 
       expect(mail.probe.calls).toHaveLength(1);
@@ -1098,7 +974,7 @@ for (const [label, fault, hold] of unconfirmedProbes) {
         });
 
         yield* start(world);
-        expect((yield* spec(world, listed)).status).toBe(200);
+        expect((yield* spec(world, listed)).status).toBe(admittedProbeStatus);
         expect(mail.probe.calls).toEqual([]);
 
         for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -1116,7 +992,7 @@ for (const [label, fault, hold] of unconfirmedProbes) {
           }
         }
 
-        expect((yield* spec(world, listed)).status).toBe(200);
+        expect((yield* spec(world, listed)).status).toBe(admittedProbeStatus);
         expect(mail.probe.calls).toHaveLength(1);
         expect(mail.queries).toEqual([]);
         expect(mail.mailboxWakes).toEqual([]);
@@ -1140,7 +1016,7 @@ it.live(
       });
 
       yield* start(world);
-      expect((yield* spec(world, listed)).status).toBe(200);
+      expect((yield* spec(world, listed)).status).toBe(admittedProbeStatus);
       expect(mail.queries).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
@@ -1356,7 +1232,10 @@ it.live.each(["workerd", "noContext"] as const)(
         { concurrency: 2 }
       );
 
-      expect(admitted.map(({ status }) => status)).toEqual([200, 200]);
+      expect(admitted.map(({ status }) => status)).toEqual([
+        admittedProbeStatus,
+        admittedProbeStatus,
+      ]);
       expect(mail.probe.calls).toHaveLength(1);
       expect(mail.traces[0]).toMatchObject({
         correlationId,
@@ -1607,7 +1486,9 @@ it.live(
       });
 
       yield* start(world);
-      expect(yield* spec(world, fleet)).toMatchObject({ status: 200 });
+      expect(yield* spec(world, fleet)).toMatchObject({
+        status: admittedProbeStatus,
+      });
       const unsigned = yield* postAs(world, "unknownRoute", {}, "");
 
       for (const route of evidenceRoutes) {
@@ -1685,9 +1566,11 @@ it.live.each([false, true])(
       const authentic = yield* spec(world, operator);
 
       if (configured) {
-        expect(authentic).toEqual(yield* getJson(world, "/openapi.json", ""));
+        expect(authentic).toMatchObject(
+          yield* postAs(world, "inspectRun", {}, "")
+        );
       } else {
-        expect(authentic.status).toBe(200);
+        expect(authentic.status).toBe(admittedProbeStatus);
       }
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
@@ -1736,7 +1619,13 @@ it.live(
       });
 
       yield* start(world);
-      const publicSpec = yield* spec(world, world.driver);
+
+      const publicSpec = yield* getJson(
+        world,
+        "/openapi.json",
+        yield* bearer(world.driver, "openApi")
+      );
+
       expect(publicSpec.status).toBe(200);
 
       const specBody = yield* Schema.decodeUnknownEffect(
@@ -2144,8 +2033,8 @@ it.live(
         )
       ).toBe(true);
       mail.peers.set(first.did, first.document);
-      expect((yield* spec(world, first)).status).toBe(200);
-      expect((yield* spec(world, next)).status).toBe(200);
+      expect((yield* spec(world, first)).status).toBe(admittedProbeStatus);
+      expect((yield* spec(world, next)).status).toBe(admittedProbeStatus);
       expect(mail.mailboxWakes).toEqual([first.did, next.did]);
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
@@ -2174,7 +2063,7 @@ for (const [status, error] of [
         expect(mail.mailboxWakes).toEqual([]);
 
         mail.peerFailures.delete(desk.did);
-        expect((yield* spec(world, desk)).status).toBe(200);
+        expect((yield* spec(world, desk)).status).toBe(admittedProbeStatus);
         expect(mail.mailboxWakes).toEqual([desk.did]);
         expect(mail.queries).toEqual([
           "example/desk",
@@ -2212,7 +2101,7 @@ for (const [label, fault] of [
         expect(mail.mailboxWakes).toEqual([]);
 
         mail.nameFailures.delete("example/desk");
-        expect((yield* spec(world, desk)).status).toBe(200);
+        expect((yield* spec(world, desk)).status).toBe(admittedProbeStatus);
         expect(mail.queries).toEqual([
           "example/desk",
           "example/desk",
@@ -2243,7 +2132,7 @@ it.live(
       expect((yield* spec(world, desk)).status).toBe(503);
 
       mail.peerFailures.delete(desk.did);
-      expect((yield* spec(world, desk)).status).toBe(200);
+      expect((yield* spec(world, desk)).status).toBe(admittedProbeStatus);
       expect(mail.queries).toEqual([
         "example/desk",
         desk.did,
@@ -2298,7 +2187,7 @@ it.live(
           spec(world, legitimate).pipe(
             Effect.tap(({ status }) =>
               Effect.sync(() => {
-                expect(status).toBe(200);
+                expect(status).toBe(admittedProbeStatus);
               })
             )
           ),
@@ -2314,7 +2203,7 @@ it.live(
 );
 
 it.live(
-  "default fleet inspection cannot settle its own ask-joel gate or control its run",
+  "default fleet inspection cannot settle its own ask-joel gate or revise its run",
   () =>
     Effect.gen(function* defaultGrants() {
       const caller = yield* freshCaller("example.worker.pi");
@@ -2338,7 +2227,6 @@ it.live(
 
       for (const [capability, body] of [
         ["answerRun", { runId, reply: "yes" }],
-        ["abortRun", { runId }],
         ["resumeRun", { runId }],
         ["reviseRun", { runId, plan: questionPlan, dryRun: true }],
       ] as const) {
@@ -2355,50 +2243,30 @@ it.live(
 );
 
 it.live(
-  "the default fleet desk grant arms watches without granting their management",
+  "directory admission never grants watch routes, even to desk names",
   () =>
-    Effect.gen(function* armOnly() {
+    Effect.gen(function* deskCannotWatch() {
       const desk = yield* freshCaller("example.desk.pi");
       const mail = yield* mailboxFixture([desk]);
 
       const world = yield* prepare(30_000, [], undefined, {
         fleetAdmission: "on",
         watchMail: mail,
-        watchOwners: [],
       });
 
       yield* start(world);
 
-      const armed = yield* postStored(
-        world,
-        "armWatch",
-        { ...watch, notify: { to: ["example/desk"], cc: [] } },
-        desk
-      );
-
-      expect(armed.status).toBe(200);
-
-      const { watchId } = yield* Schema.decodeUnknownEffect(
-        Schema.Struct({ watchId: Schema.String })
-      )(armed.body);
-
-      expect((yield* postStored(world, "listWatches", {}, desk)).status).toBe(
-        403
-      );
-
       for (const capability of [
+        "armWatch",
+        "listWatches",
         "inspectWatch",
         "cancelWatch",
         "completeWatch",
       ]) {
-        expect(
-          (yield* postStored(
-            world,
-            capability,
-            { watchId, requestId: "proof" },
-            desk
-          )).status
-        ).toBe(403);
+        expect(yield* postStored(world, capability, {}, desk)).toMatchObject({
+          status: 403,
+          body: { error: "NotGranted" },
+        });
       }
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
@@ -2465,7 +2333,7 @@ it.live(
       });
 
       yield* start(world);
-      expect((yield* spec(world, listed)).status).toBe(200);
+      expect((yield* spec(world, listed)).status).toBe(admittedProbeStatus);
       expect((yield* spec(world, unlisted)).status).toBe(401);
       const runId = "listed-off-parity";
       expect(
@@ -2650,7 +2518,7 @@ it.live(
       });
 
       yield* start(world);
-      expect((yield* spec(world, desk)).status).toBe(200);
+      expect((yield* spec(world, desk)).status).toBe(admittedProbeStatus);
       mail.peers.set(desk.did, rotated.document);
 
       for (const caller of cold) {
@@ -2677,7 +2545,7 @@ it.live(
         status: 503,
         retryAfter: "1",
       });
-      expect((yield* spec(world, rotated)).status).toBe(200);
+      expect((yield* spec(world, rotated)).status).toBe(admittedProbeStatus);
       expect(mail.mailboxWakes).toEqual([desk.did, desk.did]);
       expect((yield* Fiber.join(flooding)).map(({ status }) => status)).toEqual(
         [503, 503, 503]
@@ -2703,10 +2571,10 @@ it.live(
       });
 
       yield* start(world);
-      expect((yield* spec(world, caller)).status).toBe(200);
+      expect((yield* spec(world, caller)).status).toBe(admittedProbeStatus);
       mail.peers.set(rotated.did, rotated.document);
-      expect((yield* spec(world, rotated)).status).toBe(200);
-      expect((yield* spec(world, rotated)).status).toBe(200);
+      expect((yield* spec(world, rotated)).status).toBe(admittedProbeStatus);
+      expect((yield* spec(world, rotated)).status).toBe(admittedProbeStatus);
       expect(mail.mailboxWakes).toEqual([caller.did, rotated.did]);
 
       for (let i = 0; i < 12; i += 1) {
@@ -2719,7 +2587,7 @@ it.live(
         expect(Number(refusal.retryAfter)).toBeLessThanOrEqual(60);
       }
 
-      expect((yield* spec(world, rotated)).status).toBe(200);
+      expect((yield* spec(world, rotated)).status).toBe(admittedProbeStatus);
       expect(mail.queries).toEqual([
         "rotate/desk",
         caller.did,
@@ -2745,7 +2613,9 @@ it.live.each(["egghead.canary-fix.pi", "example.pi-724da1d0dc4f134c0747.pi"])(
       yield* start(world);
 
       const response = yield* spec(world, caller);
-      expect(response.status, JSON.stringify(response.body)).toBe(200);
+      expect(response.status, JSON.stringify(response.body)).toBe(
+        admittedProbeStatus
+      );
       expect(mail.queries).toContain(caller.did);
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
@@ -2861,7 +2731,7 @@ it.live(
       expect(mail.mailboxWakes).toContain(mismatch.did);
       const count = mail.queries.length;
       expect((yield* spec(on, unknown)).status).toBe(401);
-      expect((yield* spec(on, failing)).status).toBe(200);
+      expect((yield* spec(on, failing)).status).toBe(admittedProbeStatus);
       expect(mail.queries.slice(count)).toEqual([
         "example/unknown",
         unknown.did,
@@ -2869,7 +2739,7 @@ it.live(
         failing.did,
       ]);
       mail.hangingPeers.delete(timeout.did);
-      expect((yield* spec(on, timeout)).status).toBe(200);
+      expect((yield* spec(on, timeout)).status).toBe(admittedProbeStatus);
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
 );

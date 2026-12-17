@@ -88879,7 +88879,15 @@ var peonHost = ({
         );
       }
     }
-    const measured = yield* box.call(id, "inspect", void 0, PeonBoxState).pipe(Effect76.catchIf(isBoxLinkFault, () => Effect76.undefined));
+    const measured = yield* box.call(id, "inspect", void 0, PeonBoxState).pipe(
+      Effect76.catchIf(
+        (fault) => isBoxLinkFault(fault) && fault.linkFailure === "lost",
+        () => Effect76.undefined
+      ),
+      Effect76.mapError(
+        (fault) => isBoxLinkFault(fault) && fault.linkFailure === "rejected" ? Object.assign(fault, { boxEffectAcknowledged: true }) : fault
+      )
+    );
     if (measured !== void 0) {
       next = {
         ...next,
@@ -89044,7 +89052,7 @@ var peonHost = ({
           linkWait: BoxLinkWaiting.make({ since, alarmed, attempts })
         }
       });
-    } else if (fault.linkFailure === "rejected" && !previouslyDispatched && pending.linkWait === void 0) {
+    } else if (fault.linkFailure === "rejected" && !previouslyDispatched && !("boxEffectAcknowledged" in fault) && pending.linkWait === void 0) {
       const rejected = {
         ...report2,
         state: pending.previousState ?? report2.state
@@ -89390,18 +89398,17 @@ var fetchPeonTail = (env, { peonId, ...query }) => {
       operationId
     });
     const transportFailure = link.mode === "signed" ? disconnected : unavailable2;
-    const exchange = link.mode === "signed" ? HttpClient5.execute(request2).pipe(
+    const outgoing = link.mode === "signed" ? request2 : HttpClientRequest6.setHeader(
+      request2,
+      "content-type",
+      "application/json"
+    );
+    const response = yield* HttpClient5.execute(outgoing).pipe(
       Effect77.provideService(FetchHttpClient4.RequestInit, {
         redirect: "manual"
-      })
-    ) : HttpClient5.execute(
-      HttpClientRequest6.setHeader(
-        request2,
-        "content-type",
-        "application/json"
-      )
+      }),
+      Effect77.mapError(transportFailure)
     );
-    const response = yield* exchange.pipe(Effect77.mapError(transportFailure));
     if (link.mode === "signed") {
       const failure6 = linkFailure(
         response.status,

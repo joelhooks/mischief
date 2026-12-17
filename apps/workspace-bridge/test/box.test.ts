@@ -21,6 +21,7 @@ import {
 import * as Arbitrary from "effect/Arbitrary";
 import * as Digest from "effect/crypto/Digest";
 import {
+  FetchHttpClient,
   HttpClient,
   HttpClientRequest,
   HttpClientResponse,
@@ -28,6 +29,7 @@ import {
 } from "effect/http";
 import { TestClock } from "effect/testing";
 
+import { fetchPeonTail } from "../../worker/src/peon-tail.js";
 import { archiveDiskLayer } from "../src/box/archive-disk.js";
 import { agentDirs, isArchivePath, sha256 } from "../src/box/archive-source.js";
 import {
@@ -40,6 +42,7 @@ import { BoxCapacity } from "../src/box/box-capacity.js";
 import { BoxImageMissing } from "../src/box/box-image-missing.js";
 import { BoxNetworkStale } from "../src/box/box-network-stale.js";
 import { BoxNetworkUnavailable } from "../src/box/box-network-unavailable.js";
+import { boxRoutes } from "../src/box/http.js";
 import { nextState } from "../src/box/machine.js";
 import { Boxes } from "../src/box/manager.js";
 import { PromptFailed } from "../src/box/prompt-failed.js";
@@ -52,6 +55,16 @@ import { spendMessage, spendReading } from "../src/box/spend-protocol.js";
 import { FullProxy, fullProxyRoutes } from "../src/full-proxy.js";
 import { refusal } from "../src/protocol.js";
 import { checked, Runner } from "../src/runner.js";
+import {
+  controlKey,
+  linkFixture,
+  loopbackFetch,
+  loseReply,
+  send,
+  serverOptions,
+  signed,
+  startServer,
+} from "./box-link-fixture.js";
 import { image, piOutput, sha } from "./fixtures.js";
 
 const piHeader =
@@ -3778,6 +3791,272 @@ it.live(
         )
       )
     )
+);
+
+const boxServer = (
+  fixture: Effect.Success<typeof harness>,
+  runner: typeof Runner.Service,
+  signedLink: boolean
+) =>
+  startServer(
+    HttpRouter.serve(boxRoutes(controlKey, signedLink), serverOptions).pipe(
+      Layer.provide(
+        Boxes.layer(fixture.config).pipe(Layer.provide(ArchivePort.memory))
+      ),
+      Layer.provide(Layer.succeed(Runner, runner))
+    )
+  );
+
+const liveBoxTest = Layer.mergeAll(
+  boxRunnerLayer().pipe(
+    Layer.provideMerge(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))
+  ),
+  FetchHttpClient.layer
+);
+
+it.effect(
+  "real manager replays a signed prompt receipt after a lost reply without running or charging twice",
+  () =>
+    Effect.gen(function* lostReceipt() {
+      const fixture = yield* harness;
+      const fs = yield* FileSystem.FileSystem;
+      const ledger = yield* SpendLedger;
+      const owner = { imageKey: "full", peonId: "wan-box" } as const;
+      const prompt = "lost-reply prompt";
+      const calls = yield* Ref.make(0);
+
+      const runner = Runner.of({
+        run: Effect.fnUntraced(function* runWithMeter(command) {
+          if (command.input === prompt && command.consumeStdout !== undefined) {
+            yield* Ref.update(calls, (count) => count + 1);
+            const permit = yield* ledger.admit(owner, 10, 30);
+
+            if (permit.status !== "metered") {
+              return yield* refusal(
+                "Expected fixture admission on the real spend ledger.",
+                429
+              );
+            }
+
+            yield* ledger.record(spendReading(permit.receipt, 27, true));
+          }
+
+          return yield* fixture.runner.run(command);
+        }),
+      });
+
+      const manager = yield* boxServer(fixture, runner, true);
+
+      const { boot, control } = yield* linkFixture(
+        manager,
+        `${fixture.root}/link.sqlite`
+      );
+
+      const port = yield* boot;
+
+      const create = yield* signed(
+        control.link,
+        "/v1/boxes",
+        {
+          peonId: owner.peonId,
+          requestId: "create",
+          template: fixture.template,
+        },
+        "create"
+      );
+
+      yield* send(port, create).pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk)
+      );
+      const path = `/v1/boxes/${owner.peonId}/prompt`;
+      const input = { requestId: "wan-prompt", text: prompt };
+      const first = yield* signed(control.link, path, input, input.requestId);
+
+      const firstReply = yield* Deferred.make<number>();
+
+      const dropReply = loseReply(port, (status) => {
+        Deferred.doneUnsafe(firstReply, Effect.succeed(status));
+      });
+
+      const noReply = yield* send(port, first).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, dropReply),
+        Effect.flip
+      );
+
+      expect(noReply.message).toContain("Transport error");
+      expect(yield* Deferred.isDone(firstReply)).toBe(true);
+      expect(yield* Deferred.await(firstReply)).toBe(200);
+
+      const fromDisk = yield* fs.readFileString(
+        `${fixture.config.metadata}/${owner.peonId}/requests/${yield* receiptKey(input.requestId)}.json`
+      );
+
+      const stored = yield* Schema.decodeEffect(
+        Schema.fromJsonString(
+          Schema.Struct({ result: PromptResult, requestId: Schema.String })
+        )
+      )(fromDisk);
+
+      const retry = yield* signed(control.link, path, input, input.requestId);
+      expect(retry.headers.authorization).not.toBe(first.headers.authorization);
+      const reply = yield* send(port, retry);
+      expect(reply.status).toBe(200);
+      expect(yield* reply.json).toEqual(stored.result);
+      expect(stored.result.output).toBe("verdict");
+      expect(yield* Ref.get(calls)).toBe(1);
+      expect(yield* ledger.admit(owner, 1, 13)).toEqual({
+        status: "denied",
+        reason: "daily",
+      });
+      expect(yield* ledger.admit(owner, 1, 12)).toMatchObject({
+        status: "metered",
+        outputTokens: 12,
+      });
+
+      const begun = { requestId: "begun", text: "reconcile" };
+      yield* fs.writeFileString(
+        `${fixture.config.metadata}/${owner.peonId}/requests/${yield* receiptKey(begun.requestId)}.json`,
+        JSON.stringify({ requestId: begun.requestId })
+      );
+
+      const held = yield* send(
+        port,
+        yield* signed(control.link, path, begun, begun.requestId)
+      );
+
+      expect(held.status).toBe(409);
+      expect(held.headers["x-mischief-box-operation-held"]).toBe("true");
+      const legacy = yield* boxServer(fixture, runner, false);
+
+      const legacyRequest = HttpClientRequest.post(path).pipe(
+        HttpClientRequest.setHeader(
+          "authorization",
+          `Bearer ${Redacted.value(controlKey)}`
+        ),
+        HttpClientRequest.bodyText(JSON.stringify(begun), "application/json")
+      );
+
+      const unmarked = yield* send(legacy, legacyRequest, path);
+      expect(unmarked.status).toBe(409);
+      expect(unmarked.headers["x-mischief-box-operation-held"]).toBeUndefined();
+      expect(yield* unmarked.text).toBe(yield* held.text);
+      expect(yield* Ref.get(calls)).toBe(1);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          liveBoxTest,
+          SpendLedger.layer(
+            ":memory:",
+            {
+              browser: { dailyTokens: 40, ratePerMin: 10 },
+              full: { dailyTokens: 40, ratePerMin: 10 },
+            },
+            () => Effect.void
+          )
+        )
+      )
+    )
+);
+
+it.effect(
+  "a tail caller reconnects from its last acknowledged page past an oversized record",
+  () =>
+    Effect.gen(function* tailReconnect() {
+      const fixture = yield* harness;
+      const fs = yield* FileSystem.FileSystem;
+      const manager = yield* boxServer(fixture, fixture.runner, true);
+
+      const { boot, control } = yield* linkFixture(
+        manager,
+        `${fixture.root}/link.sqlite`
+      );
+
+      const port = yield* boot;
+      const peonId = "wan-tail";
+
+      const create = yield* signed(
+        control.link,
+        "/v1/boxes",
+        {
+          peonId,
+          requestId: "create",
+          template: fixture.template,
+        },
+        "create"
+      );
+
+      yield* send(port, create).pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk)
+      );
+      const file = `${fixture.config.root}/${peonId}/home/session.jsonl`;
+      const initial = `${piHeader}\n`;
+      yield* fs.writeFileString(file, initial);
+
+      const env = {
+        MISCHIEF_BOX_LINK: "signed",
+        MISCHIEF_BOX_URL: control.link.url,
+        MISCHIEF_BOX_LINK_SIGNER: control.link.signer,
+      };
+
+      const readPage = (sinceId?: string, transport = loopbackFetch(port)) =>
+        fetchPeonTail(
+          env,
+          sinceId === undefined
+            ? { peonId, entries: 1 }
+            : { peonId, entries: 1, sinceId }
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, transport));
+
+      const offset = Buffer.byteLength(initial);
+      const acknowledged = `b${offset}`;
+      expect(yield* readPage()).toEqual({
+        entries: [{ bytes: offset - 1, id: acknowledged, type: "session" }],
+        status: "tail",
+        truncated: false,
+      });
+
+      const huge = JSON.stringify({
+        type: "message",
+        message: { role: "assistant", content: "x".repeat(2 * 1024 * 1024) },
+      });
+
+      const after = JSON.stringify({
+        type: "message",
+        message: { role: "assistant", content: "after 🐀" },
+      });
+
+      yield* fs.writeFileString(file, `${initial}${huge}\n${after}\n`);
+      const unacknowledged = yield* Deferred.make<number>();
+
+      const disconnecting = loseReply(port, (status) => {
+        Deferred.doneUnsafe(unacknowledged, Effect.succeed(status));
+      });
+
+      const inFlight = yield* readPage(acknowledged, disconnecting).pipe(
+        Effect.forkScoped
+      );
+
+      expect(yield* Deferred.await(unacknowledged)).toBe(200);
+      yield* Fiber.interrupt(inFlight);
+      const hugeEnd = offset + Buffer.byteLength(huge) + 1;
+      const next = `b${hugeEnd}`;
+      expect(yield* readPage(acknowledged)).toEqual({
+        entries: [{ bytes: Buffer.byteLength(huge), id: next, type: "blob" }],
+        status: "tail",
+        truncated: true,
+      });
+      const end = `b${hugeEnd + Buffer.byteLength(after) + 1}`;
+      const last = yield* readPage(next);
+      expect(last).toMatchObject({
+        entries: [{ id: end, type: "assistant" }],
+        status: "tail",
+        truncated: false,
+      });
+      expect(yield* readPage(end)).toEqual({
+        entries: [],
+        status: "tail",
+        truncated: false,
+      });
+    }).pipe(Effect.provide(liveBoxTest))
 );
 
 it.effect(

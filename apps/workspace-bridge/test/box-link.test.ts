@@ -1,38 +1,24 @@
-import { NodeHttpServer, NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { createServer } from "@mischief/model-bridge/server";
+import { Effect, FileSystem, Redacted, Ref, Stream } from "effect";
 import {
-  Context,
-  Effect,
-  FileSystem,
-  Layer,
-  Redacted,
-  Predicate,
-  Ref,
-  Schema,
-  Stream,
-} from "effect";
-import {
-  FetchHttpClient,
-  HttpClient,
   HttpClientRequest,
   HttpRouter,
-  HttpServer,
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
 import { TestClock } from "effect/testing";
 
-import { boxRequest } from "../../worker/src/box-link.js";
-import { BoxLinkPins, boxLinkRoutes } from "../src/box/link-http.js";
-import { BoxLinkLedger } from "../src/box/link-ledger.js";
 import { ADMIT_PATH, RECORD_PATH } from "../src/box/spend-protocol.js";
-
-const serverOptions = { disableListenLog: true, disableLogger: true };
-
-const controlKey = Redacted.make("fixture-control-bearer");
-
-const spendKey = Redacted.make("fixture-spend-bearer");
+import {
+  controlKey,
+  linkFixture,
+  provideTest,
+  send,
+  serverOptions,
+  signed,
+  spendKey,
+  startServer,
+} from "./box-link-fixture.js";
 
 const template = {
   tools: "all",
@@ -41,44 +27,6 @@ const template = {
   limits: { cpus: 1, memory: "1g", pids: 10 },
   workspace: { repo: "example/box", sha: "a".repeat(40) },
 };
-
-const SignerKey = Schema.Struct({
-  crv: Schema.Literal("P-256"),
-  kty: Schema.Literal("EC"),
-  x: Schema.String,
-  y: Schema.String,
-  d: Schema.String,
-});
-
-const signerFixture = Effect.fn("fixture.boxKey")(function* signerFixture(
-  scope: "control" | "spend"
-) {
-  const pair = yield* Effect.promise(
-    // @effect-diagnostics-next-line asyncFunction:off -- The overloaded WebCrypto fixture requires a typed Promise thunk.
-    async () =>
-      await crypto.subtle.generateKey(
-        { name: "ECDSA", namedCurve: "P-256" },
-        true,
-        ["sign", "verify"]
-      )
-  );
-
-  const key = yield* Effect.promise(
-    // @effect-diagnostics-next-line asyncFunction:off -- The overloaded JWK export requires a typed Promise thunk.
-    async () => await crypto.subtle.exportKey("jwk", pair.privateKey)
-  ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(SignerKey)));
-
-  const issuer = `did:web:${scope}.test.invalid`;
-
-  return {
-    pin: { issuer, scope, x: key.x, y: key.y },
-    link: {
-      mode: "signed",
-      signer: JSON.stringify({ issuer, key }),
-      url: "https://boxes.test.invalid",
-    } as const,
-  };
-});
 
 const fakeManager = Effect.gen(function* fakeManager() {
   const calls = yield* Ref.make<
@@ -124,70 +72,14 @@ const fakeManager = Effect.gen(function* fakeManager() {
   return { port, calls: Ref.get(calls) };
 });
 
-const startServer = <A, E, R>(server: Layer.Layer<A, E, R>) =>
-  server.pipe(
-    Layer.provideMerge(
-      NodeHttpServer.layer(createServer, { host: "127.0.0.1", port: 0 })
-    ),
-    Layer.build,
-    // @effect-diagnostics-next-line unstableApiUsage:off -- The TCP seam uses the actual bound port, never a guessed test port.
-    Effect.map((built) => Context.get(built, HttpServer.HttpServer).address),
-    Effect.flatMap((address) =>
-      Predicate.isTagged(address, "InetAddressV4")
-        ? Effect.succeed(address.port)
-        : Effect.die("Expected an ephemeral TCP test listener")
-    )
-  );
-
 const fixture = Effect.gen(function* fixture() {
-  const control = yield* signerFixture("control");
-  const spend = yield* signerFixture("spend");
   const manager = yield* fakeManager;
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* fs.makeTempDirectoryScoped();
+  const link = yield* linkFixture(manager.port, `${dir}/box-link.sqlite`);
 
-  const pins = yield* Schema.decodeEffect(BoxLinkPins)(
-    JSON.stringify([control.pin, spend.pin])
-  );
-
-  const boot = startServer(
-    HttpRouter.serve(
-      boxLinkRoutes({ managerPort: manager.port, pins, controlKey, spendKey }),
-      serverOptions
-    ).pipe(Layer.provide(BoxLinkLedger.layer(`${dir}/box-link.sqlite`)))
-  );
-
-  return { boot, control, spend, calls: manager.calls };
+  return { ...link, calls: manager.calls };
 });
-
-const send = (
-  port: number,
-  request: HttpClientRequest.HttpClientRequest,
-  target?: string
-) =>
-  HttpClient.execute(
-    HttpClientRequest.setUrl(
-      request,
-      `http://127.0.0.1:${port}${target ?? new URL(request.url).pathname}`
-    )
-  );
-
-const signed = (
-  link: Parameters<typeof boxRequest>[0],
-  target: string,
-  payload?: Schema.Json,
-  operationId?: string
-) =>
-  boxRequest(link, {
-    target,
-    method: payload === undefined ? "GET" : "POST",
-    json: payload === undefined ? undefined : JSON.stringify(payload),
-    operationId,
-  });
-
-const provideTest = Effect.provide(
-  Layer.merge(NodeServices.layer, FetchHttpClient.layer)
-);
 
 it.effect(
   "the signed link forwards create, prompt, inspect and tail with only the loopback credential",
@@ -378,6 +270,22 @@ it.effect(
       expect(yield* reply.json).toEqual({ target });
       expect(yield* calls).toHaveLength(2);
     }).pipe(provideTest)
+);
+
+it.effect("a read-only tail still consumes its signature nonce", () =>
+  Effect.gen(function* tailReplay() {
+    const { boot, control, calls } = yield* fixture;
+    const port = yield* boot;
+    const path = "/v1/boxes/demo/tail";
+    const id = "same-tail-poll";
+    const first = yield* signed(control.link, path, { sinceId: "b10" }, id);
+    expect((yield* send(port, first)).status).toBe(200);
+    expect((yield* send(port, first)).status).toBe(409);
+    expect(yield* calls).toHaveLength(1);
+    const next = yield* signed(control.link, path, { sinceId: "b20" }, id);
+    expect((yield* send(port, next)).status).toBe(200);
+    expect(yield* calls).toHaveLength(2);
+  }).pipe(provideTest)
 );
 
 it.effect("a loopback redirect never follows or returns a Location", () =>

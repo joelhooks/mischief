@@ -132,6 +132,97 @@ const sessionIo = <A>(operation: () => Promise<A>) =>
     catch: (error) => ioFailure(Schema.decodeUnknownOption(IoError)(error)),
   });
 
+const readChunk = Effect.fn("Tail.readChunk")(function* readChunk(
+  session: FileHandle,
+  position: number,
+  length: number
+) {
+  const buffer = Buffer.alloc(length);
+
+  const { bytesRead } = yield* sessionIo(
+    session.read.bind(session, { buffer, position })
+  );
+
+  if (bytesRead !== length) {
+    return yield* refusal(
+      "Managed Pi session changed during the read. Retry tailPeon.",
+      503
+    );
+  }
+
+  return buffer;
+});
+
+const resumePage = Effect.fn("Tail.resumePage")(function* resumePage(
+  session: FileHandle,
+  offset: number,
+  size: number,
+  query: typeof PeonTailQuery.Type
+) {
+  let start = offset - 1;
+  const boundary = yield* readChunk(session, start, 1);
+
+  if (boundary[0] !== lineFeed) {
+    return yield* refusal(
+      "The acknowledged tail offset is not a record boundary in this session. Reconcile the session file before retrying that cursor.",
+      409
+    );
+  }
+
+  while (start < size) {
+    const length = Math.min(scanBytes, size - start);
+    const buffer = yield* readChunk(session, start, length);
+    const next = start + length;
+    const page = summarizeForward(buffer, start + 1, query, next < size);
+
+    if (page.entries.length > 0 || !page.truncated) {
+      return page;
+    }
+
+    const lastBoundary = buffer.lastIndexOf(lineFeed);
+
+    if (lastBoundary > 0) {
+      start += lastBoundary;
+      continue;
+    }
+
+    return yield* oversizedRecord(session, start + 1, next, size);
+  }
+
+  return { entries: [], status: "tail", truncated: false } satisfies TailPage;
+});
+
+const oversizedRecord = Effect.fn("Tail.oversizedRecord")(
+  function* oversizedRecord(
+    session: FileHandle,
+    start: number,
+    scanned: number,
+    size: number
+  ) {
+    for (let position = scanned; position < size; position += scanBytes) {
+      const chunk = yield* readChunk(
+        session,
+        position,
+        Math.min(scanBytes, size - position)
+      );
+
+      const newline = chunk.indexOf(lineFeed);
+
+      if (newline !== -1) {
+        const end = position + newline;
+
+        return {
+          entries: [{ bytes: end - start, id: `b${end + 1}`, type: "blob" }],
+          status: "tail",
+          truncated: end + 1 < size,
+        } satisfies TailPage;
+      }
+    }
+
+    return { entries: [], status: "tail", truncated: false } satisfies TailPage;
+  }
+);
+
 const opened = (path: string, flags: number) =>
   Effect.acquireRelease(
     sessionIo(open.bind(undefined, path, flags)),
@@ -185,45 +276,14 @@ export const readSessionTail = (
       );
     }
 
-    const start =
-      offset === undefined ? Math.max(0, stat.size - scanBytes) : offset - 1;
-
-    const length = Math.min(scanBytes, stat.size - start);
-    const buffer = Buffer.alloc(length);
-
-    const { bytesRead } = yield* sessionIo(
-      session.read.bind(session, { buffer, position: start })
-    );
-
-    if (bytesRead !== buffer.length) {
-      return yield* refusal(
-        "Managed Pi session changed during the read. Retry tailPeon.",
-        503
-      );
+    if (offset !== undefined) {
+      return yield* resumePage(session, offset, stat.size, query);
     }
 
-    if (offset === undefined) {
-      return summarize(buffer, start, query);
-    }
+    const start = Math.max(0, stat.size - scanBytes);
+    const buffer = yield* readChunk(session, start, stat.size - start);
 
-    if (buffer[0] !== lineFeed) {
-      return yield* refusal(
-        "The acknowledged tail offset is not a record boundary in this session. Reconcile the session file before retrying that cursor.",
-        409
-      );
-    }
-
-    const more = start + length < stat.size;
-    const page = summarizeForward(buffer, offset, query, more);
-
-    if (page.entries.length === 0 && more) {
-      return yield* refusal(
-        "The next session record is beyond the 1 MiB scan budget. Keep the acknowledged cursor and reconcile the session file before retrying tailPeon.",
-        503
-      );
-    }
-
-    return page;
+    return summarize(buffer, start, query);
   }).pipe(
     Effect.scoped,
     Effect.catchIf(

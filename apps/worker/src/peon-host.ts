@@ -531,7 +531,17 @@ export const peonHost = ({
 
     const measured = yield* box
       .call(id, "inspect", undefined, PeonBoxState)
-      .pipe(Effect.catchIf(isBoxLinkFault, () => Effect.undefined));
+      .pipe(
+        Effect.catchIf(
+          (fault) => isBoxLinkFault(fault) && fault.linkFailure === "lost",
+          () => Effect.undefined
+        ),
+        Effect.mapError((fault) =>
+          isBoxLinkFault(fault) && fault.linkFailure === "rejected"
+            ? Object.assign(fault, { boxEffectAcknowledged: true })
+            : fault
+        )
+      );
 
     if (measured !== undefined) {
       next = {
@@ -802,6 +812,7 @@ export const peonHost = ({
     } else if (
       fault.linkFailure === "rejected" &&
       !previouslyDispatched &&
+      !("boxEffectAcknowledged" in fault) &&
       pending.linkWait === undefined
     ) {
       const rejected = {

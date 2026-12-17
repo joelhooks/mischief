@@ -119,7 +119,7 @@ const taggedFailure = (
     )
   );
 
-const route = (key: Redacted.Redacted) =>
+const route = (key: Redacted.Redacted, signedLink: boolean) =>
   Effect.gen(function* boxRoute() {
     const request = yield* HttpServerRequest.HttpServerRequest;
 
@@ -233,7 +233,9 @@ const route = (key: Redacted.Redacted) =>
     Effect.catchTags({
       BridgeFailure: (failure) =>
         Effect.succeed(
-          "boxRequestHeld" in failure && failure.boxRequestHeld === true
+          signedLink &&
+            "boxRequestHeld" in failure &&
+            failure.boxRequestHeld === true
             ? HttpServerResponse.setHeader(
                 errorResponse(failure),
                 "x-mischief-box-operation-held",
@@ -283,14 +285,19 @@ const route = (key: Redacted.Redacted) =>
     })
   );
 
-export const boxRoutes = (key: Redacted.Redacted) =>
+export const boxRoutes = (key: Redacted.Redacted, signedLink = false) =>
   Layer.mergeAll(
-    HttpRouter.add("*", "/v1/boxes", route(key)),
-    HttpRouter.add("*", "/v1/boxes/:peonId", route(key)),
-    HttpRouter.add("*", "/v1/boxes/:peonId/:action", route(key))
+    HttpRouter.add("*", "/v1/boxes", route(key, signedLink)),
+    HttpRouter.add("*", "/v1/boxes/:peonId", route(key, signedLink)),
+    HttpRouter.add("*", "/v1/boxes/:peonId/:action", route(key, signedLink))
   );
 
 export const boxManagerRoutes = (keys: {
   readonly controlKey: Redacted.Redacted;
   readonly spendKey: Redacted.Redacted;
-}) => Layer.merge(boxRoutes(keys.controlKey), spendRoutes(keys.spendKey));
+  readonly signedLink?: boolean;
+}) =>
+  Layer.merge(
+    boxRoutes(keys.controlKey, keys.signedLink),
+    spendRoutes(keys.spendKey)
+  );

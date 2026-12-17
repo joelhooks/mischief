@@ -143,8 +143,17 @@ const program = Effect.gen(function* serveBoxes() {
   const managerPort = 28_014;
   const serverOptions = { disableListenLog: true, disableLogger: true };
 
+  const link = yield* Config.Literals(
+    ["off", "signed"],
+    "MISCHIEF_BOX_LINK"
+  ).pipe(Config.withDefault("off"));
+
   const manager = HttpRouter.serve(
-    boxManagerRoutes({ controlKey: key, spendKey }),
+    boxManagerRoutes({
+      controlKey: key,
+      spendKey,
+      signedLink: link === "signed",
+    }),
     serverOptions
   ).pipe(
     Layer.provide(Layer.merge(boxes, spend)),
@@ -155,11 +164,6 @@ const program = Effect.gen(function* serveBoxes() {
       })
     )
   );
-
-  const link = yield* Config.Literals(
-    ["off", "signed"],
-    "MISCHIEF_BOX_LINK"
-  ).pipe(Config.withDefault("off"));
 
   const ingress =
     link === "off"

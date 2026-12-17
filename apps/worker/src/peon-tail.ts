@@ -82,22 +82,21 @@ export const fetchPeonTail = (
       const transportFailure =
         link.mode === "signed" ? disconnected : unavailable;
 
-      const exchange =
+      const outgoing =
         link.mode === "signed"
-          ? HttpClient.execute(request).pipe(
-              Effect.provideService(FetchHttpClient.RequestInit, {
-                redirect: "manual",
-              })
-            )
-          : HttpClient.execute(
-              HttpClientRequest.setHeader(
-                request,
-                "content-type",
-                "application/json"
-              )
+          ? request
+          : HttpClientRequest.setHeader(
+              request,
+              "content-type",
+              "application/json"
             );
 
-      const response = yield* exchange.pipe(Effect.mapError(transportFailure));
+      const response = yield* HttpClient.execute(outgoing).pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, {
+          redirect: "manual",
+        }),
+        Effect.mapError(transportFailure)
+      );
 
       if (link.mode === "signed") {
         const failure = linkFailure(

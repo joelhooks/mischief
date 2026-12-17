@@ -961,6 +961,60 @@ it.effect(
 );
 
 it.effect(
+  "inspection auth failure after a committed prompt surfaces once and holds the operation",
+  () =>
+    Effect.gen(function* inspectRejected() {
+      const world = fixture();
+      yield* world.host().initialize(entry, template, false);
+      const transport = peonBox(yield* signedBox);
+
+      const fetchBox = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ ...turn, resumeMs: 0 }))
+        .mockResolvedValueOnce(new Response(null, { status: 401 }));
+
+      const fault = yield* world
+        .host(transport)
+        .command("prompt", "receipt-before-auth", "PROMPT", { text: "test" })
+        .pipe(
+          Effect.provideService(FetchHttpClient.Fetch, fetchBox),
+          Effect.flip
+        );
+
+      expect(fault.httpStatus).toBe(401);
+      expect(world.read()?.pending?.requestId).toBe("receipt-before-auth");
+      expect(world.read()?.report.lastTurn).toBeNull();
+      expect(world.alarm()).toBeNull();
+      yield* world
+        .host(transport)
+        .idle("alarm")
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, fetchBox));
+      expect(fetchBox).toHaveBeenCalledTimes(2);
+    })
+);
+
+it.effect("flag-off tail rejects redirects without following a Location", () =>
+  Effect.gen(function* localRedirect() {
+    const fetchBox = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(null, {
+        status: 307,
+        headers: { location: "http://example.invalid/redirect" },
+      })
+    );
+
+    yield* fetchPeonTail(
+      {
+        MISCHIEF_BOX_URL: "http://127.0.0.1:28014",
+        MISCHIEF_BOX_KEY: "fixture",
+      },
+      { peonId: "example-peon" }
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchBox), Effect.flip);
+    expect(fetchBox).toHaveBeenCalledOnce();
+    expect(fetchBox.mock.calls[0]?.[1]?.redirect).toBe("manual");
+  })
+);
+
+it.effect(
   "signed tail polls the same cursor through a three-minute partition and stops on auth rejection",
   () =>
     Effect.gen(function* tailPartition() {

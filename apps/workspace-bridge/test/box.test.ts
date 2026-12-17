@@ -36,6 +36,7 @@ import { TestClock } from "effect/testing";
 
 import { BoxTailCursorStale } from "../../worker/src/box-tail-cursor-stale.js";
 import { peonBox } from "../../worker/src/peon-box.js";
+import { hashPeonText } from "../../worker/src/peon-crypto.js";
 import { peonHost } from "../../worker/src/peon-host.js";
 import type {
   PeonRequestReceipt,
@@ -59,7 +60,13 @@ import { boxRoutes } from "../src/box/http.js";
 import { nextState } from "../src/box/machine.js";
 import { Boxes } from "../src/box/manager.js";
 import { PromptFailed } from "../src/box/prompt-failed.js";
-import { PromptResult, Snapshot, State } from "../src/box/protocol.js";
+import {
+  Metadata,
+  PromptResult,
+  Snapshot,
+  State,
+  Tombstone,
+} from "../src/box/protocol.js";
 import type { BoxTemplate } from "../src/box/protocol.js";
 import { receiptKey } from "../src/box/receipt.js";
 import { boxRunnerLayer } from "../src/box/runner.js";
@@ -4039,6 +4046,259 @@ it.effect(
       )
     )
 );
+
+for (const loseExportReply of [false, true]) {
+  it.effect(
+    `signed destroy exports to verified custody, then replays the same tombstone ${loseExportReply ? "after a lost export reply" : "without reply loss"}`,
+    () =>
+      Effect.gen(function* signedDestroy() {
+        const fixture = yield* custodyFixture;
+        const fs = yield* FileSystem.FileSystem;
+
+        const manager = yield* startServer(
+          HttpRouter.serve(boxRoutes(controlKey, true), serverOptions).pipe(
+            Layer.provide(
+              Boxes.layer(fixture.config).pipe(Layer.provide(fixture.disk))
+            ),
+            Layer.provide(Layer.succeed(Runner, fixture.runner))
+          )
+        );
+
+        const { boot, control } = yield* linkFixture(
+          manager,
+          `${fixture.root}/box-link.sqlite`
+        );
+
+        const port = yield* boot;
+        const peonId = "signed-custody";
+
+        const input = {
+          requestId: "destroy-intent",
+          discardWorkspace: true,
+        } as const;
+
+        const target = `/v1/boxes/${peonId}`;
+        const exportTarget = `${target}/export`;
+
+        const exportId = yield* hashPeonText(
+          JSON.stringify([peonId, "custody-export", input.requestId])
+        );
+
+        yield* send(
+          port,
+          yield* signed(
+            control.link,
+            "/v1/boxes",
+            {
+              peonId,
+              requestId: "create",
+              template: fixture.template,
+            },
+            "create"
+          )
+        ).pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+        yield* send(
+          port,
+          yield* signed(
+            control.link,
+            `${target}/prompt`,
+            {
+              requestId: "turn",
+              text: "custody proof",
+            },
+            "turn"
+          )
+        ).pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+
+        const exported = yield* Deferred.make<string>();
+        let releaseReplica: (() => void) | undefined;
+
+        // oxlint-disable promise/avoid-new -- The Fetch boundary needs a Promise gate.
+        // @effect-diagnostics-next-line newPromise:off -- Gate the fake Fetch reply until the Effect test has copied the replica.
+        const replicaReady = new Promise<undefined>((resolve) => {
+          releaseReplica = () => {
+            resolve(undefined);
+          };
+        });
+        // oxlint-enable promise/avoid-new
+
+        const traffic: {
+          readonly method: string;
+          readonly path: string;
+          readonly id: string;
+          readonly bytes: string;
+          readonly status: number;
+          readonly response: string;
+        }[] = [];
+
+        // @effect-diagnostics-next-line asyncFunction:off -- Observe actual signed requests and gate the reply at the Fetch boundary until the fixture replica is ready.
+        const transport: typeof fetch = async (requestInput, init) => {
+          const request = new Request(requestInput, init);
+          const path = new URL(request.url).pathname;
+          const bytes = await request.text();
+
+          const id = new TextDecoder().decode(
+            unbase64url(request.headers.get("x-mischief-box-operation") ?? "")
+          );
+
+          // @effect-diagnostics-next-line asyncFunction:off -- The loopback callback captures the real manager response before the Worker receives it.
+          return await loopbackFetch(port, async (reply) => {
+            const response = await reply.clone().text();
+            traffic.push({
+              method: request.method,
+              path,
+              id,
+              bytes,
+              status: reply.status,
+              response,
+            });
+
+            if (path !== exportTarget || !reply.ok) {
+              return reply;
+            }
+
+            Deferred.doneUnsafe(exported, Effect.succeed(response));
+
+            if (loseExportReply) {
+              await reply.body?.cancel();
+              throw new TypeError("Fixture WAN lost the custody export reply");
+            }
+
+            await replicaReady;
+
+            return reply;
+          })(requestInput, init);
+        };
+
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            releaseReplica?.();
+          })
+        );
+
+        const destroy = peonBox(control.link)
+          .call(peonId, "destroy", input, Tombstone)
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, transport));
+
+        const replicate = (receiptJson: string) =>
+          Effect.gen(function* replicateExport() {
+            const { exportReceipt } = yield* Schema.decodeEffect(
+              Schema.fromJsonString(Export)
+            )(receiptJson);
+
+            expect(exportReceipt.replicaState).toBe("pending");
+            yield* fixture.replicate(exportReceipt.id);
+
+            return exportReceipt.id;
+          });
+
+        const [tombstone, archiveId] = yield* Effect.gen(
+          function* finishDestroy() {
+            if (loseExportReply) {
+              const lost = yield* destroy.pipe(Effect.flip);
+              expect(lost).toMatchObject({ linkFailure: "lost" });
+              const waiting = yield* destroy.pipe(Effect.flip);
+              expect(waiting).toMatchObject({
+                code: "ReplicaPending",
+                httpStatus: 409,
+              });
+              expect(yield* fs.exists(`${fixture.config.root}/${peonId}`)).toBe(
+                true
+              );
+              const id = yield* replicate(yield* Deferred.await(exported));
+
+              return [yield* destroy, id] as const;
+            }
+
+            const finishing = yield* destroy.pipe(Effect.forkScoped);
+
+            const receiptJson = yield* Effect.raceFirst(
+              Deferred.await(exported),
+              Fiber.join(finishing).pipe(
+                Effect.andThen(
+                  Effect.die(
+                    "Destroy finished before returning a custody export"
+                  )
+                )
+              )
+            );
+
+            const id = yield* replicate(receiptJson);
+            releaseReplica?.();
+
+            return [yield* Fiber.join(finishing), id] as const;
+          }
+        );
+
+        expect(tombstone.exportReceipt).toMatchObject({
+          id: archiveId,
+          replicaState: "verified",
+        });
+        expect(yield* fs.exists(`${fixture.config.root}/${peonId}`)).toBe(
+          false
+        );
+
+        const stored = yield* fs
+          .readFileString(`${fixture.config.metadata}/${peonId}/box.json`)
+          .pipe(
+            Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(Metadata)))
+          );
+
+        expect(tombstone).toEqual(stored.tombstone);
+        const commands = yield* fs.readFileString(`${fixture.root}/commands`);
+        expect(
+          commands
+            .split("\n")
+            .filter((line) => line === `rm --force mischief-peon-box-${peonId}`)
+        ).toHaveLength(1);
+        expect(yield* destroy).toEqual(tombstone);
+        expect(yield* fs.readFileString(`${fixture.root}/commands`)).toBe(
+          commands
+        );
+
+        const deleteCall = {
+          method: "DELETE",
+          path: target,
+          id: input.requestId,
+          bytes: JSON.stringify(input),
+        };
+
+        const custodyCall = {
+          method: "POST",
+          path: exportTarget,
+          id: exportId,
+          bytes: JSON.stringify({ requestId: exportId }),
+          status: 200,
+        };
+
+        expect(traffic.map(({ response: _response, ...call }) => call)).toEqual(
+          [
+            { ...deleteCall, status: 409 },
+            custodyCall,
+            ...(loseExportReply ? [{ ...deleteCall, status: 409 }] : []),
+            { ...deleteCall, status: 200 },
+            { ...deleteCall, status: 200 },
+          ]
+        );
+
+        const RefusalCode = Schema.fromJsonString(
+          Schema.Struct({ error: Schema.Struct({ code: Schema.String }) })
+        );
+
+        const refusalCodes = traffic.flatMap(({ status, response }) =>
+          status === 409
+            ? [Schema.decodeSync(RefusalCode)(response).error.code]
+            : []
+        );
+
+        expect(refusalCodes).toEqual(
+          loseExportReply
+            ? ["ReceiptMismatch", "ReplicaPending"]
+            : ["ReceiptMismatch"]
+        );
+      }).pipe(Effect.provide(liveBoxTest))
+  );
+}
 
 const signedHost = Effect.fnUntraced(function* signedHost(
   link: Parameters<typeof peonBox>[0]

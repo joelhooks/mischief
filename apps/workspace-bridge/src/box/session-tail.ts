@@ -15,6 +15,7 @@ import { Effect, Option, Schema } from "effect";
 
 import { refusal } from "../protocol.js";
 import { primaryPiSession } from "./archive-source.js";
+import { BoxTailCursorStale } from "./tail-cursor-stale.js";
 import { summarizeTailEntry } from "./tail-entry.js";
 
 const scanBytes = 1024 * 1024;
@@ -33,10 +34,20 @@ const ioFailure = (error: Option.Option<typeof IoError.Type>) =>
 
 type TailPage = Extract<typeof BoxTailResult.Type, { status: "tail" }>;
 
+type CursorFor = (offset: number) => string;
+
+const staleCursor = () =>
+  new BoxTailCursorStale({
+    status: 409,
+    message:
+      "The acknowledged cursor no longer identifies a complete record in this session. Call tailPeon without sinceId to get a fresh page and cursor.",
+  });
+
 const summarize = (
   buffer: Buffer,
   start: number,
-  query: typeof PeonTailQuery.Type
+  query: typeof PeonTailQuery.Type,
+  cursorFor: CursorFor
 ): TailPage => {
   const entries: TailPage["entries"][number][] = [];
   const first = start === 0 ? 0 : buffer.indexOf(lineFeed) + 1;
@@ -62,7 +73,7 @@ const summarize = (
     if (end > begin) {
       const entry = summarizeTailEntry(
         buffer.subarray(begin, end),
-        `b${start + end + 1}`
+        cursorFor(start + end + 1)
       );
 
       const bytes = tailJsonBytes(JSON.stringify(entry)) + 1;
@@ -89,7 +100,8 @@ const summarizeForward = (
   buffer: Buffer,
   offset: number,
   query: typeof PeonTailQuery.Type,
-  more: boolean
+  more: boolean,
+  cursorFor: CursorFor
 ): TailPage => {
   const entries: TailPage["entries"][number][] = [];
   const limit = query.entries ?? peonTailDefaultEntries;
@@ -106,7 +118,7 @@ const summarizeForward = (
     if (end > begin) {
       const entry = summarizeTailEntry(
         buffer.subarray(begin, end),
-        `b${offset + end}`
+        cursorFor(offset + end)
       );
 
       const bytes = tailJsonBytes(JSON.stringify(entry)) + 1;
@@ -157,23 +169,28 @@ const resumePage = Effect.fn("Tail.resumePage")(function* resumePage(
   session: FileHandle,
   offset: number,
   size: number,
-  query: typeof PeonTailQuery.Type
+  query: typeof PeonTailQuery.Type,
+  cursorFor: CursorFor
 ) {
   let start = offset - 1;
   const boundary = yield* readChunk(session, start, 1);
 
   if (boundary[0] !== lineFeed) {
-    return yield* refusal(
-      "The acknowledged tail offset is not a record boundary in this session. Reconcile the session file before retrying that cursor.",
-      409
-    );
+    return yield* staleCursor();
   }
 
   while (start < size) {
     const length = Math.min(scanBytes, size - start);
     const buffer = yield* readChunk(session, start, length);
     const next = start + length;
-    const page = summarizeForward(buffer, start + 1, query, next < size);
+
+    const page = summarizeForward(
+      buffer,
+      start + 1,
+      query,
+      next < size,
+      cursorFor
+    );
 
     if (page.entries.length > 0 || !page.truncated) {
       return page;
@@ -186,7 +203,7 @@ const resumePage = Effect.fn("Tail.resumePage")(function* resumePage(
       continue;
     }
 
-    return yield* oversizedRecord(session, start + 1, next, size);
+    return yield* oversizedRecord(session, start + 1, next, size, cursorFor);
   }
 
   return { entries: [], status: "tail", truncated: false } satisfies TailPage;
@@ -197,7 +214,8 @@ const oversizedRecord = Effect.fn("Tail.oversizedRecord")(
     session: FileHandle,
     start: number,
     scanned: number,
-    size: number
+    size: number,
+    cursorFor: CursorFor
   ) {
     for (let position = scanned; position < size; position += scanBytes) {
       const chunk = yield* readChunk(
@@ -212,7 +230,9 @@ const oversizedRecord = Effect.fn("Tail.oversizedRecord")(
         const end = position + newline;
 
         return {
-          entries: [{ bytes: end - start, id: `b${end + 1}`, type: "blob" }],
+          entries: [
+            { bytes: end - start, id: cursorFor(end + 1), type: "blob" },
+          ],
           status: "tail",
           truncated: end + 1 < size,
         } satisfies TailPage;
@@ -254,36 +274,46 @@ export const readSessionTail = (
       fileFlags
     );
 
-    const stat = yield* sessionIo(session.stat.bind(session));
+    const stat = yield* sessionIo(
+      // @effect-diagnostics-next-line asyncFunction:off -- The promise thunk preserves the exact bigint overload for file identity.
+      async () => await session.stat({ bigint: true })
+    );
 
-    if (stat?.isFile() !== true || !Schema.is(Schema.Natural)(stat.size)) {
+    const size = Number(stat.size);
+
+    if (!stat.isFile() || !Number.isSafeInteger(size) || size < 0) {
       return yield* refusal(
         "Managed Pi session is not a regular file. Check the box home before retrying tailPeon.",
         503
       );
     }
 
-    const cursor = mode === "resume" ? query.sinceId : undefined;
-    const offset = cursor === undefined ? undefined : Number(cursor.slice(1));
+    const identity = [stat.dev, stat.ino, stat.birthtimeNs]
+      .map((part) => part.toString(36))
+      .join(".");
 
-    if (
-      offset !== undefined &&
-      (!Number.isSafeInteger(offset) || offset > stat.size)
-    ) {
-      return yield* refusal(
-        "The acknowledged tail offset is outside this session. Reconcile the session file before retrying that cursor.",
-        409
-      );
+    const cursorFor: CursorFor = (offset) =>
+      mode === "resume" ? `b${offset}.${identity}` : `b${offset}`;
+
+    if (mode === "resume" && query.sinceId !== undefined) {
+      const offset = Number(query.sinceId.split(".", 1)[0]?.slice(1));
+
+      if (
+        !Number.isSafeInteger(offset) ||
+        offset <= 0 ||
+        offset > size ||
+        cursorFor(offset) !== query.sinceId
+      ) {
+        return yield* staleCursor();
+      }
+
+      return yield* resumePage(session, offset, size, query, cursorFor);
     }
 
-    if (offset !== undefined) {
-      return yield* resumePage(session, offset, stat.size, query);
-    }
+    const start = Math.max(0, size - scanBytes);
+    const buffer = yield* readChunk(session, start, size - start);
 
-    const start = Math.max(0, stat.size - scanBytes);
-    const buffer = yield* readChunk(session, start, stat.size - start);
-
-    return summarize(buffer, start, query);
+    return summarize(buffer, start, query, cursorFor);
   }).pipe(
     Effect.scoped,
     Effect.catchIf(

@@ -19,11 +19,9 @@ interface Ticket {
   readonly issuer: string;
   readonly nonce: string;
   readonly binding:
-    | { readonly scope: string; readonly id: string; readonly digest: string }
+    | { readonly id: string; readonly digest: string }
     | undefined;
 }
-
-const StatementReceipt = Schema.Struct({ digest: Schema.String });
 
 const ClockRow = Schema.Struct({ seconds: Schema.Int });
 
@@ -44,6 +42,7 @@ const statements = (db: DatabaseSync) => {
       scope TEXT NOT NULL, id TEXT NOT NULL, digest TEXT NOT NULL,
       PRIMARY KEY (scope, id)
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS operation_binding_id ON operation_binding(id);
   `);
 
   return {
@@ -55,10 +54,10 @@ const statements = (db: DatabaseSync) => {
       "INSERT INTO nonce VALUES (?, ?, ?) ON CONFLICT(issuer, nonce) DO NOTHING"
     ),
     bind: db.prepare(
-      "INSERT INTO operation_binding VALUES (?, ?, ?) ON CONFLICT(scope, id) DO NOTHING"
+      "INSERT INTO operation_binding SELECT 'mutation', ?, ? WHERE NOT EXISTS (SELECT 1 FROM operation_binding WHERE id = ?)"
     ),
-    binding: db.prepare(
-      "SELECT digest FROM operation_binding WHERE scope = ? AND id = ?"
+    conflictingBinding: db.prepare(
+      "SELECT 1 FROM operation_binding WHERE id = ? AND digest <> ? LIMIT 1"
     ),
   };
 };
@@ -114,15 +113,16 @@ export class BoxLinkLedger extends Context.Service<
                       }
 
                       if (binding !== undefined) {
-                        sql.bind.run(binding.scope, binding.id, binding.digest);
-
-                        const saved = Schema.decodeUnknownSync(
-                          StatementReceipt
-                        )(sql.binding.get(binding.scope, binding.id));
-
-                        if (saved.digest !== binding.digest) {
+                        if (
+                          sql.conflictingBinding.get(
+                            binding.id,
+                            binding.digest
+                          ) !== undefined
+                        ) {
                           return "conflict";
                         }
+
+                        sql.bind.run(binding.id, binding.digest, binding.id);
                       }
 
                       return "accepted";

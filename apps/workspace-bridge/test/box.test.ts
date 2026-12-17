@@ -4007,8 +4007,18 @@ it.effect(
         ).pipe(Effect.provideService(FetchHttpClient.Fetch, transport));
 
       const offset = Buffer.byteLength(initial);
-      const acknowledged = `b${offset}`;
-      expect(yield* readPage()).toEqual({
+      const firstPage = yield* readPage();
+
+      const acknowledged =
+        firstPage.status === "tail" ? firstPage.entries[0]?.id : undefined;
+
+      if (acknowledged === undefined) {
+        return yield* Effect.die("Expected the signed caller's initial cursor");
+      }
+
+      expect(acknowledged).toMatch(new RegExp(`^b${offset}\\.`, "u"));
+      const identity = acknowledged.slice(acknowledged.indexOf("."));
+      expect(firstPage).toEqual({
         entries: [{ bytes: offset - 1, id: acknowledged, type: "session" }],
         status: "tail",
         truncated: false,
@@ -4038,13 +4048,13 @@ it.effect(
       expect(yield* Deferred.await(unacknowledged)).toBe(200);
       yield* Fiber.interrupt(inFlight);
       const hugeEnd = offset + Buffer.byteLength(huge) + 1;
-      const next = `b${hugeEnd}`;
+      const next = `b${hugeEnd}${identity}`;
       expect(yield* readPage(acknowledged)).toEqual({
         entries: [{ bytes: Buffer.byteLength(huge), id: next, type: "blob" }],
         status: "tail",
         truncated: true,
       });
-      const end = `b${hugeEnd + Buffer.byteLength(after) + 1}`;
+      const end = `b${hugeEnd + Buffer.byteLength(after) + 1}${identity}`;
       const last = yield* readPage(next);
       expect(last).toMatchObject({
         entries: [{ id: end, type: "assistant" }],
@@ -4056,6 +4066,17 @@ it.effect(
         status: "tail",
         truncated: false,
       });
+      yield* fs.writeFileString(
+        `${file}.replacement`,
+        `${initial}${huge}\n${after}\n`
+      );
+      yield* fs.rename(`${file}.replacement`, file);
+      const stale = yield* readPage(end).pipe(Effect.flip);
+      expect(stale.httpStatus).toBe(409);
+      expect(stale.reason).toContain("BoxTailCursorStale");
+      expect(stale.reason).toContain("without sinceId");
+
+      return yield* Effect.void;
     }).pipe(Effect.provide(liveBoxTest))
 );
 

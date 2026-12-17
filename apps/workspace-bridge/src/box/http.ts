@@ -25,6 +25,7 @@ import { ReceiptMismatch } from "./receipt-mismatch.js";
 import { ReplicaMismatch } from "./replica-mismatch.js";
 import { ReplicaPending } from "./replica-pending.js";
 import { spendRoutes } from "./spend-http.js";
+import { BoxTailCursorStale } from "./tail-cursor-stale.js";
 import { WorkspaceUnlanded } from "./workspace-unlanded.js";
 
 const createBox = implement(
@@ -87,12 +88,17 @@ const inspectBox = implement(
 
 const TailQuery = Schema.fromJsonString(PeonTailQuery);
 
+const invalidTailQuery = () =>
+  refusal(
+    "Invalid tail body. Supply only entries (1–200) and sinceId (a cursor from a previous tail response)."
+  );
+
 const tailBox = implement(
   defineContract("tailBox", {
     annotations: { idempotent: true, readOnly: true },
     description:
       "Summarize recent managed Pi entries from the box home without starting the box",
-    failure: BridgeFailure,
+    failure: Schema.Union([BridgeFailure, BoxTailCursorStale]),
     input: Schema.Struct({
       peonId: PeonId,
       ...PeonTailQuery.fields,
@@ -118,6 +124,26 @@ const taggedFailure = (
       { status: failure.status }
     )
   );
+
+const tailResponse = Effect.fn("Box.tailResponse")(function* tailResponse(
+  peonId: string,
+  resume: boolean
+) {
+  const query = yield* Schema.decodeUnknownEffect(TailQuery)(yield* readBody, {
+    onExcessProperty: "error",
+  }).pipe(Effect.mapError(invalidTailQuery));
+
+  if (!resume && query.sinceId?.includes(".") === true) {
+    return yield* invalidTailQuery();
+  }
+
+  const input = { ...query, peonId };
+
+  return HttpServerResponse.jsonUnsafe(
+    yield* tailBox.handler(resume ? { ...input, mode: "resume" } : input),
+    { headers: { "cache-control": "no-store" } }
+  );
+});
 
 const route = (key: Redacted.Redacted, signedLink: boolean) =>
   Effect.gen(function* boxRoute() {
@@ -163,28 +189,9 @@ const route = (key: Redacted.Redacted, signedLink: boolean) =>
     }
 
     if (request.method === "POST" && match.action === "tail") {
-      const query = yield* Schema.decodeUnknownEffect(TailQuery)(
-        yield* readBody,
-        { onExcessProperty: "error" }
-      ).pipe(
-        Effect.mapError(() =>
-          refusal(
-            "Invalid tail body. Supply only entries (1–200) and sinceId (a cursor from a previous tail response)."
-          )
-        )
-      );
-
-      const input = { ...query, peonId: match.id };
-
-      return HttpServerResponse.jsonUnsafe(
-        yield* tailBox.handler(
-          request.headers["x-mischief-box-tail-resume"] === "true"
-            ? { ...input, mode: "resume" }
-            : input
-        ),
-        {
-          headers: { "cache-control": "no-store" },
-        }
+      return yield* tailResponse(
+        match.id,
+        signedLink && request.headers["x-mischief-box-tail-resume"] === "true"
       );
     }
 
@@ -243,6 +250,7 @@ const route = (key: Redacted.Redacted, signedLink: boolean) =>
               )
             : errorResponse(failure)
         ),
+      BoxTailCursorStale: (failure) => taggedFailure(failure, {}),
       BoxBuildRefused: (failure) =>
         taggedFailure(
           failure,

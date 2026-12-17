@@ -11,7 +11,7 @@ import type {
   PeonTailContext,
   tailPeonContract,
 } from "@mischief/core";
-import { Duration, Effect, Schedule, Schema } from "effect";
+import { Duration, Effect, Option, Schedule, Schema } from "effect";
 import {
   FetchHttpClient,
   HttpClient,
@@ -57,6 +57,12 @@ const unavailable = () =>
     reason:
       "Box manager could not return a safe session tail. Check that the box manager supports tail and retry tailPeon.",
   });
+
+const StaleCursorReply = Schema.fromJsonString(
+  Schema.Struct({
+    error: Schema.Struct({ code: Schema.Literal("BoxTailCursorStale") }),
+  })
+);
 
 const disconnected = () =>
   boxLinkFault("lost", {
@@ -112,6 +118,20 @@ export const fetchPeonTail = (
 
       if (response.status === 404) {
         return { reason: "absent", status: "not-live" } as const;
+      }
+
+      if (link.mode === "signed" && response.status === 409) {
+        const text = yield* response.text.pipe(
+          Effect.mapError(transportFailure)
+        );
+
+        if (Option.isSome(Schema.decodeOption(StaleCursorReply)(text))) {
+          return yield* new PeonRefused({
+            httpStatus: 409,
+            reason:
+              "BoxTailCursorStale: the acknowledged cursor no longer identifies a complete record in this session. Call tailPeon without sinceId to get a fresh page and cursor.",
+          });
+        }
       }
 
       const ok = yield* HttpClientResponse.filterStatusOk(response).pipe(

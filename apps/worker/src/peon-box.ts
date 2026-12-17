@@ -10,6 +10,7 @@ import { FetchHttpClient, HttpClient } from "effect/http";
 
 import { boxLinkFault, boxRequest, linkFailure } from "./box-link.js";
 import type { boxLink } from "./box-link.js";
+import { hashPeonText } from "./peon-crypto.js";
 
 export type PeonBoxOperation =
   | "spawn"
@@ -400,10 +401,17 @@ export const peonBox = (link: ReturnType<typeof boxLink>): PeonBox => {
         let receipt: typeof PeonExportReceipt.Type | undefined;
 
         if (needsExport) {
+          const requestId =
+            body === undefined || link.mode === "local"
+              ? body?.requestId
+              : yield* hashPeonText(
+                  JSON.stringify([peonId, "custody-export", body.requestId])
+                );
+
           const exported = yield* send(
             peonId,
             "export",
-            body === undefined ? undefined : { requestId: body.requestId }
+            requestId === undefined ? undefined : { requestId }
           );
 
           const exportedText = yield* requireSuccess(

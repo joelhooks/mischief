@@ -74,6 +74,7 @@ import { ReplicaPending } from "./replica-pending.js";
 import { BoxRequestHeld } from "./request-held.js";
 import { readSessionTail } from "./session-tail.js";
 import type { BoxOwner } from "./spend-protocol.js";
+import type { BoxTailCursorStale } from "./tail-cursor-stale.js";
 import { unlanded, verifyWorkspace } from "./workspace-proof.js";
 import type { WorkspaceUnlanded } from "./workspace-unlanded.js";
 
@@ -259,7 +260,10 @@ export class Boxes extends Context.Service<
       id: string,
       query: typeof PeonTailQuery.Type,
       mode?: "resume"
-    ) => Effect.Effect<typeof BoxTailResult.Type, BridgeFailure>;
+    ) => Effect.Effect<
+      typeof BoxTailResult.Type,
+      BridgeFailure | BoxTailCursorStale
+    >;
   }
 >()("@mischief/workspace-bridge/Boxes") {
   static readonly layer = (config: BoxConfig) =>

@@ -60,11 +60,9 @@ export const BoxLinkPins = Schema.fromJsonString(
 type Scope = (typeof Pin.Type)["scope"];
 
 type Route =
-  | { readonly kind: "create" | "inspect" | "tail"; readonly scope: "control" }
   | {
-      readonly kind: "act" | "export";
+      readonly kind: "create" | "inspect" | "tail" | "act";
       readonly scope: "control";
-      readonly peonId: string;
     }
   | { readonly kind: "admit" | "record"; readonly scope: "spend" };
 
@@ -100,16 +98,14 @@ const routeOf = (method: string, target: string): Route | undefined => {
     return undefined;
   }
 
-  const { id: peonId, action } = match;
+  const { action } = match;
 
   if (action === undefined) {
     if (method === "GET") {
       return { kind: "inspect", scope: "control" };
     }
 
-    return method === "DELETE"
-      ? { kind: "act", scope: "control", peonId }
-      : undefined;
+    return method === "DELETE" ? { kind: "act", scope: "control" } : undefined;
   }
 
   if (method !== "POST") {
@@ -120,11 +116,7 @@ const routeOf = (method: string, target: string): Route | undefined => {
     return { kind: "tail", scope: "control" };
   }
 
-  return {
-    kind: action === "export" ? "export" : "act",
-    scope: "control",
-    peonId,
-  };
+  return { kind: "act", scope: "control" };
 };
 
 const unverified = () =>
@@ -190,58 +182,55 @@ const decodeBody = <S extends Schema.ConstraintDecoder<unknown>>(
     { onExcessProperty: "error" }
   ).pipe(Effect.mapError(invalidBody));
 
-const bindingScope = Effect.fn("BoxLink.bindingScope")(function* bindingScope(
-  route: Route,
-  bytes: Uint8Array<ArrayBuffer>,
-  id: string
-) {
-  switch (route.kind) {
-    case "inspect": {
-      if (bytes.length !== 0) {
-        return yield* invalidBody();
+const bindsMutation = Effect.fn("BoxLink.bindsMutation")(
+  function* bindsMutation(
+    route: Route,
+    bytes: Uint8Array<ArrayBuffer>,
+    id: string
+  ) {
+    switch (route.kind) {
+      case "inspect": {
+        if (bytes.length !== 0) {
+          return yield* invalidBody();
+        }
+
+        return false;
       }
 
-      return null;
-    }
+      case "tail": {
+        return false;
+      }
 
-    case "tail": {
-      return null;
-    }
+      case "create": {
+        const body = yield* decodeBody(Create, bytes);
 
-    case "create": {
-      const body = yield* decodeBody(Create, bytes);
+        return body.requestId === id ? true : yield* invalidBody();
+      }
 
-      return body.requestId === id
-        ? `box:${body.peonId}`
-        : yield* invalidBody();
-    }
+      case "act": {
+        const body = yield* decodeBody(ActionBody, bytes);
 
-    case "act":
-    case "export": {
-      const body = yield* decodeBody(ActionBody, bytes);
+        return body.requestId === id ? true : yield* invalidBody();
+      }
 
-      return body.requestId === id
-        ? `${route.kind === "export" ? "export" : "box"}:${route.peonId}`
-        : yield* invalidBody();
-    }
+      case "admit": {
+        const body = yield* decodeBody(SpendAdmission, bytes);
 
-    case "admit": {
-      const body = yield* decodeBody(SpendAdmission, bytes);
+        return body.requestId === id ? true : yield* invalidBody();
+      }
 
-      return body.requestId === id ? "spend:admit" : yield* invalidBody();
-    }
+      case "record": {
+        yield* decodeBody(SpendReading, bytes);
 
-    case "record": {
-      yield* decodeBody(SpendReading, bytes);
+        return true;
+      }
 
-      return "spend:record";
-    }
-
-    default: {
-      return yield* notAllowed();
+      default: {
+        return yield* notAllowed();
+      }
     }
   }
-});
+);
 
 const resolver = (pins: typeof BoxLinkPins.Type, scope: Scope) =>
   staticResolver(
@@ -366,14 +355,13 @@ export const boxLinkRoutes = (options: {
             return yield* notAllowed();
           }
 
-          const scope = yield* bindingScope(route, bytes, id);
+          const bind = yield* bindsMutation(route, bytes, id);
 
           const result = yield* ledger.accept({
             expires: claims.exp,
             issuer: claims.iss,
             nonce: claims.jti,
-            binding:
-              scope === null ? undefined : { scope, id, digest: commitment },
+            binding: bind ? { id, digest: commitment } : undefined,
           });
 
           switch (result) {

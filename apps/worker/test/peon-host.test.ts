@@ -960,6 +960,67 @@ it.effect(
     })
 );
 
+const custodyMismatch = () =>
+  Response.json({ error: { code: "ReceiptMismatch" } }, { status: 409 });
+
+it.effect(
+  "signed destroy keeps a separate stable custody export ID across reply loss",
+  () =>
+    Effect.gen(function* custodyExportId() {
+      const transport = peonBox(yield* signedBox);
+
+      const receipt = {
+        id: "peon/pinned",
+        location: "/primary",
+        mirror: "/mirror",
+        sha256: "a".repeat(64),
+      };
+
+      const fetchBox = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(custodyMismatch())
+        .mockRejectedValueOnce(new TypeError("Lost export reply"))
+        .mockResolvedValueOnce(custodyMismatch())
+        .mockResolvedValueOnce(Response.json({ exportReceipt: receipt }))
+        .mockResolvedValueOnce(Response.json({ state: "destroyed" }));
+
+      const destroy = transport
+        .call(
+          "peon-a",
+          "destroy",
+          {
+            requestId: "destroy-intent",
+            discardWorkspace: true,
+          },
+          Schema.Struct({ state: Schema.Literal("destroyed") })
+        )
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, fetchBox));
+
+      expect((yield* destroy.pipe(Effect.flip)).reason).toContain("export");
+      expect(yield* destroy).toEqual({ state: "destroyed" });
+
+      const calls = fetchBox.mock.calls.map(([input, init]) => {
+        const request = new Request(input, init);
+        const header = request.headers.get("x-mischief-box-operation") ?? "";
+
+        return {
+          path: new URL(request.url).pathname,
+          id: new TextDecoder().decode(unbase64url(header)),
+        };
+      });
+
+      const exportId = calls[1]?.id;
+      expect(exportId).toMatch(/^[a-f0-9]{64}$/u);
+      expect(calls).toEqual([
+        { path: "/v1/boxes/peon-a", id: "destroy-intent" },
+        { path: "/v1/boxes/peon-a/export", id: exportId },
+        { path: "/v1/boxes/peon-a", id: "destroy-intent" },
+        { path: "/v1/boxes/peon-a/export", id: exportId },
+        { path: "/v1/boxes/peon-a", id: "destroy-intent" },
+      ]);
+    })
+);
+
 it.effect(
   "inspection auth failure after a committed prompt surfaces once and holds the operation",
   () =>

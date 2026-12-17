@@ -39,7 +39,7 @@ const blob = JSON.stringify({
   message: { role: "assistant", content: "🛠".repeat(768) },
 });
 
-const runRoute = Effect.fnUntraced(function* runRoute() {
+const runRoute = Effect.fnUntraced(function* runRoute(signedLink?: boolean) {
   const fs = yield* FileSystem.FileSystem;
   const mount = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
 
@@ -110,7 +110,7 @@ const runRoute = Effect.fnUntraced(function* runRoute() {
   const handler = yield* Effect.acquireRelease(
     Effect.sync(() =>
       HttpRouter.toWebHandler(
-        boxRoutes(Redacted.make("fake-box-key")).pipe(
+        boxRoutes(Redacted.make("fake-box-key"), signedLink).pipe(
           Layer.provideMerge(
             Boxes.layer(config).pipe(
               Layer.provide(
@@ -250,10 +250,84 @@ it.effect(
 );
 
 it.effect(
+  "signed tail refuses a cursor from a replaced session even at the identical newline offset",
+  () =>
+    Effect.gen(function* replacedSession() {
+      const { fs, home, tail } = yield* runRoute(true);
+      const file = `${home}/session.jsonl`;
+
+      const poll = (sinceId?: string) =>
+        tail(
+          sinceId === undefined ? { entries: 1 } : { entries: 1, sinceId },
+          "test-box",
+          "resume"
+        );
+
+      const original = '{"type":"session","id":"original"}\n';
+      const replacement = '{"type":"session","id":"replaced"}\n';
+
+      const after =
+        '{"type":"message","message":{"role":"assistant","content":"new"}}\n';
+
+      expect(Buffer.byteLength(original)).toBe(Buffer.byteLength(replacement));
+      yield* fs.writeFileString(file, original);
+      const first = (yield* readPage(yield* poll())).result;
+      const cursor = first.status === "tail" ? first.entries[0]?.id : undefined;
+
+      if (cursor === undefined) {
+        return yield* Effect.die("Expected a cursor from the original session");
+      }
+
+      yield* fs.writeFileString(`${file}.replacement`, replacement + after);
+      yield* fs.rename(`${file}.replacement`, file);
+      const stale = yield* poll(cursor);
+      expect(stale.status).toBe(409);
+      expect(yield* Effect.promise(stale.text.bind(stale))).toContain(
+        "BoxTailCursorStale"
+      );
+      const fresh = (yield* readPage(yield* poll())).result;
+      expect(fresh).toMatchObject({
+        status: "tail",
+        entries: [{ type: "assistant" }],
+      });
+
+      return yield* Effect.void;
+    }).pipe(Effect.provide(NodeServices.layer))
+);
+
+it.effect("flag-off tail ignores the signed forward-pagination header", () =>
+  Effect.gen(function* legacyResumeHeader() {
+    const { fs, home, tail } = yield* runRoute();
+    const first = '{"type":"session"}\n';
+
+    const middle =
+      '{"type":"message","message":{"role":"user","content":"middle"}}\n';
+
+    const last = '{"type":"message","message":{"role":"assistant"}}\n';
+    yield* fs.writeFileString(`${home}/session.jsonl`, first + middle + last);
+    const query = { entries: 1, sinceId: `b${Buffer.byteLength(first)}` };
+    const legacy = yield* readPage(yield* tail(query));
+    const header = yield* readPage(yield* tail(query, "test-box", "resume"));
+    expect(header.body).toBe(legacy.body);
+    expect(header.result).toEqual({
+      status: "tail",
+      truncated: true,
+      entries: [
+        {
+          bytes: Buffer.byteLength(last) - 1,
+          type: "assistant",
+          id: `b${Buffer.byteLength(first + middle + last)}`,
+        },
+      ],
+    });
+  }).pipe(Effect.provide(NodeServices.layer))
+);
+
+it.effect(
   "signed tail resumes at the acknowledged offset even when the backlog exceeds a page",
   () =>
     Effect.gen(function* resumeTail() {
-      const { fs, home, tail } = yield* runRoute();
+      const { fs, home, tail } = yield* runRoute(true);
       const file = `${home}/session.jsonl`;
       const first = '{"type":"session"}\n';
 
@@ -263,8 +337,25 @@ it.effect(
           `${JSON.stringify({ type: "message", message: { role: "assistant", content: `line ${index} 🐀` } })}\n`
       );
 
+      yield* fs.writeFileString(file, first);
+
+      const acknowledged = (yield* readPage(
+        yield* tail({ entries: 1 }, "test-box", "resume")
+      )).result;
+
+      const initial =
+        acknowledged.status === "tail"
+          ? acknowledged.entries[0]?.id
+          : undefined;
+
+      if (initial === undefined) {
+        return yield* Effect.die(
+          "Signed tail did not return the original cursor"
+        );
+      }
+
+      let cursor = initial;
       yield* fs.writeFileString(file, first + rest.join(""));
-      let cursor = `b${Buffer.byteLength(first)}`;
 
       const missed = yield* readPage(
         yield* tail({ entries: 2, sinceId: cursor }, "test-box", "resume")
@@ -297,7 +388,7 @@ it.effect(
         rest.map((line) => {
           offset += Buffer.byteLength(line);
 
-          return `b${offset}`;
+          return `b${offset}${initial.slice(initial.indexOf("."))}`;
         })
       );
 

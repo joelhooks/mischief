@@ -21,7 +21,11 @@ export const peonTailNameBudget = 96;
 
 export const peonTailLastToolLimit = 16;
 
-const Cursor = Schema.String.check(Schema.isPattern(/^b[1-9][0-9]{0,15}$/u));
+const Cursor = Schema.String.check(
+  Schema.isPattern(
+    /^b[1-9][0-9]{0,15}(?:\.[0-9a-z]{1,13}\.[0-9a-z]{1,13}\.-?[0-9a-z]{1,13})?$/u
+  )
+);
 
 export const PeonTailQuery = Schema.Struct({
   entries: Schema.optionalKey(
@@ -102,7 +106,7 @@ export const PeonTailContext = Schema.Struct({
 export const tailPeonContract = defineContract("tailPeon", {
   annotations: { idempotent: true, readOnly: true },
   description:
-    "Read recent managed Pi activity, with redacted excerpts of user and assistant text and tool calls. Tool results and private metadata are summarized. Pass an entry id as sinceId to see only newer entries. Never wakes a box.",
+    "Read recent managed Pi activity, with redacted excerpts of user and assistant text and tool calls. Tool results and private metadata are summarized. Pass an entry id unchanged as sinceId to see only newer entries. Never wakes a box.",
   failure: Schema.Union([PeonRefused, PeonTailNotFound, PeonTailForbidden]),
   input: Schema.Struct({ peonId: PeonId, ...PeonTailQuery.fields }),
   output: Schema.Union([

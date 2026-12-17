@@ -272,6 +272,52 @@ it.effect(
     }).pipe(provideTest)
 );
 
+it.effect(
+  "a signed create cannot reuse an operation ID for a different peonId",
+  () =>
+    Effect.gen(function* globalCreateId() {
+      const { boot, control, spend, calls } = yield* fixture;
+      const port = yield* boot;
+      const target = "/v1/boxes";
+      const id = "123e4567-e89b-42d3-a456-426614174000";
+      const create = { peonId: "demo", requestId: id, template };
+      const original = yield* signed(control.link, target, create, id);
+      expect((yield* send(port, original)).status).toBe(200);
+
+      for (const changed of [
+        yield* signed(control.link, target, { ...create, peonId: "other" }, id),
+        yield* signed(
+          control.link,
+          "/v1/boxes/demo/prompt",
+          { requestId: id, text: "wrong target" },
+          id
+        ),
+        yield* signed(
+          spend.link,
+          ADMIT_PATH,
+          { peer: "192.0.2.1", requestId: id, tokens: 100 },
+          id
+        ),
+      ]) {
+        expect(changed.headers.authorization).not.toBe(
+          original.headers.authorization
+        );
+        const refusal = yield* send(port, changed);
+        expect(refusal.status).toBe(409);
+        expect(yield* refusal.text).toContain(
+          "already bound to different request bytes"
+        );
+      }
+
+      expect(yield* calls).toHaveLength(1);
+      expect(
+        (yield* send(port, yield* signed(control.link, target, create, id)))
+          .status
+      ).toBe(200);
+      expect(yield* calls).toHaveLength(2);
+    }).pipe(provideTest)
+);
+
 it.effect("a read-only tail still consumes its signature nonce", () =>
   Effect.gen(function* tailReplay() {
     const { boot, control, calls } = yield* fixture;

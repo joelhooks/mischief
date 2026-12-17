@@ -967,23 +967,24 @@ it.effect(
       const held = fixture();
       yield* held.host().initialize(entry, template, false);
 
-      const pending = yield* held
-        .host(transport)
-        .command("prompt", "begun", "PROMPT", { text: "test" })
-        .pipe(
-          Effect.provideService(
-            FetchHttpClient.Fetch,
-            vi.fn<typeof fetch>().mockResolvedValue(
-              new Response(null, {
-                status: 409,
-                headers: { "x-mischief-box-operation-held": "true" },
-              })
-            )
-          )
-        );
+      const hold = vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(null, {
+          status: 409,
+          headers: { "x-mischief-box-operation-held": "true" },
+        })
+      );
 
+      const prompt = () =>
+        held
+          .host(transport)
+          .command("prompt", "begun", "PROMPT", { text: "test" })
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, hold));
+
+      const pending = yield* prompt();
       expect(pending.pending?.requestId).toBe("begun");
       expect(held.alarm()).toBeNull();
+      expect(yield* prompt()).toEqual(pending);
+      expect(hold).toHaveBeenCalledOnce();
 
       const blocked = yield* held
         .host(transport)

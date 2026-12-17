@@ -191,6 +191,11 @@ const reportWithPending = (
       : { kind: stored.pending.kind, requestId: stored.pending.requestId },
 });
 
+const deferredRetryReport = (stored: PeonStoredValue) =>
+  stored.pending?.linkWait?._tag === "held"
+    ? reportWithPending(stored)
+    : stored.report;
+
 const reportWithMeasurements = (
   report: typeof PeonReport.Type,
   measured: typeof PeonBoxState.Type
@@ -888,7 +893,7 @@ export const peonHost = ({
       return yield* drive(current);
     }
 
-    if (fromAlarm && pending.linkWait?._tag === "held") {
+    if (pending.linkWait?._tag === "held") {
       yield* commit(current);
 
       return reportWithPending(current);
@@ -984,7 +989,9 @@ export const peonHost = ({
         stored.pending.requestId === requestId &&
         stored.pending.inputHash === inputHash
       ) {
-        return options.defer === true ? stored.report : yield* recover();
+        return options.defer === true
+          ? deferredRetryReport(stored)
+          : yield* recover();
       }
 
       if (

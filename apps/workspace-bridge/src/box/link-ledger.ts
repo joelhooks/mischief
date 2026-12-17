@@ -39,10 +39,8 @@ const statements = (db: DatabaseSync) => {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS nonce_expiration ON nonce(expires);
     CREATE TABLE IF NOT EXISTS operation_binding (
-      scope TEXT NOT NULL, id TEXT NOT NULL, digest TEXT NOT NULL,
-      PRIMARY KEY (scope, id)
+      id TEXT PRIMARY KEY, digest TEXT NOT NULL
     ) STRICT;
-    CREATE INDEX IF NOT EXISTS operation_binding_id ON operation_binding(id);
   `);
 
   return {
@@ -54,10 +52,10 @@ const statements = (db: DatabaseSync) => {
       "INSERT INTO nonce VALUES (?, ?, ?) ON CONFLICT(issuer, nonce) DO NOTHING"
     ),
     bind: db.prepare(
-      "INSERT INTO operation_binding SELECT 'mutation', ?, ? WHERE NOT EXISTS (SELECT 1 FROM operation_binding WHERE id = ?)"
+      "INSERT INTO operation_binding (id, digest) VALUES (?, ?) ON CONFLICT(id) DO NOTHING"
     ),
     conflictingBinding: db.prepare(
-      "SELECT 1 FROM operation_binding WHERE id = ? AND digest <> ? LIMIT 1"
+      "SELECT 1 FROM operation_binding WHERE id = ? AND digest <> ?"
     ),
   };
 };
@@ -122,7 +120,7 @@ export class BoxLinkLedger extends Context.Service<
                           return "conflict";
                         }
 
-                        sql.bind.run(binding.id, binding.digest, binding.id);
+                        sql.bind.run(binding.id, binding.digest);
                       }
 
                       return "accepted";

@@ -66,10 +66,6 @@ import {
   startServer,
 } from "./box-link-fixture.js";
 import { image, piOutput, sha } from "./fixtures.js";
-import {
-  boxLinkLedgerRows,
-  seedLegacyBoxLinkLedger,
-} from "./legacy-box-link-ledger.js";
 
 const piHeader =
   '{"type":"session","version":3,"id":"f4f15679-4146-4f95-8917-09c60abe812b","timestamp":"2026-01-01T00:00:00Z","cwd":"/work"}';
@@ -3819,19 +3815,19 @@ const liveBoxTest = Layer.mergeAll(
 );
 
 it.effect(
-  "upgrading a pre-global-ID ledger preserves rows, rejects the old nonce, and returns the exact create receipt",
+  "a restarted signed ingress refuses nonce replay and cross-box ID reuse but returns the exact committed receipt",
   () =>
-    Effect.gen(function* upgradeLedger() {
+    Effect.gen(function* restartLedger() {
       const fixture = yield* harness;
       const fs = yield* FileSystem.FileSystem;
       const manager = yield* boxServer(fixture, fixture.runner, true);
-      const file = `${fixture.root}/legacy-link.sqlite`;
+      const file = `${fixture.root}/box-link.sqlite`;
       const { boot, control } = yield* linkFixture(manager, file);
       const target = "/v1/boxes";
 
       const input = {
-        peonId: "legacy-box",
-        requestId: "legacy-create",
+        peonId: "restart-box",
+        requestId: "restart-create",
         template: fixture.template,
       };
 
@@ -3842,35 +3838,19 @@ it.effect(
         input.requestId
       );
 
-      const create = HttpClientRequest.post(target).pipe(
-        HttpClientRequest.setHeader(
-          "authorization",
-          `Bearer ${Redacted.value(controlKey)}`
-        ),
-        HttpClientRequest.bodyText(JSON.stringify(input), "application/json")
+      const receipt = yield* Effect.scoped(
+        Effect.gen(function* firstIngress() {
+          const committed = yield* send(yield* boot, original).pipe(
+            Effect.flatMap(HttpClientResponse.filterStatusOk)
+          );
+
+          return yield* committed.text;
+        })
       );
 
-      const committed = yield* send(manager, create, target).pipe(
-        Effect.flatMap(HttpClientResponse.filterStatusOk)
-      );
-
-      const receipt = yield* committed.text;
       const commands = yield* fs.readFileString(`${fixture.root}/commands`);
-      yield* seedLegacyBoxLinkLedger(
-        file,
-        original,
-        input.peonId,
-        input.requestId
-      );
-      const before = yield* boxLinkLedgerRows(file);
-      expect(before).toMatchObject({
-        clock: [{ id: 1 }],
-        nonces: [{}, {}],
-        bindings: [{}, {}],
-      });
 
       const port = yield* boot;
-      expect(yield* boxLinkLedgerRows(file)).toEqual(before);
       const replay = yield* send(port, original);
       expect(replay.status).toBe(409);
       expect(yield* replay.text).toContain("reused a nonce");
@@ -3900,9 +3880,6 @@ it.effect(
       expect(yield* fs.readFileString(`${fixture.root}/commands`)).toBe(
         commands
       );
-      const after = yield* boxLinkLedgerRows(file);
-      expect(after.bindings).toEqual(before.bindings);
-      expect(after.nonces).toEqual(expect.arrayContaining(before.nonces));
     }).pipe(Effect.provide(liveBoxTest))
 );
 

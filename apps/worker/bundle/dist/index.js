@@ -88632,6 +88632,7 @@ var reportWithPending = (stored2) => ({
   ...stored2.report,
   pending: stored2.pending === null ? null : { kind: stored2.pending.kind, requestId: stored2.pending.requestId }
 });
+var deferredRetryReport = (stored2) => stored2.pending?.linkWait?._tag === "held" ? reportWithPending(stored2) : stored2.report;
 var reportWithMeasurements = (report2, measured) => {
   const measuredReport = { ...report2, bytes: measured.bytes };
   if (measured.processes === void 0) {
@@ -89110,7 +89111,7 @@ var peonHost = ({
     if (pending === null) {
       return yield* drive(current);
     }
-    if (fromAlarm && pending.linkWait?._tag === "held") {
+    if (pending.linkWait?._tag === "held") {
       yield* commit(current);
       return reportWithPending(current);
     }
@@ -89170,7 +89171,7 @@ var peonHost = ({
     let stored2 = yield* requirePeon;
     if (stored2.pending !== null) {
       if (stored2.pending.requestId === requestId3 && stored2.pending.inputHash === inputHash) {
-        return options2.defer === true ? stored2.report : yield* recover();
+        return options2.defer === true ? deferredRetryReport(stored2) : yield* recover();
       }
       if (stored2.pending.linkWait !== void 0 || kind !== "destroy" || stored2.report.fault === null) {
         return yield* failure5(

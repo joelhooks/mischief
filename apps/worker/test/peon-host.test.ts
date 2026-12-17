@@ -7,6 +7,7 @@ import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 
+import { linkFailure } from "../src/box-link.js";
 import type {
   PeonBox,
   PeonBoxRequest,
@@ -781,9 +782,35 @@ const PromptRequest = Schema.fromJsonString(
 
 const SignedClaims = Schema.fromJsonString(Claims);
 
-for (const direction of ["request", "response"] as const) {
+it("manager and ingress markers take precedence over transient proxy statuses", () => {
+  for (const status of [408, 429]) {
+    expect(
+      linkFailure(
+        status,
+        { "x-mischief-box-manager-response": "true" },
+        "manager reply"
+      )
+    ).toBeNull();
+    expect(
+      linkFailure(
+        status,
+        { "x-mischief-box-link-refusal": "refused" },
+        "ingress refused"
+      )
+    ).toMatchObject({ linkFailure: "rejected", httpStatus: status });
+  }
+
+  for (const status of [307, 401, 403]) {
+    expect(linkFailure(status, {}, "proxy refused")).toMatchObject({
+      linkFailure: "rejected",
+      httpStatus: status,
+    });
+  }
+});
+
+for (const direction of ["request", "response", "proxy 429"] as const) {
   it.effect(
-    `the same receipt resumes automatically after a three-minute ${direction} partition`,
+    `the same receipt resumes automatically after three minutes of ${direction} loss`,
     () =>
       Effect.gen(function* wanPartition() {
         const test = fixture(1000);
@@ -833,6 +860,10 @@ for (const direction of ["request", "response"] as const) {
               )
             ).toBe(body.requestId);
 
+            if (partitioned && direction === "proxy 429") {
+              return new Response(null, { status: 429 });
+            }
+
             if (partitioned && direction === "request") {
               throw new TypeError(
                 "connection timed out before manager received request"
@@ -875,7 +906,10 @@ for (const direction of ["request", "response"] as const) {
             .command("prompt", "wan-turn", "PROMPT", { text: "test" });
 
           expect(first.pending?.requestId).toBe("wan-turn");
-          const id = test.read()?.pending?.boxRequestId;
+          const pending = test.read()?.pending;
+          expect(pending?.linkWait?._tag).toBe("lost");
+          expect(pending?.failures).toBeUndefined();
+          const id = pending?.boxRequestId;
 
           for (
             let at = test.alarm();
@@ -889,7 +923,7 @@ for (const direction of ["request", "response"] as const) {
           }
 
           expect(issued.length).toBeGreaterThan(6);
-          expect(effects).toBe(direction === "request" ? 0 : 1);
+          expect(effects).toBe(direction === "response" ? 1 : 0);
           partitioned = false;
           yield* TestClock.setTime(test.alarm() ?? 0);
           const resumed = yield* test.host(transport).idle("alarm");
@@ -1076,7 +1110,7 @@ it.effect("flag-off tail rejects redirects without following a Location", () =>
 );
 
 it.effect(
-  "signed tail polls the same cursor through a three-minute partition and stops on auth rejection",
+  "signed tail reconnects after a proxy 408 with the same cursor and stops on auth rejection",
   () =>
     Effect.gen(function* tailPartition() {
       const link = yield* signedBox;
@@ -1124,6 +1158,10 @@ it.effect(
         const request = new Request(url, init);
         requests.push(await request.text());
         operationIds.add(request.headers.get("x-mischief-box-operation"));
+
+        if (requests.length === 1) {
+          return new Response(null, { status: 408 });
+        }
 
         if (now < 180_000) {
           throw new TypeError("WAN reset before the tail page arrived");

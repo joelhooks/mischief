@@ -88220,7 +88220,8 @@ var linkFailure = (status, headers, reason) => {
   if (status === 401 || status === 403 || ingress !== void 0 && (status < 500 || ingress === "redirect") || status >= 300 && status < 400) {
     return boxLinkFault("rejected", details);
   }
-  if (ingress !== void 0 || status >= 500 && headers["x-mischief-box-manager-response"] !== "true") {
+  const transportStatus = status === 408 || status === 429 || status >= 500;
+  if (ingress !== void 0 || transportStatus && headers["x-mischief-box-manager-response"] !== "true") {
     return boxLinkFault("lost", details);
   }
   return null;

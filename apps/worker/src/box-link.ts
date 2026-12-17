@@ -86,9 +86,11 @@ export const linkFailure = (
     return boxLinkFault("rejected", details);
   }
 
+  const transportStatus = status === 408 || status === 429 || status >= 500;
+
   if (
     ingress !== undefined ||
-    (status >= 500 && headers["x-mischief-box-manager-response"] !== "true")
+    (transportStatus && headers["x-mischief-box-manager-response"] !== "true")
   ) {
     return boxLinkFault("lost", details);
   }

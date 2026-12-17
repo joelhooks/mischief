@@ -3,10 +3,12 @@ import { implement } from "@mischief/capability/implement";
 import {
   BoxTailResult,
   PeonTailEntry,
-  Peons,
   tailPeonContract as legacyTailPeonContract,
 } from "@mischief/core";
-import { Schema } from "effect";
+import { Context, Schema } from "effect";
+import type { Effect } from "effect";
+
+import { BoxTailCursorStale } from "./box-tail-cursor-stale.js";
 
 const FileCursor = Schema.String.check(
   Schema.isPattern(
@@ -30,7 +32,10 @@ const tailPeonContract = defineContract("tailPeon", {
   annotations: legacyTailPeonContract.annotations,
   description:
     "Read managed Pi activity over the signed link. Pass the file-bound entry id unchanged as sinceId to resume. Never wakes a box.",
-  failure: legacyTailPeonContract.failure,
+  failure: Schema.Union([
+    ...legacyTailPeonContract.failure.members,
+    BoxTailCursorStale.annotate({ httpApiStatus: 409 }),
+  ]),
   input: Schema.Struct({
     ...legacyTailPeonContract.input.fields,
     sinceId: Schema.optionalKey(
@@ -49,6 +54,18 @@ const tailPeonContract = defineContract("tailPeon", {
   ]),
 });
 
+export class SignedTail extends Context.Service<
+  SignedTail,
+  {
+    readonly read: (
+      input: typeof tailPeonContract.input.Type
+    ) => Effect.Effect<
+      typeof tailPeonContract.output.Type,
+      typeof tailPeonContract.failure.Type
+    >;
+  }
+>()("@mischief/worker/SignedTail") {}
+
 export const signedTailPeon = implement(tailPeonContract, (input) =>
-  Peons.use((peons) => peons.tailPeon(input))
+  SignedTail.use((tail) => tail.read(input))
 );

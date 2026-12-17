@@ -11,7 +11,7 @@ import type {
   PeonTailContext,
   tailPeonContract,
 } from "@mischief/core";
-import { Duration, Effect, Option, Schedule, Schema } from "effect";
+import { Duration, Effect, Option, Predicate, Schedule, Schema } from "effect";
 import {
   FetchHttpClient,
   HttpClient,
@@ -27,6 +27,7 @@ import {
   linkFailure,
 } from "./box-link.js";
 import type { BoxLinkEnv } from "./box-link.js";
+import { BoxTailCursorStale } from "./box-tail-cursor-stale.js";
 import { freshPeonId } from "./peon-crypto.js";
 import { SignedBoxTailResult } from "./signed-tail.js";
 
@@ -126,11 +127,14 @@ export const fetchPeonTail = (
           Effect.mapError(transportFailure)
         );
 
-        if (Option.isSome(Schema.decodeOption(StaleCursorReply)(text))) {
-          return yield* new PeonRefused({
+        const stale = Schema.decodeOption(StaleCursorReply)(text);
+
+        if (Option.isSome(stale)) {
+          return yield* new BoxTailCursorStale({
+            code: stale.value.error.code,
             httpStatus: 409,
             reason:
-              "BoxTailCursorStale: the acknowledged cursor no longer identifies a complete record in this session. Call tailPeon without sinceId to get a fresh page and cursor.",
+              "The acknowledged cursor no longer identifies a complete record in this session. Call tailPeon without sinceId to get a fresh page and cursor.",
           });
         }
       }
@@ -165,7 +169,9 @@ export const fetchPeonTail = (
                   )
                 ),
                 while: (failure) =>
-                  isBoxLinkFault(failure) && failure.linkFailure === "lost",
+                  Predicate.isTagged(failure, "PeonRefused") &&
+                  isBoxLinkFault(failure) &&
+                  failure.linkFailure === "lost",
               }),
               Effect.timeoutOrElse({
                 duration: "6 minutes",

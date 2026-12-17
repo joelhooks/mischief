@@ -3,8 +3,12 @@ import type { Model } from "@earendil-works/pi-ai";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { NodeHttpServer, NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
+import { toHttpApi } from "@mischief/capability/http-api";
+import { fullPeonTemplate } from "@mischief/core";
 import { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
+import { base64url, Claims, unbase64url } from "@rat-king/mailbox-client/auth";
 import {
+  Clock,
   Deferred,
   Effect,
   Exit,
@@ -27,9 +31,18 @@ import {
   HttpClientResponse,
   HttpRouter,
 } from "effect/http";
+import { HttpApiBuilder } from "effect/http-api";
 import { TestClock } from "effect/testing";
 
+import { BoxTailCursorStale } from "../../worker/src/box-tail-cursor-stale.js";
+import { peonBox } from "../../worker/src/peon-box.js";
+import { peonHost } from "../../worker/src/peon-host.js";
+import type {
+  PeonRequestReceipt,
+  PeonStoredValue,
+} from "../../worker/src/peon-state.js";
 import { fetchPeonTail } from "../../worker/src/peon-tail.js";
+import { SignedTail, signedTailPeon } from "../../worker/src/signed-tail.js";
 import { archiveDiskLayer } from "../src/box/archive-disk.js";
 import { agentDirs, isArchivePath, sha256 } from "../src/box/archive-source.js";
 import {
@@ -4027,6 +4040,203 @@ it.effect(
     )
 );
 
+const signedHost = Effect.fnUntraced(function* signedHost(
+  link: Parameters<typeof peonBox>[0]
+) {
+  const store = yield* Ref.make<{
+    readonly value?: PeonStoredValue;
+    readonly alarm: number | null;
+  }>({ alarm: null });
+
+  const receipts = new Map<string, typeof PeonRequestReceipt.Type>();
+
+  const host = () =>
+    peonHost({
+      storage: {
+        load: Ref.get(store).pipe(Effect.map(({ value }) => value)),
+        commit: (value, alarm, completed) =>
+          Ref.set(store, { value, alarm }).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (completed !== undefined) {
+                  receipts.set(completed.requestId, completed.value);
+                }
+              })
+            )
+          ),
+        receipt: (id) => Effect.sync(() => receipts.get(id)),
+      },
+      box: peonBox(link),
+      guardMs: 1000,
+      publish: () => Effect.void,
+      reply: () => Effect.void,
+      reserveClone: () => Effect.die("Unexpected clone reservation"),
+      clone: () => Effect.die("Unexpected clone"),
+    });
+
+  return { host, stored: Ref.get(store) };
+});
+
+const PromptSignature = Schema.fromJsonString(Claims);
+
+it.effect(
+  "the Worker redrives an unacknowledged held reply once, then parks without another box effect",
+  () =>
+    Effect.gen(function* lostHeldReply() {
+      const fixture = yield* harness;
+      const fs = yield* FileSystem.FileSystem;
+      const peonId = "held-wan-box";
+      const requestId = "lost-held";
+      const text = "prompt interrupted before commit";
+      const effects = yield* Ref.make(0);
+
+      const runner = Runner.of({
+        run: (command) =>
+          command.input === text && command.consumeStdout !== undefined
+            ? fixture.runner.run(command).pipe(
+                Effect.tap(() => Ref.update(effects, (count) => count + 1)),
+                Effect.andThen(
+                  Effect.die(
+                    "Fixture manager crash after prompt execution and before receipt commit"
+                  )
+                )
+              )
+            : fixture.runner.run(command),
+      });
+
+      const manager = yield* boxServer(fixture, runner, true);
+
+      const { boot, control } = yield* linkFixture(
+        manager,
+        `${fixture.root}/box-link.sqlite`
+      );
+
+      const port = yield* boot;
+      const { host, stored } = yield* signedHost(control.link);
+      yield* host()
+        .initialize(
+          {
+            owner: "did:web:owner.test.invalid",
+            peonId,
+            state: "spawned",
+            template: { name: "full", version: 1 },
+            updatedAt: 0,
+          },
+          { ...fullPeonTemplate, workspace: fixture.template.workspace },
+          false
+        )
+        .pipe(
+          Effect.provideService(FetchHttpClient.Fetch, loopbackFetch(port))
+        );
+
+      const prompt = (defer = false) =>
+        host().command("prompt", requestId, "PROMPT", { text, defer });
+
+      yield* prompt(true);
+      const id = (yield* stored).value?.pending?.boxRequestId;
+
+      if (id === undefined) {
+        return yield* Effect.die(
+          "Expected a persisted box request ID before dispatch"
+        );
+      }
+
+      const target = `/v1/boxes/${peonId}/prompt`;
+
+      const begun = yield* send(
+        port,
+        yield* signed(control.link, target, { requestId: id, text }, id)
+      );
+
+      expect(begun.status).toBe(500);
+      yield* begun.text;
+      const receiptFile = `${fixture.config.metadata}/${peonId}/requests/${yield* receiptKey(id)}.json`;
+      expect(yield* fs.readFileString(receiptFile)).toBe(
+        JSON.stringify({ requestId: id })
+      );
+      expect(yield* Ref.get(effects)).toBe(1);
+
+      const requests: { readonly id: string | null; readonly token: string }[] =
+        [];
+
+      const answers: {
+        readonly status: number;
+        readonly held: string | null;
+      }[] = [];
+
+      // @effect-diagnostics-next-line asyncFunction:off -- Inspect and drop a reply at the fixture Fetch boundary.
+      const transport: typeof fetch = async (input, init) => {
+        const request = new Request(input, init);
+
+        if (new URL(request.url).pathname !== target) {
+          return await loopbackFetch(port)(input, init);
+        }
+
+        requests.push({
+          id: request.headers.get("x-mischief-box-operation"),
+          token: request.headers.get("authorization")?.split(".")[1] ?? "",
+        });
+
+        // @effect-diagnostics-next-line asyncFunction:off -- The first held response vanishes before the Worker can acknowledge it.
+        return await loopbackFetch(port, async (reply) => {
+          answers.push({
+            status: reply.status,
+            held: reply.headers.get("x-mischief-box-operation-held"),
+          });
+
+          if (answers.length === 1) {
+            await reply.body?.cancel();
+            throw new TypeError("Fixture WAN lost the held reply");
+          }
+
+          return reply;
+        })(input, init);
+      };
+
+      yield* Effect.gen(function* driveHeld() {
+        const lost = yield* prompt();
+        expect(lost.pending?.requestId).toBe(requestId);
+        expect((yield* stored).value?.pending?.linkWait?._tag).toBe("lost");
+        expect((yield* stored).alarm).toBe(
+          (yield* Clock.currentTimeMillis) + 1000
+        );
+        yield* TestClock.adjust("1 second");
+        const held = yield* host().idle("alarm");
+        expect(held.pending?.requestId).toBe(requestId);
+        expect((yield* stored).value?.pending?.linkWait?._tag).toBe("held");
+        expect((yield* stored).alarm).toBeNull();
+        yield* TestClock.adjust("12 minutes");
+        expect(yield* host().idle("alarm")).toEqual(held);
+        expect(yield* prompt()).toEqual(held);
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, transport));
+      expect(answers).toEqual([
+        { status: 409, held: "true" },
+        { status: 409, held: "true" },
+      ]);
+      const encodedId = base64url(new TextEncoder().encode(id));
+      expect(requests.map((request) => request.id)).toEqual([
+        encodedId,
+        encodedId,
+      ]);
+
+      const nonces = yield* Effect.all(
+        requests.map(({ token }) =>
+          Schema.decodeEffect(PromptSignature)(
+            new TextDecoder().decode(unbase64url(token))
+          ).pipe(Effect.map(({ jti }) => jti))
+        )
+      );
+
+      expect(new Set(nonces).size).toBe(2);
+      expect(yield* Ref.get(effects)).toBe(1);
+      expect(yield* fs.readFileString(receiptFile)).toBe(
+        JSON.stringify({ requestId: id })
+      );
+
+      return yield* Effect.void;
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
 it.effect(
   "a tail caller reconnects from its last acknowledged page past an oversized record",
   () =>
@@ -4140,10 +4350,51 @@ it.effect(
         `${initial}${huge}\n${after}\n`
       );
       yield* fs.rename(`${file}.replacement`, file);
-      const stale = yield* readPage(end).pipe(Effect.flip);
-      expect(stale.httpStatus).toBe(409);
-      expect(stale.reason).toContain("BoxTailCursorStale");
-      expect(stale.reason).toContain("without sinceId");
+      const http = toHttpApi("Signed tail", [signedTailPeon]);
+
+      const workerPort = yield* startServer(
+        HttpRouter.serve(
+          // @effect-diagnostics-next-line unstableApiUsage:off -- Exercise the same signed HTTP projection as the Worker.
+          HttpApiBuilder.layer(http.api).pipe(
+            Layer.provide(http.layer),
+            Layer.provide(
+              Layer.succeed(SignedTail, {
+                read: (input) =>
+                  fetchPeonTail(env, input).pipe(
+                    Effect.provideService(
+                      FetchHttpClient.Fetch,
+                      loopbackFetch(port)
+                    ),
+                    Effect.map((page) => ({
+                      ...page,
+                      peonId,
+                      lastTurn: null,
+                      state: "idle",
+                    }))
+                  ),
+              })
+            )
+          ),
+          serverOptions
+        )
+      );
+
+      const stale = yield* send(
+        workerPort,
+        HttpClientRequest.post("/tailPeon").pipe(
+          HttpClientRequest.bodyJsonUnsafe({ peonId, sinceId: end })
+        ),
+        "/tailPeon"
+      );
+
+      expect(stale.status).toBe(409);
+
+      const failure = yield* Schema.decodeUnknownEffect(BoxTailCursorStale)(
+        yield* stale.json
+      );
+
+      expect(failure.code).toBe("BoxTailCursorStale");
+      expect(failure.reason).toContain("without sinceId");
 
       return yield* Effect.void;
     }).pipe(Effect.provide(liveBoxTest))

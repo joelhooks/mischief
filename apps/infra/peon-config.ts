@@ -1,5 +1,10 @@
 import { Config, Effect } from "effect";
 
+export const boxLinkMode = Config.Literals(
+  ["off", "signed"],
+  "MISCHIEF_BOX_LINK"
+).pipe(Config.withDefault("off"));
+
 export const peonVars = Effect.gen(function* peonVars() {
   const mode = yield* Config.Literals(
     ["off", "on"],
@@ -10,6 +15,7 @@ export const peonVars = Effect.gen(function* peonVars() {
     return { MISCHIEF_PEON_BOXES: mode };
   }
 
+  const link = yield* boxLinkMode;
   const url = yield* Config.String("MISCHIEF_BOX_URL");
   const parsed = new URL(url);
 
@@ -28,5 +34,16 @@ export const peonVars = Effect.gen(function* peonVars() {
     );
   }
 
-  return { MISCHIEF_BOX_URL: url, MISCHIEF_PEON_BOXES: mode };
+  if (
+    link === "signed" &&
+    (parsed.protocol !== "https:" || parsed.href !== `${parsed.origin}/`)
+  ) {
+    return yield* Effect.die(
+      "MISCHIEF_BOX_LINK=signed requires an HTTPS MISCHIEF_BOX_URL origin. Configure the TLS-serving box endpoint before enabling the link."
+    );
+  }
+
+  const vars = { MISCHIEF_BOX_URL: url, MISCHIEF_PEON_BOXES: mode };
+
+  return link === "signed" ? { ...vars, MISCHIEF_BOX_LINK: link } : vars;
 });

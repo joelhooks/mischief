@@ -1,20 +1,25 @@
 import { expect, it } from "@effect/vitest";
 import type { PeonReport } from "@mischief/core";
 import { emptyPeonUsage, fullPeonTemplate, PeonRefused } from "@mischief/core";
-import { Clock, Console, Effect, Schema } from "effect";
+import { Claims, unbase64url } from "@rat-king/mailbox-client/auth";
+import { Clock, Console, Duration, Effect, Schema } from "effect";
+import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
+import { vi } from "vitest";
 
+import { linkFailure } from "../src/box-link.js";
 import type {
   PeonBox,
   PeonBoxRequest,
   PeonBoxOperation,
 } from "../src/peon-box.js";
-import { requireSuccess } from "../src/peon-box.js";
+import { peonBox, requireSuccess } from "../src/peon-box.js";
 import { hashPeonText } from "../src/peon-crypto.js";
 import { peonHost } from "../src/peon-host.js";
 import type { PeonHostOptions } from "../src/peon-host.js";
 import { PeonRequestReceipt, PeonStored } from "../src/peon-state.js";
 import type { PeonStoredValue } from "../src/peon-state.js";
+import { fetchPeonTail } from "../src/peon-tail.js";
 
 const template = {
   ...fullPeonTemplate,
@@ -38,6 +43,44 @@ const turn = {
   usage: { cacheRead: 10, cacheWrite: 3, input: 20, output: 4, total: 37 },
   wallMs: 12,
 };
+
+const signedBox = Effect.gen(function* signedBox() {
+  const pair = yield* Effect.promise(
+    crypto.subtle.generateKey.bind(
+      crypto.subtle,
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"]
+    )
+  );
+
+  if (!("privateKey" in pair)) {
+    return yield* Effect.die("ECDSA fixture did not generate a key pair");
+  }
+
+  const key = yield* Effect.promise(
+    crypto.subtle.exportKey.bind(crypto.subtle, "jwk", pair.privateKey)
+  );
+
+  const { crv, d, kty, x, y } = yield* Schema.decodeUnknownEffect(
+    Schema.Struct({
+      crv: Schema.String,
+      d: Schema.String,
+      kty: Schema.String,
+      x: Schema.String,
+      y: Schema.String,
+    })
+  )(key);
+
+  return {
+    mode: "signed",
+    url: "https://boxes.test.invalid",
+    signer: JSON.stringify({
+      issuer: "did:web:worker.test.invalid",
+      key: { crv, d, kty, x, y },
+    }),
+  } as const;
+});
 
 const fixture = (guardMs = 30_000) => {
   let stored: PeonStoredValue | undefined;
@@ -217,7 +260,7 @@ const fixture = (guardMs = 30_000) => {
     ) => {
       nextFault = fault;
     },
-    host: () => peonHost(options),
+    host: (transport = box) => peonHost({ ...options, box: transport }),
     read: () => stored,
     seed: (requestId: string, receipt: typeof PeonRequestReceipt.Type) => {
       results.set(requestId, receipt);
@@ -730,6 +773,480 @@ it.effect(
       yield* TestClock.adjust("2 days");
       yield* test.host().idle("alarm");
       expect(test.calls).toHaveLength(before);
+    })
+);
+
+const PromptRequest = Schema.fromJsonString(
+  Schema.Struct({ requestId: Schema.String, text: Schema.String })
+);
+
+const SignedClaims = Schema.fromJsonString(Claims);
+
+it("manager and ingress markers take precedence over transient proxy statuses", () => {
+  for (const status of [408, 429]) {
+    expect(
+      linkFailure(
+        status,
+        { "x-mischief-box-manager-response": "true" },
+        "manager reply"
+      )
+    ).toBeNull();
+    expect(
+      linkFailure(
+        status,
+        { "x-mischief-box-link-refusal": "refused" },
+        "ingress refused"
+      )
+    ).toMatchObject({ linkFailure: "rejected", httpStatus: status });
+  }
+
+  for (const status of [307, 401, 403]) {
+    expect(linkFailure(status, {}, "proxy refused")).toMatchObject({
+      linkFailure: "rejected",
+      httpStatus: status,
+    });
+  }
+});
+
+for (const direction of ["request", "response", "proxy 429"] as const) {
+  it.effect(
+    `the same receipt resumes automatically after three minutes of ${direction} loss`,
+    () =>
+      Effect.gen(function* wanPartition() {
+        const test = fixture(1000);
+        yield* test.host().initialize(entry, template, false);
+        const transport = peonBox(yield* signedBox);
+        const issued: { readonly id: string; readonly nonce: string }[] = [];
+
+        const receipts = new Map<
+          string,
+          typeof turn & { readonly resumeMs: number }
+        >();
+
+        const now = yield* Clock.currentTimeMillis;
+        let partitioned = true;
+        let effects = 0;
+
+        // @effect-diagnostics-next-line asyncFunction:off -- The fake implements the Fetch API Promise boundary.
+        const fetchBox: typeof fetch = async (url, init) => {
+          const request = new Request(url, init);
+
+          if (request.method === "GET") {
+            return Response.json({
+              bytes: null,
+              container: "example-box",
+              lastPromptAt: null,
+              state: "idle",
+            });
+          }
+
+          return await request.text().then((json) => {
+            const body = Schema.decodeSync(PromptRequest)(json);
+
+            const claims = Schema.decodeSync(SignedClaims)(
+              new TextDecoder().decode(
+                unbase64url(
+                  request.headers.get("authorization")?.split(".")[1] ?? ""
+                )
+              )
+            );
+
+            issued.push({ id: body.requestId, nonce: claims.jti });
+            expect(
+              new TextDecoder().decode(
+                unbase64url(
+                  request.headers.get("x-mischief-box-operation") ?? ""
+                )
+              )
+            ).toBe(body.requestId);
+
+            if (partitioned && direction === "proxy 429") {
+              return new Response(null, { status: 429 });
+            }
+
+            if (partitioned && direction === "request") {
+              throw new TypeError(
+                "connection timed out before manager received request"
+              );
+            }
+
+            let receipt = receipts.get(body.requestId);
+
+            if (receipt === undefined) {
+              effects += 1;
+              receipt = {
+                ...turn,
+                output: `committed receipt ${effects}`,
+                resumeMs: 0,
+              };
+              receipts.set(body.requestId, receipt);
+            }
+
+            if (partitioned) {
+              return new Response(
+                new ReadableStream({
+                  start: (controller) => {
+                    controller.error(
+                      new TypeError(
+                        "connection reset after the manager committed"
+                      )
+                    );
+                  },
+                })
+              );
+            }
+
+            return Response.json(receipt);
+          });
+        };
+
+        yield* Effect.gen(function* driveThroughPartition() {
+          const first = yield* test
+            .host(transport)
+            .command("prompt", "wan-turn", "PROMPT", { text: "test" });
+
+          expect(first.pending?.requestId).toBe("wan-turn");
+          const pending = test.read()?.pending;
+          expect(pending?.linkWait?._tag).toBe("lost");
+          expect(pending?.failures).toBeUndefined();
+          const id = pending?.boxRequestId;
+
+          for (
+            let at = test.alarm();
+            at !== null && at < now + 180_000;
+            at = test.alarm()
+          ) {
+            yield* TestClock.setTime(at);
+            const report = yield* test.host(transport).idle("alarm");
+            expect(report.pending?.requestId).toBe("wan-turn");
+            expect(report.terminalFault).toBeUndefined();
+          }
+
+          expect(issued.length).toBeGreaterThan(6);
+          expect(effects).toBe(direction === "response" ? 1 : 0);
+          partitioned = false;
+          yield* TestClock.setTime(test.alarm() ?? 0);
+          const resumed = yield* test.host(transport).idle("alarm");
+          expect(test.read()?.pending).toBeNull();
+          expect(resumed.lastTurn?.output).toBe("committed receipt 1");
+          expect(resumed.usage.total).toBe(turn.usage.total);
+          expect(effects).toBe(1);
+          expect(new Set(issued.map((call) => call.id))).toEqual(new Set([id]));
+          expect(new Set(issued.map((call) => call.nonce)).size).toBe(
+            issued.length
+          );
+        }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchBox));
+      })
+  );
+}
+
+it.effect(
+  "signed authentication fails once, while a begun receipt holds the original intent without an alarm",
+  () =>
+    Effect.gen(function* decisions() {
+      const transport = peonBox(yield* signedBox);
+      const rejected = fixture();
+      yield* rejected.host().initialize(entry, template, false);
+
+      const reject = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(new Response(null, { status: 401 }));
+
+      const result = yield* rejected
+        .host(transport)
+        .command("prompt", "bad-signature", "PROMPT", { text: "test" })
+        .pipe(
+          Effect.provideService(FetchHttpClient.Fetch, reject),
+          Effect.flip
+        );
+
+      expect(result.httpStatus).toBe(401);
+      expect(rejected.read()?.pending).toBeNull();
+      expect(reject).toHaveBeenCalledOnce();
+
+      const held = fixture();
+      yield* held.host().initialize(entry, template, false);
+
+      const hold = vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(null, {
+          status: 409,
+          headers: { "x-mischief-box-operation-held": "true" },
+        })
+      );
+
+      const prompt = () =>
+        held
+          .host(transport)
+          .command("prompt", "begun", "PROMPT", { text: "test" })
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, hold));
+
+      const pending = yield* prompt();
+      expect(pending.pending?.requestId).toBe("begun");
+      expect(held.alarm()).toBeNull();
+      expect(yield* prompt()).toEqual(pending);
+      expect(hold).toHaveBeenCalledOnce();
+
+      const blocked = yield* held
+        .host(transport)
+        .command("destroy", "different", "DESTROY", { discardWorkspace: true })
+        .pipe(Effect.flip);
+
+      expect(blocked.reason).toContain("already has pending prompt");
+    })
+);
+
+const custodyMismatch = () =>
+  Response.json({ error: { code: "ReceiptMismatch" } }, { status: 409 });
+
+it.effect(
+  "signed destroy keeps a separate stable custody export ID across reply loss",
+  () =>
+    Effect.gen(function* custodyExportId() {
+      const transport = peonBox(yield* signedBox);
+
+      const receipt = {
+        id: "peon/pinned",
+        location: "/primary",
+        mirror: "/mirror",
+        sha256: "a".repeat(64),
+      };
+
+      const fetchBox = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(custodyMismatch())
+        .mockRejectedValueOnce(new TypeError("Lost export reply"))
+        .mockResolvedValueOnce(custodyMismatch())
+        .mockResolvedValueOnce(Response.json({ exportReceipt: receipt }))
+        .mockResolvedValueOnce(Response.json({ state: "destroyed" }));
+
+      const destroy = transport
+        .call(
+          "peon-a",
+          "destroy",
+          {
+            requestId: "destroy-intent",
+            discardWorkspace: true,
+          },
+          Schema.Struct({ state: Schema.Literal("destroyed") })
+        )
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, fetchBox));
+
+      expect((yield* destroy.pipe(Effect.flip)).reason).toContain("export");
+      expect(yield* destroy).toEqual({ state: "destroyed" });
+
+      const calls = fetchBox.mock.calls.map(([input, init]) => {
+        const request = new Request(input, init);
+        const header = request.headers.get("x-mischief-box-operation") ?? "";
+
+        return {
+          path: new URL(request.url).pathname,
+          id: new TextDecoder().decode(unbase64url(header)),
+        };
+      });
+
+      const exportId = calls[1]?.id;
+      expect(exportId).toMatch(/^[a-f0-9]{64}$/u);
+      expect(calls).toEqual([
+        { path: "/v1/boxes/peon-a", id: "destroy-intent" },
+        { path: "/v1/boxes/peon-a/export", id: exportId },
+        { path: "/v1/boxes/peon-a", id: "destroy-intent" },
+        { path: "/v1/boxes/peon-a/export", id: exportId },
+        { path: "/v1/boxes/peon-a", id: "destroy-intent" },
+      ]);
+    })
+);
+
+it.effect(
+  "inspection auth failure after a committed prompt surfaces once and holds the operation",
+  () =>
+    Effect.gen(function* inspectRejected() {
+      const world = fixture();
+      yield* world.host().initialize(entry, template, false);
+      const transport = peonBox(yield* signedBox);
+
+      const fetchBox = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ ...turn, resumeMs: 0 }))
+        .mockResolvedValueOnce(new Response(null, { status: 401 }));
+
+      const fault = yield* world
+        .host(transport)
+        .command("prompt", "receipt-before-auth", "PROMPT", { text: "test" })
+        .pipe(
+          Effect.provideService(FetchHttpClient.Fetch, fetchBox),
+          Effect.flip
+        );
+
+      expect(fault.httpStatus).toBe(401);
+      expect(world.read()?.pending?.requestId).toBe("receipt-before-auth");
+      expect(world.read()?.report.lastTurn).toBeNull();
+      expect(world.alarm()).toBeNull();
+      yield* world
+        .host(transport)
+        .idle("alarm")
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, fetchBox));
+      expect(fetchBox).toHaveBeenCalledTimes(2);
+    })
+);
+
+it.effect("flag-off tail rejects redirects without following a Location", () =>
+  Effect.gen(function* localRedirect() {
+    const fetchBox = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(null, {
+        status: 307,
+        headers: { location: "http://example.invalid/redirect" },
+      })
+    );
+
+    yield* fetchPeonTail(
+      {
+        MISCHIEF_BOX_URL: "http://127.0.0.1:28014",
+        MISCHIEF_BOX_KEY: "fixture",
+      },
+      { peonId: "example-peon" }
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchBox), Effect.flip);
+    expect(fetchBox).toHaveBeenCalledOnce();
+    expect(fetchBox.mock.calls[0]?.[1]?.redirect).toBe("manual");
+  })
+);
+
+it.effect(
+  "signed tail reconnects after a proxy 408 with the same cursor and stops on auth rejection",
+  () =>
+    Effect.gen(function* tailPartition() {
+      const link = yield* signedBox;
+
+      const env = {
+        MISCHIEF_BOX_LINK: "signed",
+        MISCHIEF_BOX_LINK_SIGNER: link.signer,
+        MISCHIEF_BOX_URL: link.url,
+      };
+
+      const query = { peonId: "example-peon", sinceId: "b10.1.2.3" };
+
+      const page = {
+        status: "tail",
+        truncated: false,
+        entries: [{ bytes: 9, id: "b20.1.2.3", type: "assistant" }],
+      };
+
+      const requests: string[] = [];
+      const operationIds = new Set<string | null>();
+      let now = 0;
+      const millis = () => now;
+      const nanos = () => BigInt(now) * 1_000_000n;
+
+      const clock: Clock.Clock = {
+        currentTimeMillis: Effect.sync(millis),
+        currentTimeMillisUnsafe: millis,
+        currentTimeNanos: Effect.sync(nanos),
+        currentTimeNanosUnsafe: nanos,
+        monotonicTimeNanos: Effect.sync(nanos),
+        monotonicTimeNanosUnsafe: nanos,
+        sleep: (duration) => {
+          const ms = Duration.toMillis(duration);
+
+          return ms === 10_000 || ms >= 60_000
+            ? Effect.never
+            : Effect.sync(() => {
+                now += ms;
+              });
+        },
+      };
+
+      // @effect-diagnostics-next-line asyncFunction:off -- The fake implements the Fetch API Promise boundary.
+      const fetchBox: typeof fetch = async (url, init) => {
+        const request = new Request(url, init);
+        requests.push(await request.text());
+        operationIds.add(request.headers.get("x-mischief-box-operation"));
+
+        if (requests.length === 1) {
+          return new Response(null, { status: 408 });
+        }
+
+        if (now < 180_000) {
+          throw new TypeError("WAN reset before the tail page arrived");
+        }
+
+        return Response.json(page);
+      };
+
+      const read = yield* fetchPeonTail(env, query).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, fetchBox),
+        Effect.provideService(Clock.Clock, clock)
+      );
+
+      expect(read).toEqual(page);
+      expect(now).toBeGreaterThanOrEqual(180_000);
+      expect(now).toBeLessThanOrEqual(200_000);
+      expect(requests.length).toBeGreaterThan(2);
+      expect(operationIds).not.toContain(null);
+      expect(operationIds.size).toBe(1);
+
+      const reject = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(new Response(null, { status: 401 }));
+
+      const auth = yield* fetchPeonTail(env, query).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, reject),
+        Effect.flip
+      );
+
+      expect(auth.httpStatus).toBe(401);
+      expect(reject).toHaveBeenCalledOnce();
+      expect(new Set(requests)).toEqual(
+        new Set([JSON.stringify({ sinceId: query.sinceId })])
+      );
+    })
+);
+
+it.effect(
+  "a prolonged signed-link outage warns once without exhausting the original command",
+  () =>
+    Console.consoleWith((base) => {
+      const lines: unknown[] = [];
+
+      return Effect.gen(function* outageAlarm() {
+        const world = fixture(1000);
+        yield* world.host().initialize(entry, template, false);
+        const transport = peonBox(yield* signedBox);
+        yield* world
+          .host(transport)
+          .command("prompt", "outage", "PROMPT", { text: "test" });
+        const id = world.read()?.pending?.boxRequestId;
+
+        const events = Schema.Array(
+          Schema.fromJsonString(Schema.Struct({ event: Schema.String }))
+        );
+
+        for (const minute of [5, 11, 13]) {
+          yield* TestClock.setTime(minute * 60_000);
+          const report = yield* world.host(transport).idle("alarm");
+          expect(report.pending?.requestId).toBe("outage");
+          expect(report.terminalFault).toBeUndefined();
+          expect(world.read()?.pending?.boxRequestId).toBe(id);
+          expect(world.alarm()).toBeGreaterThan(minute * 60_000);
+          const records = yield* Schema.decodeUnknownEffect(events)(lines);
+          expect(
+            records.filter(({ event }) => event === "peon_box_link_unavailable")
+          ).toHaveLength(minute === 5 ? 0 : 1);
+        }
+      }).pipe(
+        Effect.provideService(
+          FetchHttpClient.Fetch,
+          vi.fn<typeof fetch>().mockRejectedValue(new TypeError("WAN down"))
+        ),
+        Effect.provideService(
+          Console.Console,
+          new Proxy(base, {
+            get(target, property: keyof Console.Console) {
+              return property === "log"
+                ? (...args: unknown[]) => lines.push(...args)
+                : target[property];
+            },
+          })
+        )
+      );
     })
 );
 

@@ -3,6 +3,14 @@ import { Schema } from "effect";
 
 export const PEON_REGISTRY = "peons-v1";
 
+export const BoxLinkWaiting = Schema.TaggedStruct("lost", {
+  since: Schema.Finite,
+  attempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  alarmed: Schema.Boolean,
+});
+
+export const BoxLinkReconcile = Schema.TaggedStruct("held", {});
+
 export const PeonPending = Schema.Struct({
   boxRequestId: Schema.String,
   inputHash: Schema.String,
@@ -24,6 +32,11 @@ export const PeonPending = Schema.Struct({
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
   ),
   retryAt: Schema.optionalKey(Schema.Finite),
+  linkWait: Schema.optionalKey(
+    Schema.Union([BoxLinkWaiting, BoxLinkReconcile])
+  ),
+  linkDispatched: Schema.optionalKey(Schema.Literal(true)),
+  previousState: Schema.optionalKey(PeonReport.fields.state),
   resumeRequestId: Schema.String,
   sender: Schema.optional(Schema.String),
   text: Schema.optional(Schema.String),

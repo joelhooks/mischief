@@ -10,11 +10,12 @@ import {
   PeonTailNotFound,
   PeonTombstone,
 } from "@mischief/core";
-import type { PeonIndexEntry } from "@mischief/core";
+import type { PeonIndexEntry, tailPeonContract } from "@mischief/core";
 import { Clock, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
+import { boxLinkReady } from "./box-link.js";
 import { freshPeonId as freshId, hashPeonText } from "./peon-crypto.js";
 import { peonGranted } from "./peon-grants.js";
 import { assertPeonSpawnable } from "./peon-host.js";
@@ -23,6 +24,7 @@ import type { Peon } from "./peon-object.js";
 import { PEON_REGISTRY } from "./peon-state.js";
 import { fetchPeonTail } from "./peon-tail.js";
 import type { Env } from "./plan-run-object.js";
+import { SignedTail, signedTailPeon } from "./signed-tail.js";
 
 const peonCommandRpc = (operation: () => ReturnType<Peon["command"]>) =>
   peonRpc(operation).pipe(
@@ -32,6 +34,60 @@ const peonCommandRpc = (operation: () => ReturnType<Peon["command"]>) =>
         : Effect.succeed(reply)
     )
   );
+
+const readTail = (env: Env, owner: string) =>
+  Effect.fn("Peon.tail")(function* tail(
+    input: typeof tailPeonContract.input.Type
+  ) {
+    const { peonId } = input;
+
+    const entry = yield* peonRpc(
+      async () =>
+        await env.PEON_TEMPLATES.getByName(PEON_REGISTRY).lookup(peonId)
+    );
+
+    if (entry === null) {
+      return yield* new PeonTailNotFound({
+        reason:
+          "No peon record exists for this id. Call listPeons and retry tailPeon with an existing id.",
+      });
+    }
+
+    if (entry.owner !== owner) {
+      return yield* new PeonTailForbidden({
+        reason:
+          "Only the owner can view a peon's session activity. Call listPeons to find a peon you own.",
+      });
+    }
+
+    if (entry.state === "destroyed") {
+      return {
+        peonId,
+        state: entry.state,
+        lastTurn: null,
+        reason: "destroyed",
+        status: "not-live",
+      } as const;
+    }
+
+    const { lastTurn, state } = yield* peonRpc(
+      async () => await env.PEON.getByName(peonId).tailContext()
+    );
+
+    if (state === "hibernated" || state === "destroyed") {
+      return {
+        peonId,
+        state,
+        lastTurn,
+        reason: state,
+        status: "not-live",
+      } as const;
+    }
+
+    const page = yield* fetchPeonTail(env, input);
+
+    return { ...page, peonId, state, lastTurn };
+  });
 
 export const peonServices = (env: Env, owner: string): Peons["Service"] => {
   const registry = () => env.PEON_TEMPLATES.getByName(PEON_REGISTRY);
@@ -180,67 +236,49 @@ export const peonServices = (env: Env, owner: string): Peons["Service"] => {
       }),
     suspendPeon: (input) => command("suspend", input),
     tailPeon: (input) =>
-      Effect.gen(function* tail() {
-        const { peonId } = input;
-
-        const entry = yield* peonRpc(
-          async () => await registry().lookup(peonId)
-        );
-
-        if (entry === null) {
-          return yield* new PeonTailNotFound({
-            reason:
-              "No peon record exists for this id. Call listPeons and retry tailPeon with an existing id.",
-          });
-        }
-
-        if (entry.owner !== owner) {
-          return yield* new PeonTailForbidden({
-            reason:
-              "Only the owner can view a peon's session activity. Call listPeons to find a peon you own.",
-          });
-        }
-
-        if (entry.state === "destroyed") {
-          return {
-            peonId,
-            state: entry.state,
-            lastTurn: null,
-            reason: "destroyed",
-            status: "not-live",
-          };
-        }
-
-        const { lastTurn, state } = yield* peonRpc(
-          async () => await env.PEON.getByName(peonId).tailContext()
-        );
-
-        if (state === "hibernated" || state === "destroyed") {
-          return { peonId, state, lastTurn, reason: state, status: "not-live" };
-        }
-
-        const page = yield* fetchPeonTail(env, input);
-
-        return { ...page, peonId, state, lastTurn };
-      }),
+      readTail(
+        env,
+        owner
+      )(input).pipe(
+        Effect.catchTag("BoxTailCursorStale", ({ reason, httpStatus }) =>
+          Effect.fail(new PeonRefused({ reason, httpStatus }))
+        )
+      ),
   });
 };
 
-const http = toHttpApi("Mischief peons", peonCapabilities);
+const loopbackHttp = toHttpApi("Mischief peons", peonCapabilities);
 
-export const peonHttp = (env: Env, owner: string) =>
-  HttpRouter.toWebHandler(
-    HttpApiBuilder.layer(http.api).pipe(
-      Layer.provide(http.layer),
+const signedHttp = toHttpApi("Mischief peons", [
+  signedTailPeon,
+  ...peonCapabilities.filter(({ contract }) => contract.name !== "tailPeon"),
+]);
+
+const loopbackRoutes = HttpApiBuilder.layer(loopbackHttp.api).pipe(
+  Layer.provide(loopbackHttp.layer)
+);
+
+const signedRoutes = HttpApiBuilder.layer(signedHttp.api).pipe(
+  Layer.provide(signedHttp.layer)
+);
+
+export const peonHttp = (env: Env, owner: string) => {
+  const routes =
+    env.MISCHIEF_BOX_LINK === "signed" ? signedRoutes : loopbackRoutes;
+
+  return HttpRouter.toWebHandler(
+    routes.pipe(
       Layer.provide(
-        Layer.merge(
+        Layer.mergeAll(
           Layer.succeed(Peons, peonServices(env, owner)),
+          Layer.succeed(SignedTail, { read: readTail(env, owner) }),
           HttpServer.layerServices
         )
       )
     ),
     { disableLogger: true }
   );
+};
 
 export const servePeon = async (
   request: Request,
@@ -248,15 +286,13 @@ export const servePeon = async (
   owner: string,
   capability: string
 ) => {
-  if (
-    env.MISCHIEF_PEON_BOXES !== "on" ||
-    (env.MISCHIEF_BOX_URL ?? "") === "" ||
-    (env.MISCHIEF_BOX_KEY ?? "") === ""
-  ) {
+  if (!boxLinkReady(env, true)) {
     return Response.json(
       {
         error:
-          "Peon boxes are off or unwired; starting a box would bypass host authorization. Ask the desk to set MISCHIEF_PEON_BOXES=on, MISCHIEF_BOX_URL and MISCHIEF_BOX_KEY, then retry spawnPeon.",
+          env.MISCHIEF_BOX_LINK === "signed"
+            ? "Signed peon boxes are unwired. Ask the desk to set MISCHIEF_PEON_BOXES=on, an HTTPS MISCHIEF_BOX_URL, and MISCHIEF_BOX_LINK_SIGNER, then retry with the same requestId."
+            : "Peon boxes are off or unwired; starting a box would bypass host authorization. Ask the desk to set MISCHIEF_PEON_BOXES=on, MISCHIEF_BOX_URL and MISCHIEF_BOX_KEY, then retry spawnPeon.",
       },
       { status: 503 }
     );

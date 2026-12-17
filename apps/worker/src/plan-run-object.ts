@@ -96,6 +96,8 @@ export interface Env {
   readonly MISCHIEF_PEON_BOXES?: string;
   readonly MISCHIEF_BOX_URL?: string;
   readonly MISCHIEF_BOX_KEY?: string;
+  readonly MISCHIEF_BOX_LINK?: string;
+  readonly MISCHIEF_BOX_LINK_SIGNER?: string;
   readonly MISCHIEF_PEON_GRANTS?: string;
   readonly PLAN_RUN: DurableObjectNamespace<PlanRun>;
   readonly CALLER_THINKS: DurableObjectNamespace<CallerThinks>;

@@ -3,8 +3,12 @@ import type { Model } from "@earendil-works/pi-ai";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { NodeHttpServer, NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
+import { toHttpApi } from "@mischief/capability/http-api";
+import { fullPeonTemplate } from "@mischief/core";
 import { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
+import { base64url, Claims, unbase64url } from "@rat-king/mailbox-client/auth";
 import {
+  Clock,
   Deferred,
   Effect,
   Exit,
@@ -21,13 +25,25 @@ import {
 import * as Arbitrary from "effect/Arbitrary";
 import * as Digest from "effect/crypto/Digest";
 import {
+  FetchHttpClient,
   HttpClient,
   HttpClientRequest,
   HttpClientResponse,
   HttpRouter,
 } from "effect/http";
+import { HttpApiBuilder } from "effect/http-api";
 import { TestClock } from "effect/testing";
 
+import { BoxTailCursorStale } from "../../worker/src/box-tail-cursor-stale.js";
+import { peonBox } from "../../worker/src/peon-box.js";
+import { hashPeonText } from "../../worker/src/peon-crypto.js";
+import { peonHost } from "../../worker/src/peon-host.js";
+import type {
+  PeonRequestReceipt,
+  PeonStoredValue,
+} from "../../worker/src/peon-state.js";
+import { fetchPeonTail } from "../../worker/src/peon-tail.js";
+import { SignedTail, signedTailPeon } from "../../worker/src/signed-tail.js";
 import { archiveDiskLayer } from "../src/box/archive-disk.js";
 import { agentDirs, isArchivePath, sha256 } from "../src/box/archive-source.js";
 import {
@@ -40,10 +56,17 @@ import { BoxCapacity } from "../src/box/box-capacity.js";
 import { BoxImageMissing } from "../src/box/box-image-missing.js";
 import { BoxNetworkStale } from "../src/box/box-network-stale.js";
 import { BoxNetworkUnavailable } from "../src/box/box-network-unavailable.js";
+import { boxRoutes } from "../src/box/http.js";
 import { nextState } from "../src/box/machine.js";
 import { Boxes } from "../src/box/manager.js";
 import { PromptFailed } from "../src/box/prompt-failed.js";
-import { PromptResult, Snapshot, State } from "../src/box/protocol.js";
+import {
+  Metadata,
+  PromptResult,
+  Snapshot,
+  State,
+  Tombstone,
+} from "../src/box/protocol.js";
 import type { BoxTemplate } from "../src/box/protocol.js";
 import { receiptKey } from "../src/box/receipt.js";
 import { boxRunnerLayer } from "../src/box/runner.js";
@@ -52,6 +75,16 @@ import { spendMessage, spendReading } from "../src/box/spend-protocol.js";
 import { FullProxy, fullProxyRoutes } from "../src/full-proxy.js";
 import { refusal } from "../src/protocol.js";
 import { checked, Runner } from "../src/runner.js";
+import {
+  controlKey,
+  linkFixture,
+  loopbackFetch,
+  loseReply,
+  send,
+  serverOptions,
+  signed,
+  startServer,
+} from "./box-link-fixture.js";
 import { image, piOutput, sha } from "./fixtures.js";
 
 const piHeader =
@@ -3778,6 +3811,853 @@ it.live(
         )
       )
     )
+);
+
+const boxServer = (
+  fixture: Effect.Success<typeof harness>,
+  runner: typeof Runner.Service,
+  signedLink: boolean
+) =>
+  startServer(
+    HttpRouter.serve(boxRoutes(controlKey, signedLink), serverOptions).pipe(
+      Layer.provide(
+        Boxes.layer(fixture.config).pipe(Layer.provide(ArchivePort.memory))
+      ),
+      Layer.provide(Layer.succeed(Runner, runner))
+    )
+  );
+
+const liveBoxTest = Layer.mergeAll(
+  boxRunnerLayer().pipe(
+    Layer.provideMerge(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))
+  ),
+  FetchHttpClient.layer
+);
+
+it.effect(
+  "a restarted signed ingress refuses nonce replay and cross-box ID reuse but returns the exact committed receipt",
+  () =>
+    Effect.gen(function* restartLedger() {
+      const fixture = yield* harness;
+      const fs = yield* FileSystem.FileSystem;
+      const manager = yield* boxServer(fixture, fixture.runner, true);
+      const file = `${fixture.root}/box-link.sqlite`;
+      const { boot, control } = yield* linkFixture(manager, file);
+      const target = "/v1/boxes";
+
+      const input = {
+        peonId: "restart-box",
+        requestId: "restart-create",
+        template: fixture.template,
+      };
+
+      const original = yield* signed(
+        control.link,
+        target,
+        input,
+        input.requestId
+      );
+
+      const receipt = yield* Effect.scoped(
+        Effect.gen(function* firstIngress() {
+          const committed = yield* send(yield* boot, original).pipe(
+            Effect.flatMap(HttpClientResponse.filterStatusOk)
+          );
+
+          return yield* committed.text;
+        })
+      );
+
+      const commands = yield* fs.readFileString(`${fixture.root}/commands`);
+
+      const port = yield* boot;
+      const replay = yield* send(port, original);
+      expect(replay.status).toBe(409);
+      expect(yield* replay.text).toContain("reused a nonce");
+
+      const changed = yield* signed(
+        control.link,
+        target,
+        { ...input, peonId: "different-box" },
+        input.requestId
+      );
+
+      const conflict = yield* send(port, changed);
+      expect(conflict.status).toBe(409);
+      expect(yield* conflict.text).toContain(
+        "already bound to different request bytes"
+      );
+      const retry = yield* signed(control.link, target, input, input.requestId);
+      expect(retry.headers.authorization).not.toBe(
+        original.headers.authorization
+      );
+
+      const redrive = yield* send(port, retry).pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk)
+      );
+
+      expect(yield* redrive.text).toBe(receipt);
+      expect(yield* fs.readFileString(`${fixture.root}/commands`)).toBe(
+        commands
+      );
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "real manager replays a signed prompt receipt after a lost reply without running or charging twice",
+  () =>
+    Effect.gen(function* lostReceipt() {
+      const fixture = yield* harness;
+      const fs = yield* FileSystem.FileSystem;
+      const ledger = yield* SpendLedger;
+      const owner = { imageKey: "full", peonId: "wan-box" } as const;
+      const prompt = "lost-reply prompt";
+      const calls = yield* Ref.make(0);
+
+      const runner = Runner.of({
+        run: Effect.fnUntraced(function* runWithMeter(command) {
+          if (command.input === prompt && command.consumeStdout !== undefined) {
+            yield* Ref.update(calls, (count) => count + 1);
+            const permit = yield* ledger.admit(owner, 10, 30);
+
+            if (permit.status !== "metered") {
+              return yield* refusal(
+                "Expected fixture admission on the real spend ledger.",
+                429
+              );
+            }
+
+            yield* ledger.record(spendReading(permit.receipt, 27, true));
+          }
+
+          return yield* fixture.runner.run(command);
+        }),
+      });
+
+      const manager = yield* boxServer(fixture, runner, true);
+
+      const { boot, control } = yield* linkFixture(
+        manager,
+        `${fixture.root}/link.sqlite`
+      );
+
+      const port = yield* boot;
+
+      const create = yield* signed(
+        control.link,
+        "/v1/boxes",
+        {
+          peonId: owner.peonId,
+          requestId: "create",
+          template: fixture.template,
+        },
+        "create"
+      );
+
+      yield* send(port, create).pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk)
+      );
+      const path = `/v1/boxes/${owner.peonId}/prompt`;
+      const input = { requestId: "wan-prompt", text: prompt };
+      const first = yield* signed(control.link, path, input, input.requestId);
+
+      const firstReply = yield* Deferred.make<number>();
+
+      const dropReply = loseReply(port, (status) => {
+        Deferred.doneUnsafe(firstReply, Effect.succeed(status));
+      });
+
+      const noReply = yield* send(port, first).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, dropReply),
+        Effect.flip
+      );
+
+      expect(noReply.message).toContain("Transport error");
+      expect(yield* Deferred.isDone(firstReply)).toBe(true);
+      expect(yield* Deferred.await(firstReply)).toBe(200);
+
+      const fromDisk = yield* fs.readFileString(
+        `${fixture.config.metadata}/${owner.peonId}/requests/${yield* receiptKey(input.requestId)}.json`
+      );
+
+      const stored = yield* Schema.decodeEffect(
+        Schema.fromJsonString(
+          Schema.Struct({ result: PromptResult, requestId: Schema.String })
+        )
+      )(fromDisk);
+
+      const retry = yield* signed(control.link, path, input, input.requestId);
+      expect(retry.headers.authorization).not.toBe(first.headers.authorization);
+      const reply = yield* send(port, retry);
+      expect(reply.status).toBe(200);
+      expect(yield* reply.json).toEqual(stored.result);
+      expect(stored.result.output).toBe("verdict");
+      expect(yield* Ref.get(calls)).toBe(1);
+      expect(yield* ledger.admit(owner, 1, 13)).toEqual({
+        status: "denied",
+        reason: "daily",
+      });
+      expect(yield* ledger.admit(owner, 1, 12)).toMatchObject({
+        status: "metered",
+        outputTokens: 12,
+      });
+
+      const begun = { requestId: "begun", text: "reconcile" };
+      yield* fs.writeFileString(
+        `${fixture.config.metadata}/${owner.peonId}/requests/${yield* receiptKey(begun.requestId)}.json`,
+        JSON.stringify({ requestId: begun.requestId })
+      );
+
+      const held = yield* send(
+        port,
+        yield* signed(control.link, path, begun, begun.requestId)
+      );
+
+      expect(held.status).toBe(409);
+      expect(held.headers["x-mischief-box-operation-held"]).toBe("true");
+      const legacy = yield* boxServer(fixture, runner, false);
+
+      const legacyRequest = HttpClientRequest.post(path).pipe(
+        HttpClientRequest.setHeader(
+          "authorization",
+          `Bearer ${Redacted.value(controlKey)}`
+        ),
+        HttpClientRequest.bodyText(JSON.stringify(begun), "application/json")
+      );
+
+      const unmarked = yield* send(legacy, legacyRequest, path);
+      expect(unmarked.status).toBe(409);
+      expect(unmarked.headers["x-mischief-box-operation-held"]).toBeUndefined();
+      expect(yield* unmarked.text).toBe(yield* held.text);
+      expect(yield* Ref.get(calls)).toBe(1);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          liveBoxTest,
+          SpendLedger.layer(
+            ":memory:",
+            {
+              browser: { dailyTokens: 40, ratePerMin: 10 },
+              full: { dailyTokens: 40, ratePerMin: 10 },
+            },
+            () => Effect.void
+          )
+        )
+      )
+    )
+);
+
+for (const loseExportReply of [false, true]) {
+  it.effect(
+    `signed destroy exports to verified custody, then replays the same tombstone ${loseExportReply ? "after a lost export reply" : "without reply loss"}`,
+    () =>
+      Effect.gen(function* signedDestroy() {
+        const fixture = yield* custodyFixture;
+        const fs = yield* FileSystem.FileSystem;
+
+        const manager = yield* startServer(
+          HttpRouter.serve(boxRoutes(controlKey, true), serverOptions).pipe(
+            Layer.provide(
+              Boxes.layer(fixture.config).pipe(Layer.provide(fixture.disk))
+            ),
+            Layer.provide(Layer.succeed(Runner, fixture.runner))
+          )
+        );
+
+        const { boot, control } = yield* linkFixture(
+          manager,
+          `${fixture.root}/box-link.sqlite`
+        );
+
+        const port = yield* boot;
+        const peonId = "signed-custody";
+
+        const input = {
+          requestId: "destroy-intent",
+          discardWorkspace: true,
+        } as const;
+
+        const target = `/v1/boxes/${peonId}`;
+        const exportTarget = `${target}/export`;
+
+        const exportId = yield* hashPeonText(
+          JSON.stringify([peonId, "custody-export", input.requestId])
+        );
+
+        yield* send(
+          port,
+          yield* signed(
+            control.link,
+            "/v1/boxes",
+            {
+              peonId,
+              requestId: "create",
+              template: fixture.template,
+            },
+            "create"
+          )
+        ).pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+        yield* send(
+          port,
+          yield* signed(
+            control.link,
+            `${target}/prompt`,
+            {
+              requestId: "turn",
+              text: "custody proof",
+            },
+            "turn"
+          )
+        ).pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+
+        const exported = yield* Deferred.make<string>();
+        let releaseReplica: (() => void) | undefined;
+
+        // oxlint-disable promise/avoid-new -- The Fetch boundary needs a Promise gate.
+        // @effect-diagnostics-next-line newPromise:off -- Gate the fake Fetch reply until the Effect test has copied the replica.
+        const replicaReady = new Promise<undefined>((resolve) => {
+          releaseReplica = () => {
+            resolve(undefined);
+          };
+        });
+        // oxlint-enable promise/avoid-new
+
+        const traffic: {
+          readonly method: string;
+          readonly path: string;
+          readonly id: string;
+          readonly bytes: string;
+          readonly status: number;
+          readonly response: string;
+        }[] = [];
+
+        // @effect-diagnostics-next-line asyncFunction:off -- Observe actual signed requests and gate the reply at the Fetch boundary until the fixture replica is ready.
+        const transport: typeof fetch = async (requestInput, init) => {
+          const request = new Request(requestInput, init);
+          const path = new URL(request.url).pathname;
+          const bytes = await request.text();
+
+          const id = new TextDecoder().decode(
+            unbase64url(request.headers.get("x-mischief-box-operation") ?? "")
+          );
+
+          // @effect-diagnostics-next-line asyncFunction:off -- The loopback callback captures the real manager response before the Worker receives it.
+          return await loopbackFetch(port, async (reply) => {
+            const response = await reply.clone().text();
+            traffic.push({
+              method: request.method,
+              path,
+              id,
+              bytes,
+              status: reply.status,
+              response,
+            });
+
+            if (path !== exportTarget || !reply.ok) {
+              return reply;
+            }
+
+            Deferred.doneUnsafe(exported, Effect.succeed(response));
+
+            if (loseExportReply) {
+              await reply.body?.cancel();
+              throw new TypeError("Fixture WAN lost the custody export reply");
+            }
+
+            await replicaReady;
+
+            return reply;
+          })(requestInput, init);
+        };
+
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            releaseReplica?.();
+          })
+        );
+
+        const destroy = peonBox(control.link)
+          .call(peonId, "destroy", input, Tombstone)
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, transport));
+
+        const replicate = (receiptJson: string) =>
+          Effect.gen(function* replicateExport() {
+            const { exportReceipt } = yield* Schema.decodeEffect(
+              Schema.fromJsonString(Export)
+            )(receiptJson);
+
+            expect(exportReceipt.replicaState).toBe("pending");
+            yield* fixture.replicate(exportReceipt.id);
+
+            return exportReceipt.id;
+          });
+
+        const [tombstone, archiveId] = yield* Effect.gen(
+          function* finishDestroy() {
+            if (loseExportReply) {
+              const lost = yield* destroy.pipe(Effect.flip);
+              expect(lost).toMatchObject({ linkFailure: "lost" });
+              const waiting = yield* destroy.pipe(Effect.flip);
+              expect(waiting).toMatchObject({
+                code: "ReplicaPending",
+                httpStatus: 409,
+              });
+              expect(yield* fs.exists(`${fixture.config.root}/${peonId}`)).toBe(
+                true
+              );
+              const id = yield* replicate(yield* Deferred.await(exported));
+
+              return [yield* destroy, id] as const;
+            }
+
+            const finishing = yield* destroy.pipe(Effect.forkScoped);
+
+            const receiptJson = yield* Effect.raceFirst(
+              Deferred.await(exported),
+              Fiber.join(finishing).pipe(
+                Effect.andThen(
+                  Effect.die(
+                    "Destroy finished before returning a custody export"
+                  )
+                )
+              )
+            );
+
+            const id = yield* replicate(receiptJson);
+            releaseReplica?.();
+
+            return [yield* Fiber.join(finishing), id] as const;
+          }
+        );
+
+        expect(tombstone.exportReceipt).toMatchObject({
+          id: archiveId,
+          replicaState: "verified",
+        });
+        expect(yield* fs.exists(`${fixture.config.root}/${peonId}`)).toBe(
+          false
+        );
+
+        const stored = yield* fs
+          .readFileString(`${fixture.config.metadata}/${peonId}/box.json`)
+          .pipe(
+            Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(Metadata)))
+          );
+
+        expect(tombstone).toEqual(stored.tombstone);
+        const commands = yield* fs.readFileString(`${fixture.root}/commands`);
+        expect(
+          commands
+            .split("\n")
+            .filter((line) => line === `rm --force mischief-peon-box-${peonId}`)
+        ).toHaveLength(1);
+        expect(yield* destroy).toEqual(tombstone);
+        expect(yield* fs.readFileString(`${fixture.root}/commands`)).toBe(
+          commands
+        );
+
+        const deleteCall = {
+          method: "DELETE",
+          path: target,
+          id: input.requestId,
+          bytes: JSON.stringify(input),
+        };
+
+        const custodyCall = {
+          method: "POST",
+          path: exportTarget,
+          id: exportId,
+          bytes: JSON.stringify({ requestId: exportId }),
+          status: 200,
+        };
+
+        expect(traffic.map(({ response: _response, ...call }) => call)).toEqual(
+          [
+            { ...deleteCall, status: 409 },
+            custodyCall,
+            ...(loseExportReply ? [{ ...deleteCall, status: 409 }] : []),
+            { ...deleteCall, status: 200 },
+            { ...deleteCall, status: 200 },
+          ]
+        );
+
+        const RefusalCode = Schema.fromJsonString(
+          Schema.Struct({ error: Schema.Struct({ code: Schema.String }) })
+        );
+
+        const refusalCodes = traffic.flatMap(({ status, response }) =>
+          status === 409
+            ? [Schema.decodeSync(RefusalCode)(response).error.code]
+            : []
+        );
+
+        expect(refusalCodes).toEqual(
+          loseExportReply
+            ? ["ReceiptMismatch", "ReplicaPending"]
+            : ["ReceiptMismatch"]
+        );
+      }).pipe(Effect.provide(liveBoxTest))
+  );
+}
+
+const signedHost = Effect.fnUntraced(function* signedHost(
+  link: Parameters<typeof peonBox>[0]
+) {
+  const store = yield* Ref.make<{
+    readonly value?: PeonStoredValue;
+    readonly alarm: number | null;
+  }>({ alarm: null });
+
+  const receipts = new Map<string, typeof PeonRequestReceipt.Type>();
+
+  const host = () =>
+    peonHost({
+      storage: {
+        load: Ref.get(store).pipe(Effect.map(({ value }) => value)),
+        commit: (value, alarm, completed) =>
+          Ref.set(store, { value, alarm }).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (completed !== undefined) {
+                  receipts.set(completed.requestId, completed.value);
+                }
+              })
+            )
+          ),
+        receipt: (id) => Effect.sync(() => receipts.get(id)),
+      },
+      box: peonBox(link),
+      guardMs: 1000,
+      publish: () => Effect.void,
+      reply: () => Effect.void,
+      reserveClone: () => Effect.die("Unexpected clone reservation"),
+      clone: () => Effect.die("Unexpected clone"),
+    });
+
+  return { host, stored: Ref.get(store) };
+});
+
+const PromptSignature = Schema.fromJsonString(Claims);
+
+it.effect(
+  "the Worker redrives an unacknowledged held reply once, then parks without another box effect",
+  () =>
+    Effect.gen(function* lostHeldReply() {
+      const fixture = yield* harness;
+      const fs = yield* FileSystem.FileSystem;
+      const peonId = "held-wan-box";
+      const requestId = "lost-held";
+      const text = "prompt interrupted before commit";
+      const effects = yield* Ref.make(0);
+
+      const runner = Runner.of({
+        run: (command) =>
+          command.input === text && command.consumeStdout !== undefined
+            ? fixture.runner.run(command).pipe(
+                Effect.tap(() => Ref.update(effects, (count) => count + 1)),
+                Effect.andThen(
+                  Effect.die(
+                    "Fixture manager crash after prompt execution and before receipt commit"
+                  )
+                )
+              )
+            : fixture.runner.run(command),
+      });
+
+      const manager = yield* boxServer(fixture, runner, true);
+
+      const { boot, control } = yield* linkFixture(
+        manager,
+        `${fixture.root}/box-link.sqlite`
+      );
+
+      const port = yield* boot;
+      const { host, stored } = yield* signedHost(control.link);
+      yield* host()
+        .initialize(
+          {
+            owner: "did:web:owner.test.invalid",
+            peonId,
+            state: "spawned",
+            template: { name: "full", version: 1 },
+            updatedAt: 0,
+          },
+          { ...fullPeonTemplate, workspace: fixture.template.workspace },
+          false
+        )
+        .pipe(
+          Effect.provideService(FetchHttpClient.Fetch, loopbackFetch(port))
+        );
+
+      const prompt = (defer = false) =>
+        host().command("prompt", requestId, "PROMPT", { text, defer });
+
+      yield* prompt(true);
+      const id = (yield* stored).value?.pending?.boxRequestId;
+
+      if (id === undefined) {
+        return yield* Effect.die(
+          "Expected a persisted box request ID before dispatch"
+        );
+      }
+
+      const target = `/v1/boxes/${peonId}/prompt`;
+
+      const begun = yield* send(
+        port,
+        yield* signed(control.link, target, { requestId: id, text }, id)
+      );
+
+      expect(begun.status).toBe(500);
+      yield* begun.text;
+      const receiptFile = `${fixture.config.metadata}/${peonId}/requests/${yield* receiptKey(id)}.json`;
+      expect(yield* fs.readFileString(receiptFile)).toBe(
+        JSON.stringify({ requestId: id })
+      );
+      expect(yield* Ref.get(effects)).toBe(1);
+
+      const requests: { readonly id: string | null; readonly token: string }[] =
+        [];
+
+      const answers: {
+        readonly status: number;
+        readonly held: string | null;
+      }[] = [];
+
+      // @effect-diagnostics-next-line asyncFunction:off -- Inspect and drop a reply at the fixture Fetch boundary.
+      const transport: typeof fetch = async (input, init) => {
+        const request = new Request(input, init);
+
+        if (new URL(request.url).pathname !== target) {
+          return await loopbackFetch(port)(input, init);
+        }
+
+        requests.push({
+          id: request.headers.get("x-mischief-box-operation"),
+          token: request.headers.get("authorization")?.split(".")[1] ?? "",
+        });
+
+        // @effect-diagnostics-next-line asyncFunction:off -- The first held response vanishes before the Worker can acknowledge it.
+        return await loopbackFetch(port, async (reply) => {
+          answers.push({
+            status: reply.status,
+            held: reply.headers.get("x-mischief-box-operation-held"),
+          });
+
+          if (answers.length === 1) {
+            await reply.body?.cancel();
+            throw new TypeError("Fixture WAN lost the held reply");
+          }
+
+          return reply;
+        })(input, init);
+      };
+
+      yield* Effect.gen(function* driveHeld() {
+        const lost = yield* prompt();
+        expect(lost.pending?.requestId).toBe(requestId);
+        expect((yield* stored).value?.pending?.linkWait?._tag).toBe("lost");
+        expect((yield* stored).alarm).toBe(
+          (yield* Clock.currentTimeMillis) + 1000
+        );
+        yield* TestClock.adjust("1 second");
+        const held = yield* host().idle("alarm");
+        expect(held.pending?.requestId).toBe(requestId);
+        expect((yield* stored).value?.pending?.linkWait?._tag).toBe("held");
+        expect((yield* stored).alarm).toBeNull();
+        yield* TestClock.adjust("12 minutes");
+        expect(yield* host().idle("alarm")).toEqual(held);
+        expect(yield* prompt()).toEqual(held);
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, transport));
+      expect(answers).toEqual([
+        { status: 409, held: "true" },
+        { status: 409, held: "true" },
+      ]);
+      const encodedId = base64url(new TextEncoder().encode(id));
+      expect(requests.map((request) => request.id)).toEqual([
+        encodedId,
+        encodedId,
+      ]);
+
+      const nonces = yield* Effect.all(
+        requests.map(({ token }) =>
+          Schema.decodeEffect(PromptSignature)(
+            new TextDecoder().decode(unbase64url(token))
+          ).pipe(Effect.map(({ jti }) => jti))
+        )
+      );
+
+      expect(new Set(nonces).size).toBe(2);
+      expect(yield* Ref.get(effects)).toBe(1);
+      expect(yield* fs.readFileString(receiptFile)).toBe(
+        JSON.stringify({ requestId: id })
+      );
+
+      return yield* Effect.void;
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "a tail caller reconnects from its last acknowledged page past an oversized record",
+  () =>
+    Effect.gen(function* tailReconnect() {
+      const fixture = yield* harness;
+      const fs = yield* FileSystem.FileSystem;
+      const manager = yield* boxServer(fixture, fixture.runner, true);
+
+      const { boot, control } = yield* linkFixture(
+        manager,
+        `${fixture.root}/link.sqlite`
+      );
+
+      const port = yield* boot;
+      const peonId = "wan-tail";
+
+      const create = yield* signed(
+        control.link,
+        "/v1/boxes",
+        {
+          peonId,
+          requestId: "create",
+          template: fixture.template,
+        },
+        "create"
+      );
+
+      yield* send(port, create).pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk)
+      );
+      const file = `${fixture.config.root}/${peonId}/home/session.jsonl`;
+      const initial = `${piHeader}\n`;
+      yield* fs.writeFileString(file, initial);
+
+      const env = {
+        MISCHIEF_BOX_LINK: "signed",
+        MISCHIEF_BOX_URL: control.link.url,
+        MISCHIEF_BOX_LINK_SIGNER: control.link.signer,
+      };
+
+      const readPage = (sinceId?: string, transport = loopbackFetch(port)) =>
+        fetchPeonTail(
+          env,
+          sinceId === undefined
+            ? { peonId, entries: 1 }
+            : { peonId, entries: 1, sinceId }
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, transport));
+
+      const offset = Buffer.byteLength(initial);
+      const firstPage = yield* readPage();
+
+      const acknowledged =
+        firstPage.status === "tail" ? firstPage.entries[0]?.id : undefined;
+
+      if (acknowledged === undefined) {
+        return yield* Effect.die("Expected the signed caller's initial cursor");
+      }
+
+      expect(acknowledged).toMatch(new RegExp(`^b${offset}\\.`, "u"));
+      const identity = acknowledged.slice(acknowledged.indexOf("."));
+      expect(firstPage).toEqual({
+        entries: [{ bytes: offset - 1, id: acknowledged, type: "session" }],
+        status: "tail",
+        truncated: false,
+      });
+
+      const huge = JSON.stringify({
+        type: "message",
+        message: { role: "assistant", content: "x".repeat(2 * 1024 * 1024) },
+      });
+
+      const after = JSON.stringify({
+        type: "message",
+        message: { role: "assistant", content: "after 🐀" },
+      });
+
+      yield* fs.writeFileString(file, `${initial}${huge}\n${after}\n`);
+      const unacknowledged = yield* Deferred.make<number>();
+
+      const disconnecting = loseReply(port, (status) => {
+        Deferred.doneUnsafe(unacknowledged, Effect.succeed(status));
+      });
+
+      const inFlight = yield* readPage(acknowledged, disconnecting).pipe(
+        Effect.forkScoped
+      );
+
+      expect(yield* Deferred.await(unacknowledged)).toBe(200);
+      yield* Fiber.interrupt(inFlight);
+      const hugeEnd = offset + Buffer.byteLength(huge) + 1;
+      const next = `b${hugeEnd}${identity}`;
+      expect(yield* readPage(acknowledged)).toEqual({
+        entries: [{ bytes: Buffer.byteLength(huge), id: next, type: "blob" }],
+        status: "tail",
+        truncated: true,
+      });
+      const end = `b${hugeEnd + Buffer.byteLength(after) + 1}${identity}`;
+      const last = yield* readPage(next);
+      expect(last).toMatchObject({
+        entries: [{ id: end, type: "assistant" }],
+        status: "tail",
+        truncated: false,
+      });
+      expect(yield* readPage(end)).toEqual({
+        entries: [],
+        status: "tail",
+        truncated: false,
+      });
+      yield* fs.writeFileString(
+        `${file}.replacement`,
+        `${initial}${huge}\n${after}\n`
+      );
+      yield* fs.rename(`${file}.replacement`, file);
+      const http = toHttpApi("Signed tail", [signedTailPeon]);
+
+      const workerPort = yield* startServer(
+        HttpRouter.serve(
+          // @effect-diagnostics-next-line unstableApiUsage:off -- Exercise the same signed HTTP projection as the Worker.
+          HttpApiBuilder.layer(http.api).pipe(
+            Layer.provide(http.layer),
+            Layer.provide(
+              Layer.succeed(SignedTail, {
+                read: (input) =>
+                  fetchPeonTail(env, input).pipe(
+                    Effect.provideService(
+                      FetchHttpClient.Fetch,
+                      loopbackFetch(port)
+                    ),
+                    Effect.map((page) => ({
+                      ...page,
+                      peonId,
+                      lastTurn: null,
+                      state: "idle",
+                    }))
+                  ),
+              })
+            )
+          ),
+          serverOptions
+        )
+      );
+
+      const stale = yield* send(
+        workerPort,
+        HttpClientRequest.post("/tailPeon").pipe(
+          HttpClientRequest.bodyJsonUnsafe({ peonId, sinceId: end })
+        ),
+        "/tailPeon"
+      );
+
+      expect(stale.status).toBe(409);
+
+      const failure = yield* Schema.decodeUnknownEffect(BoxTailCursorStale)(
+        yield* stale.json
+      );
+
+      expect(failure.code).toBe("BoxTailCursorStale");
+      expect(failure.reason).toContain("without sinceId");
+
+      return yield* Effect.void;
+    }).pipe(Effect.provide(liveBoxTest))
 );
 
 it.effect(

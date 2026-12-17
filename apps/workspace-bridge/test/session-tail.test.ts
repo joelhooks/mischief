@@ -1,6 +1,5 @@
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { BoxTailResult } from "@mischief/core";
 import { Context, Effect, FileSystem, Layer, Redacted, Schema } from "effect";
 import * as Digest from "effect/crypto/Digest";
 import { HttpRouter } from "effect/http";
@@ -8,6 +7,7 @@ import { HttpRouter } from "effect/http";
 import { ArchivePort } from "../src/box/archive.js";
 import { boxRoutes } from "../src/box/http.js";
 import { Boxes } from "../src/box/manager.js";
+import { BoxTailWireResult } from "../src/box/tail-wire.js";
 import { Runner } from "../src/runner.js";
 import { image, sha } from "./fixtures.js";
 
@@ -39,7 +39,7 @@ const blob = JSON.stringify({
   message: { role: "assistant", content: "🛠".repeat(768) },
 });
 
-const runRoute = Effect.fnUntraced(function* runRoute() {
+const runRoute = Effect.fnUntraced(function* runRoute(signedLink?: boolean) {
   const fs = yield* FileSystem.FileSystem;
   const mount = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
 
@@ -110,7 +110,7 @@ const runRoute = Effect.fnUntraced(function* runRoute() {
   const handler = yield* Effect.acquireRelease(
     Effect.sync(() =>
       HttpRouter.toWebHandler(
-        boxRoutes(Redacted.make("fake-box-key")).pipe(
+        boxRoutes(Redacted.make("fake-box-key"), signedLink).pipe(
           Layer.provideMerge(
             Boxes.layer(config).pipe(
               Layer.provide(
@@ -130,21 +130,28 @@ const runRoute = Effect.fnUntraced(function* runRoute() {
     ({ dispose }) => Effect.promise(dispose)
   );
 
-  const tail = (body: Schema.Json, id = "test-box") =>
-    Effect.promise(
+  const tail = (body: Schema.Json, id = "test-box", mode?: "resume") => {
+    const headers = new Headers({
+      authorization: "Bearer fake-box-key",
+      "content-type": "application/json",
+    });
+
+    if (mode === "resume") {
+      headers.set("x-mischief-box-tail-resume", "true");
+    }
+
+    return Effect.promise(
       handler.handler.bind(
         undefined,
         new Request(`http://box.invalid/v1/boxes/${id}/tail`, {
           body: JSON.stringify(body),
-          headers: {
-            authorization: "Bearer fake-box-key",
-            "content-type": "application/json",
-          },
+          headers,
           method: "POST",
         }),
         Context.empty()
       )
     );
+  };
 
   return { fs, home, mount, recordState, tail };
 });
@@ -154,7 +161,7 @@ const readPage = Effect.fnUntraced(function* readPage(response: Response) {
   const body = yield* Effect.promise(response.text.bind(response));
 
   const result = yield* Schema.decodeEffect(
-    Schema.fromJsonString(BoxTailResult)
+    Schema.fromJsonString(BoxTailWireResult)
   )(body);
 
   return { body, result };
@@ -239,6 +246,153 @@ it.effect(
       if (defaults.result.status === "tail") {
         expect(defaults.result.entries).toHaveLength(30);
       }
+    }).pipe(Effect.provide(NodeServices.layer))
+);
+
+it.effect(
+  "signed tail refuses a cursor from a replaced session even at the identical newline offset",
+  () =>
+    Effect.gen(function* replacedSession() {
+      const { fs, home, tail } = yield* runRoute(true);
+      const file = `${home}/session.jsonl`;
+
+      const poll = (sinceId?: string) =>
+        tail(
+          sinceId === undefined ? { entries: 1 } : { entries: 1, sinceId },
+          "test-box",
+          "resume"
+        );
+
+      const original = '{"type":"session","id":"original"}\n';
+      const replacement = '{"type":"session","id":"replaced"}\n';
+
+      const after =
+        '{"type":"message","message":{"role":"assistant","content":"new"}}\n';
+
+      expect(Buffer.byteLength(original)).toBe(Buffer.byteLength(replacement));
+      yield* fs.writeFileString(file, original);
+      const first = (yield* readPage(yield* poll())).result;
+      const cursor = first.status === "tail" ? first.entries[0]?.id : undefined;
+
+      if (cursor === undefined) {
+        return yield* Effect.die("Expected a cursor from the original session");
+      }
+
+      yield* fs.writeFileString(`${file}.replacement`, replacement + after);
+      yield* fs.rename(`${file}.replacement`, file);
+      const stale = yield* poll(cursor);
+      expect(stale.status).toBe(409);
+      expect(yield* Effect.promise(stale.text.bind(stale))).toContain(
+        "BoxTailCursorStale"
+      );
+      const fresh = (yield* readPage(yield* poll())).result;
+      expect(fresh).toMatchObject({
+        status: "tail",
+        entries: [{ type: "assistant" }],
+      });
+
+      return yield* Effect.void;
+    }).pipe(Effect.provide(NodeServices.layer))
+);
+
+it.effect("flag-off tail ignores the signed forward-pagination header", () =>
+  Effect.gen(function* legacyResumeHeader() {
+    const { fs, home, tail } = yield* runRoute();
+    const first = '{"type":"session"}\n';
+
+    const middle =
+      '{"type":"message","message":{"role":"user","content":"middle"}}\n';
+
+    const last = '{"type":"message","message":{"role":"assistant"}}\n';
+    yield* fs.writeFileString(`${home}/session.jsonl`, first + middle + last);
+    const query = { entries: 1, sinceId: `b${Buffer.byteLength(first)}` };
+    const legacy = yield* readPage(yield* tail(query));
+    const header = yield* readPage(yield* tail(query, "test-box", "resume"));
+    expect(header.body).toBe(legacy.body);
+    expect(header.result).toEqual({
+      status: "tail",
+      truncated: true,
+      entries: [
+        {
+          bytes: Buffer.byteLength(last) - 1,
+          type: "assistant",
+          id: `b${Buffer.byteLength(first + middle + last)}`,
+        },
+      ],
+    });
+  }).pipe(Effect.provide(NodeServices.layer))
+);
+
+it.effect(
+  "signed tail resumes at the acknowledged offset even when the backlog exceeds a page",
+  () =>
+    Effect.gen(function* resumeTail() {
+      const { fs, home, tail } = yield* runRoute(true);
+      const file = `${home}/session.jsonl`;
+      const first = '{"type":"session"}\n';
+
+      const rest = Array.from(
+        { length: 7 },
+        (_, index) =>
+          `${JSON.stringify({ type: "message", message: { role: "assistant", content: `line ${index} 🐀` } })}\n`
+      );
+
+      yield* fs.writeFileString(file, first);
+
+      const acknowledged = (yield* readPage(
+        yield* tail({ entries: 1 }, "test-box", "resume")
+      )).result;
+
+      const initial =
+        acknowledged.status === "tail"
+          ? acknowledged.entries[0]?.id
+          : undefined;
+
+      if (initial === undefined) {
+        return yield* Effect.die(
+          "Signed tail did not return the original cursor"
+        );
+      }
+
+      let cursor = initial;
+      yield* fs.writeFileString(file, first + rest.join(""));
+
+      const missed = yield* readPage(
+        yield* tail({ entries: 2, sinceId: cursor }, "test-box", "resume")
+      );
+
+      const seen: string[] = [];
+
+      for (let page = 0; page < 4; page += 1) {
+        const { result } = yield* readPage(
+          yield* tail({ entries: 2, sinceId: cursor }, "test-box", "resume")
+        );
+
+        if (result.status !== "tail" || result.entries.length === 0) {
+          return yield* Effect.die(
+            "Signed tail did not advance from a valid acknowledged offset"
+          );
+        }
+
+        if (page === 0) {
+          expect(result).toEqual(missed.result);
+        }
+
+        seen.push(...result.entries.map(({ id }) => id));
+        cursor = result.entries.at(-1)?.id ?? cursor;
+        expect(result.truncated).toBe(page < 3);
+      }
+
+      let offset = Buffer.byteLength(first);
+      expect(seen).toEqual(
+        rest.map((line) => {
+          offset += Buffer.byteLength(line);
+
+          return `b${offset}${initial.slice(initial.indexOf("."))}`;
+        })
+      );
+
+      return yield* Effect.void;
     }).pipe(Effect.provide(NodeServices.layer))
 );
 

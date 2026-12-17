@@ -1,6 +1,6 @@
 import { defineContract } from "@mischief/capability/contract";
 import { implement } from "@mischief/capability/implement";
-import { BoxTailResult, PeonTailQuery } from "@mischief/core";
+import { PeonTailQuery } from "@mischief/core";
 import { authorized } from "@mischief/model-bridge/auth";
 import { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
 import { Effect, Layer, Schema } from "effect";
@@ -25,6 +25,8 @@ import { ReceiptMismatch } from "./receipt-mismatch.js";
 import { ReplicaMismatch } from "./replica-mismatch.js";
 import { ReplicaPending } from "./replica-pending.js";
 import { spendRoutes } from "./spend-http.js";
+import { BoxTailCursorStale } from "./tail-cursor-stale.js";
+import { BoxTailWireResult, SignedTailQuery } from "./tail-wire.js";
 import { WorkspaceUnlanded } from "./workspace-unlanded.js";
 
 const createBox = implement(
@@ -87,16 +89,28 @@ const inspectBox = implement(
 
 const TailQuery = Schema.fromJsonString(PeonTailQuery);
 
+const ResumeQuery = Schema.fromJsonString(SignedTailQuery);
+
+const invalidTailQuery = () =>
+  refusal(
+    "Invalid tail body. Supply only entries (1–200) and sinceId (a cursor from a previous tail response)."
+  );
+
 const tailBox = implement(
   defineContract("tailBox", {
     annotations: { idempotent: true, readOnly: true },
     description:
       "Summarize recent managed Pi entries from the box home without starting the box",
-    failure: BridgeFailure,
-    input: Schema.Struct({ peonId: PeonId, ...PeonTailQuery.fields }),
-    output: BoxTailResult,
+    failure: Schema.Union([BridgeFailure, BoxTailCursorStale]),
+    input: Schema.Struct({
+      peonId: PeonId,
+      ...SignedTailQuery.fields,
+      mode: Schema.optionalKey(Schema.Literal("resume")),
+    }),
+    output: BoxTailWireResult,
   }),
-  ({ peonId, ...query }) => Boxes.use(({ tail }) => tail(peonId, query))
+  ({ peonId, mode, ...query }) =>
+    Boxes.use(({ tail }) => tail(peonId, query, mode))
 );
 
 const taggedFailure = (
@@ -114,7 +128,25 @@ const taggedFailure = (
     )
   );
 
-const route = (key: Redacted.Redacted) =>
+const tailResponse = Effect.fn("Box.tailResponse")(function* tailResponse(
+  peonId: string,
+  resume: boolean
+) {
+  const query = yield* Schema.decodeUnknownEffect(
+    resume ? ResumeQuery : TailQuery
+  )(yield* readBody, {
+    onExcessProperty: "error",
+  }).pipe(Effect.mapError(invalidTailQuery));
+
+  const input = { ...query, peonId };
+
+  return HttpServerResponse.jsonUnsafe(
+    yield* tailBox.handler(resume ? { ...input, mode: "resume" } : input),
+    { headers: { "cache-control": "no-store" } }
+  );
+});
+
+const route = (key: Redacted.Redacted, signedLink: boolean) =>
   Effect.gen(function* boxRoute() {
     const request = yield* HttpServerRequest.HttpServerRequest;
 
@@ -158,22 +190,9 @@ const route = (key: Redacted.Redacted) =>
     }
 
     if (request.method === "POST" && match.action === "tail") {
-      const query = yield* Schema.decodeUnknownEffect(TailQuery)(
-        yield* readBody,
-        { onExcessProperty: "error" }
-      ).pipe(
-        Effect.mapError(() =>
-          refusal(
-            "Invalid tail body. Supply only entries (1–200) and sinceId (a cursor from a previous tail response)."
-          )
-        )
-      );
-
-      return HttpServerResponse.jsonUnsafe(
-        yield* tailBox.handler({ ...query, peonId: match.id }),
-        {
-          headers: { "cache-control": "no-store" },
-        }
+      return yield* tailResponse(
+        match.id,
+        signedLink && request.headers["x-mischief-box-tail-resume"] === "true"
       );
     }
 
@@ -220,7 +239,19 @@ const route = (key: Redacted.Redacted) =>
     );
   }).pipe(
     Effect.catchTags({
-      BridgeFailure: (failure) => Effect.succeed(errorResponse(failure)),
+      BridgeFailure: (failure) =>
+        Effect.succeed(
+          signedLink &&
+            "boxRequestHeld" in failure &&
+            failure.boxRequestHeld === true
+            ? HttpServerResponse.setHeader(
+                errorResponse(failure),
+                "x-mischief-box-operation-held",
+                "true"
+              )
+            : errorResponse(failure)
+        ),
+      BoxTailCursorStale: (failure) => taggedFailure(failure, {}),
       BoxBuildRefused: (failure) =>
         taggedFailure(
           failure,
@@ -263,14 +294,19 @@ const route = (key: Redacted.Redacted) =>
     })
   );
 
-export const boxRoutes = (key: Redacted.Redacted) =>
+export const boxRoutes = (key: Redacted.Redacted, signedLink = false) =>
   Layer.mergeAll(
-    HttpRouter.add("*", "/v1/boxes", route(key)),
-    HttpRouter.add("*", "/v1/boxes/:peonId", route(key)),
-    HttpRouter.add("*", "/v1/boxes/:peonId/:action", route(key))
+    HttpRouter.add("*", "/v1/boxes", route(key, signedLink)),
+    HttpRouter.add("*", "/v1/boxes/:peonId", route(key, signedLink)),
+    HttpRouter.add("*", "/v1/boxes/:peonId/:action", route(key, signedLink))
   );
 
 export const boxManagerRoutes = (keys: {
   readonly controlKey: Redacted.Redacted;
   readonly spendKey: Redacted.Redacted;
-}) => Layer.merge(boxRoutes(keys.controlKey), spendRoutes(keys.spendKey));
+  readonly signedLink?: boolean;
+}) =>
+  Layer.merge(
+    boxRoutes(keys.controlKey, keys.signedLink),
+    spendRoutes(keys.spendKey)
+  );

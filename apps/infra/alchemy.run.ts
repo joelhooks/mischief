@@ -21,10 +21,17 @@ export const cloudflare = Stack(
       path.resolve(import.meta.dirname, "../worker/dist/worker.js")
     );
 
+    const boxCredential =
+      "MISCHIEF_BOX_LINK" in peons
+        ? {
+            MISCHIEF_BOX_LINK_SIGNER: Config.Redacted(
+              "MISCHIEF_BOX_LINK_SIGNER"
+            ),
+          }
+        : { MISCHIEF_BOX_KEY: Config.Redacted("MISCHIEF_BOX_KEY") };
+
     const peonKey =
-      peons.MISCHIEF_PEON_BOXES === "on"
-        ? { MISCHIEF_BOX_KEY: Config.Redacted("MISCHIEF_BOX_KEY") }
-        : undefined;
+      peons.MISCHIEF_PEON_BOXES === "on" ? boxCredential : undefined;
 
     const worker = yield* Cloudflare.Worker("mischief", {
       bundle: false,

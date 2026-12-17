@@ -71,8 +71,10 @@ import { ReceiptMismatch } from "./receipt-mismatch.js";
 import { receiptKey } from "./receipt.js";
 import { ReplicaMismatch } from "./replica-mismatch.js";
 import { ReplicaPending } from "./replica-pending.js";
+import { BoxRequestHeld } from "./request-held.js";
 import { readSessionTail } from "./session-tail.js";
 import type { BoxOwner } from "./spend-protocol.js";
+import type { BoxTailCursorStale } from "./tail-cursor-stale.js";
 import { unlanded, verifyWorkspace } from "./workspace-proof.js";
 import type { WorkspaceUnlanded } from "./workspace-unlanded.js";
 
@@ -256,8 +258,12 @@ export class Boxes extends Context.Service<
     readonly ownerAt: (peer: string) => Effect.Effect<BoxOwner, BridgeFailure>;
     readonly tail: (
       id: string,
-      query: typeof PeonTailQuery.Type
-    ) => Effect.Effect<typeof BoxTailResult.Type, BridgeFailure>;
+      query: typeof PeonTailQuery.Type,
+      mode?: "resume"
+    ) => Effect.Effect<
+      typeof BoxTailResult.Type,
+      BridgeFailure | BoxTailCursorStale
+    >;
   }
 >()("@mischief/workspace-bridge/Boxes") {
   static readonly layer = (config: BoxConfig) =>
@@ -1827,10 +1833,11 @@ export class Boxes extends Context.Service<
               return yield* committedFailure(receipt.error);
             }
 
-            return yield* refusal(
-              "This request began but has no committed result; repeating it could duplicate tool effects. GET /v1/boxes/{id} and reconcile the host request receipt before sending a new requestId.",
-              409
-            );
+            return yield* new BoxRequestHeld({
+              message:
+                "This request began but has no committed result; repeating it could duplicate tool effects. GET /v1/boxes/{id} and reconcile the host request receipt before sending a new requestId.",
+              status: 409,
+            });
           }
 
           yield* writeJson(file, { requestId });
@@ -2373,7 +2380,11 @@ export class Boxes extends Context.Service<
         );
 
         const tail = Effect.fn("Boxes.tail")(
-          function* tail(id: string, query: typeof PeonTailQuery.Type) {
+          function* tail(
+            id: string,
+            query: typeof PeonTailQuery.Type,
+            mode?: "resume"
+          ) {
             yield* Schema.decodeUnknownEffect(PeonId)(id).pipe(
               Effect.mapError(() =>
                 refusal(
@@ -2398,7 +2409,7 @@ export class Boxes extends Context.Service<
               return { reason: box.state, status: "not-live" } as const;
             }
 
-            return yield* readSessionTail(base(box.peonId), query);
+            return yield* readSessionTail(base(box.peonId), query, mode);
           },
           Effect.catchTag("PlatformError", hostFailure)
         );

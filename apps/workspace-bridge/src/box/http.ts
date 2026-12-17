@@ -1,6 +1,6 @@
 import { defineContract } from "@mischief/capability/contract";
 import { implement } from "@mischief/capability/implement";
-import { BoxTailResult, PeonTailQuery } from "@mischief/core";
+import { PeonTailQuery } from "@mischief/core";
 import { authorized } from "@mischief/model-bridge/auth";
 import { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
 import { Effect, Layer, Schema } from "effect";
@@ -26,6 +26,7 @@ import { ReplicaMismatch } from "./replica-mismatch.js";
 import { ReplicaPending } from "./replica-pending.js";
 import { spendRoutes } from "./spend-http.js";
 import { BoxTailCursorStale } from "./tail-cursor-stale.js";
+import { BoxTailWireResult, SignedTailQuery } from "./tail-wire.js";
 import { WorkspaceUnlanded } from "./workspace-unlanded.js";
 
 const createBox = implement(
@@ -88,6 +89,8 @@ const inspectBox = implement(
 
 const TailQuery = Schema.fromJsonString(PeonTailQuery);
 
+const ResumeQuery = Schema.fromJsonString(SignedTailQuery);
+
 const invalidTailQuery = () =>
   refusal(
     "Invalid tail body. Supply only entries (1–200) and sinceId (a cursor from a previous tail response)."
@@ -101,10 +104,10 @@ const tailBox = implement(
     failure: Schema.Union([BridgeFailure, BoxTailCursorStale]),
     input: Schema.Struct({
       peonId: PeonId,
-      ...PeonTailQuery.fields,
+      ...SignedTailQuery.fields,
       mode: Schema.optionalKey(Schema.Literal("resume")),
     }),
-    output: BoxTailResult,
+    output: BoxTailWireResult,
   }),
   ({ peonId, mode, ...query }) =>
     Boxes.use(({ tail }) => tail(peonId, query, mode))
@@ -129,13 +132,11 @@ const tailResponse = Effect.fn("Box.tailResponse")(function* tailResponse(
   peonId: string,
   resume: boolean
 ) {
-  const query = yield* Schema.decodeUnknownEffect(TailQuery)(yield* readBody, {
+  const query = yield* Schema.decodeUnknownEffect(
+    resume ? ResumeQuery : TailQuery
+  )(yield* readBody, {
     onExcessProperty: "error",
   }).pipe(Effect.mapError(invalidTailQuery));
-
-  if (!resume && query.sinceId?.includes(".") === true) {
-    return yield* invalidTailQuery();
-  }
 
   const input = { ...query, peonId };
 

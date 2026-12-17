@@ -1,6 +1,5 @@
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { BoxTailResult } from "@mischief/core";
 import { Context, Effect, FileSystem, Layer, Redacted, Schema } from "effect";
 import * as Digest from "effect/crypto/Digest";
 import { HttpRouter } from "effect/http";
@@ -8,6 +7,7 @@ import { HttpRouter } from "effect/http";
 import { ArchivePort } from "../src/box/archive.js";
 import { boxRoutes } from "../src/box/http.js";
 import { Boxes } from "../src/box/manager.js";
+import { BoxTailWireResult } from "../src/box/tail-wire.js";
 import { Runner } from "../src/runner.js";
 import { image, sha } from "./fixtures.js";
 
@@ -161,7 +161,7 @@ const readPage = Effect.fnUntraced(function* readPage(response: Response) {
   const body = yield* Effect.promise(response.text.bind(response));
 
   const result = yield* Schema.decodeEffect(
-    Schema.fromJsonString(BoxTailResult)
+    Schema.fromJsonString(BoxTailWireResult)
   )(body);
 
   return { body, result };

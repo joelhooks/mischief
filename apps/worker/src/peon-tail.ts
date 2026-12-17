@@ -28,6 +28,7 @@ import {
 } from "./box-link.js";
 import type { BoxLinkEnv } from "./box-link.js";
 import { freshPeonId } from "./peon-crypto.js";
+import { SignedBoxTailResult } from "./signed-tail.js";
 
 export const safeLastTurn = (
   turn: typeof PeonReport.Type.lastTurn
@@ -140,7 +141,10 @@ export const fetchPeonTail = (
 
       const text = yield* ok.text.pipe(Effect.mapError(transportFailure));
 
-      return yield* Schema.decodeEffect(Schema.fromJsonString(BoxTailResult))(
+      const result =
+        link.mode === "signed" ? SignedBoxTailResult : BoxTailResult;
+
+      return yield* Schema.decodeEffect(Schema.fromJsonString(result))(
         text
       ).pipe(Effect.mapError(unavailable));
     });

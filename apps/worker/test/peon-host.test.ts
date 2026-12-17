@@ -1121,12 +1121,12 @@ it.effect(
         MISCHIEF_BOX_URL: link.url,
       };
 
-      const query = { peonId: "example-peon", sinceId: "b10" };
+      const query = { peonId: "example-peon", sinceId: "b10.1.2.3" };
 
       const page = {
         status: "tail",
         truncated: false,
-        entries: [{ bytes: 9, id: "b20", type: "assistant" }],
+        entries: [{ bytes: 9, id: "b20.1.2.3", type: "assistant" }],
       };
 
       const requests: string[] = [];
@@ -1194,7 +1194,7 @@ it.effect(
       expect(auth.httpStatus).toBe(401);
       expect(reject).toHaveBeenCalledOnce();
       expect(new Set(requests)).toEqual(
-        new Set([JSON.stringify({ sinceId: "b10" })])
+        new Set([JSON.stringify({ sinceId: query.sinceId })])
       );
     })
 );

@@ -94,6 +94,14 @@ it.live(
       expect(notFound.reason).toContain("No peon record");
       expect(yield* readCalls(world)).toEqual(before);
 
+      const signedCursor = yield* post(world, "tailPeon", {
+        peonId,
+        sinceId: "b10.1.2.3",
+      });
+
+      expect(signedCursor.status, JSON.stringify(signedCursor.body)).toBe(400);
+      expect(yield* readCalls(world)).toEqual(before);
+
       const owner = yield* post(world, "tailPeon", { peonId, entries: 1 });
       expect(owner.status, JSON.stringify(owner.body)).toBe(200);
 

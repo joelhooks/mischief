@@ -44,6 +44,11 @@ const fakeManager = Effect.gen(function* fakeManager() {
     "/*",
     Effect.gen(function* observe() {
       const request = yield* HttpServerRequest.HttpServerRequest;
+
+      if (request.url === "/" && request.headers.authorization === undefined) {
+        return HttpServerResponse.empty({ status: 404 });
+      }
+
       const json = yield* request.text;
       yield* Ref.update(calls, (seen) => [
         ...seen,

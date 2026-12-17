@@ -24,6 +24,7 @@ import type { Peon } from "./peon-object.js";
 import { PEON_REGISTRY } from "./peon-state.js";
 import { fetchPeonTail } from "./peon-tail.js";
 import type { Env } from "./plan-run-object.js";
+import { signedTailPeon } from "./signed-tail.js";
 
 const peonCommandRpc = (operation: () => ReturnType<Peon["command"]>) =>
   peonRpc(operation).pipe(
@@ -227,12 +228,27 @@ export const peonServices = (env: Env, owner: string): Peons["Service"] => {
   });
 };
 
-const http = toHttpApi("Mischief peons", peonCapabilities);
+const loopbackHttp = toHttpApi("Mischief peons", peonCapabilities);
 
-export const peonHttp = (env: Env, owner: string) =>
-  HttpRouter.toWebHandler(
-    HttpApiBuilder.layer(http.api).pipe(
-      Layer.provide(http.layer),
+const signedHttp = toHttpApi("Mischief peons", [
+  signedTailPeon,
+  ...peonCapabilities.filter(({ contract }) => contract.name !== "tailPeon"),
+]);
+
+const loopbackRoutes = HttpApiBuilder.layer(loopbackHttp.api).pipe(
+  Layer.provide(loopbackHttp.layer)
+);
+
+const signedRoutes = HttpApiBuilder.layer(signedHttp.api).pipe(
+  Layer.provide(signedHttp.layer)
+);
+
+export const peonHttp = (env: Env, owner: string) => {
+  const routes =
+    env.MISCHIEF_BOX_LINK === "signed" ? signedRoutes : loopbackRoutes;
+
+  return HttpRouter.toWebHandler(
+    routes.pipe(
       Layer.provide(
         Layer.merge(
           Layer.succeed(Peons, peonServices(env, owner)),
@@ -242,6 +258,7 @@ export const peonHttp = (env: Env, owner: string) =>
     ),
     { disableLogger: true }
   );
+};
 
 export const servePeon = async (
   request: Request,

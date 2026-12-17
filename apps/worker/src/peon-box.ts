@@ -6,7 +6,10 @@ import {
 } from "@mischief/core";
 import type { PeonTemplate } from "@mischief/core";
 import { Effect, Option, Schema } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { FetchHttpClient, HttpClient } from "effect/http";
+
+import { boxLinkFault, boxRequest, linkFailure } from "./box-link.js";
+import type { boxLink } from "./box-link.js";
 
 export type PeonBoxOperation =
   | "spawn"
@@ -47,6 +50,7 @@ const methodOf = (operation: BoxHttpOperation): "GET" | "DELETE" | "POST" => {
 };
 
 export interface PeonBox {
+  readonly signed?: boolean;
   readonly call: <A>(
     peonId: string,
     operation: PeonBoxOperation,
@@ -287,8 +291,8 @@ const custody = Schema.fromJsonString(
   })
 );
 
-export const peonBox = (url: string, key: string): PeonBox => {
-  const send = Effect.fn("PeonBox.send")(function* send(
+export const peonBox = (link: ReturnType<typeof boxLink>): PeonBox => {
+  const exchange = Effect.fn("PeonBox.send")(function* send(
     peonId: string,
     operation: BoxHttpOperation,
     body: PeonBoxRequest | undefined
@@ -298,45 +302,80 @@ export const peonBox = (url: string, key: string): PeonBox => {
         ? "/v1/boxes"
         : `/v1/boxes/${peonId}${operation === "inspect" || operation === "destroy" ? "" : `/${operation}`}`;
 
-    const request = HttpClientRequest.make(methodOf(operation))(
-      new URL(target, url).href
-    ).pipe(
-      HttpClientRequest.setHeaders({
-        authorization: `Bearer ${key}`,
-        "content-type": "application/json",
-      })
-    );
+    const request = yield* boxRequest(link, {
+      method: methodOf(operation),
+      target,
+      json: body === undefined ? undefined : JSON.stringify(body),
+      operationId: body?.requestId,
+    });
 
-    const response = yield* HttpClient.execute(
-      body === undefined
-        ? request
-        : HttpClientRequest.bodyText(request, JSON.stringify(body))
-    ).pipe(
+    const response = yield* HttpClient.execute(request).pipe(
       Effect.provideService(FetchHttpClient.RequestInit, {
         redirect: "manual",
       }),
-      Effect.mapError(
-        () =>
-          new PeonRefused({
-            reason: `Box ${peonId} ${operation} lost its connection. Use inspectPeon to see whether the original requestId is still pending.`,
-          })
-      )
+      Effect.mapError(() => {
+        const details = {
+          reason: `Box ${peonId} ${operation} lost its connection. Use inspectPeon to see whether the original requestId is still pending.`,
+        };
+
+        return link.mode === "signed"
+          ? boxLinkFault("lost", details)
+          : new PeonRefused(details);
+      })
     );
 
+    if (link.mode === "signed") {
+      const failure = linkFailure(
+        response.status,
+        response.headers,
+        `${boxResponseContext(peonId, operation, response.status)}. Check signed link and host receipts before retrying the original requestId.`
+      );
+
+      if (failure !== null) {
+        return yield* failure;
+      }
+    }
+
     const text = yield* response.text.pipe(
-      Effect.mapError(
-        () =>
-          new PeonRefused({
-            httpStatus: response.status,
-            reason: `Box ${peonId} ${operation} returned an incomplete response. Its stored requestId remains pending; inspectPeon before retrying.`,
-          })
-      )
+      Effect.mapError(() => {
+        const details = {
+          httpStatus: response.status,
+          reason: `Box ${peonId} ${operation} returned an incomplete response. Its stored requestId remains pending; inspectPeon before retrying.`,
+        };
+
+        return link.mode === "signed"
+          ? boxLinkFault("lost", details)
+          : new PeonRefused(details);
+      })
     );
 
     return { status: response.status, text };
   });
 
+  const send = (
+    peonId: string,
+    operation: BoxHttpOperation,
+    body: PeonBoxRequest | undefined
+  ) => {
+    const response = exchange(peonId, operation, body);
+
+    return link.mode === "local"
+      ? response
+      : response.pipe(
+          Effect.timeoutOrElse({
+            duration: operation === "inspect" ? "10 seconds" : "2 minutes",
+            orElse: () =>
+              Effect.fail(
+                boxLinkFault("lost", {
+                  reason: `Box ${peonId} ${operation} timed out. The last request may still be running; inspectPeon before retrying.`,
+                })
+              ),
+          })
+        );
+  };
+
   return {
+    signed: link.mode === "signed",
     call: (peonId, operation, body, schema) =>
       Effect.gen(function* callBox() {
         if (
@@ -407,13 +446,16 @@ export const peonBox = (url: string, key: string): PeonBox => {
         return yield* Schema.decodeEffect(Schema.fromJsonString(schema))(
           payload
         ).pipe(
-          Effect.mapError(
-            () =>
-              new PeonRefused({
-                httpStatus: final.status,
-                reason: `Box ${peonId} ${operation} returned data outside the box contract. Its requestId remains pending to prevent duplicate work; inspectPeon and check the box manager version.`,
-              })
-          )
+          Effect.mapError(() => {
+            const details = {
+              httpStatus: final.status,
+              reason: `Box ${peonId} ${operation} returned data outside the box contract. Its requestId remains pending to prevent duplicate work; inspectPeon and check the box manager version.`,
+            };
+
+            return link.mode === "signed"
+              ? boxLinkFault("held", details)
+              : new PeonRefused(details);
+          })
         );
       }).pipe(Effect.provide(FetchHttpClient.layer)),
   };

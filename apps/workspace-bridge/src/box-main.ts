@@ -19,6 +19,8 @@ import {
   boxStorageFromConfig,
 } from "./box/config.js";
 import { boxManagerRoutes } from "./box/http.js";
+import { boxLinkRoutes, BoxLinkPins } from "./box/link-http.js";
+import { BoxLinkLedger } from "./box/link-ledger.js";
 import { Boxes } from "./box/manager.js";
 import { boxRunnerLayer } from "./box/runner.js";
 import { logSpend, notifySpend } from "./box/spend-alarm.js";
@@ -138,15 +140,63 @@ const program = Effect.gen(function* serveBoxes() {
     })
   ).pipe(Layer.provide(boxes), Layer.provide(runner));
 
+  const managerPort = 28_014;
+  const serverOptions = { disableListenLog: true, disableLogger: true };
+
+  const manager = HttpRouter.serve(
+    boxManagerRoutes({ controlKey: key, spendKey }),
+    serverOptions
+  ).pipe(
+    Layer.provide(Layer.merge(boxes, spend)),
+    Layer.provide(
+      NodeHttpServer.layer(createServer, {
+        host: "127.0.0.1",
+        port: managerPort,
+      })
+    )
+  );
+
+  const link = yield* Config.Literals(
+    ["off", "signed"],
+    "MISCHIEF_BOX_LINK"
+  ).pipe(Config.withDefault("off"));
+
+  const ingress =
+    link === "off"
+      ? Layer.empty
+      : yield* Effect.gen(function* signedIngress() {
+          const pins = yield* Config.schema(
+            BoxLinkPins,
+            "MISCHIEF_BOX_LINK_PINS"
+          );
+
+          const ledger = Layer.unwrap(
+            Effect.gen(function* linkLedger() {
+              yield* Boxes;
+              const path = yield* Path.Path;
+
+              return BoxLinkLedger.layer(
+                path.join(config.metadata, "box-link.sqlite")
+              );
+            })
+          ).pipe(Layer.provide(boxes));
+
+          return HttpRouter.serve(
+            boxLinkRoutes({ pins, managerPort, controlKey: key, spendKey }),
+            serverOptions
+          ).pipe(
+            Layer.provide(ledger),
+            Layer.provide(
+              NodeHttpServer.layer(createServer, {
+                host: "127.0.0.1",
+                port: 28_017,
+              })
+            )
+          );
+        });
+
   return yield* Layer.launch(
-    HttpRouter.serve(boxManagerRoutes({ controlKey: key, spendKey }), {
-      disableListenLog: true,
-      disableLogger: true,
-    }).pipe(
-      Layer.provide(Layer.merge(boxes, spend)),
-      Layer.provide(
-        NodeHttpServer.layer(createServer, { host: "127.0.0.1", port: 28_014 })
-      ),
+    Layer.merge(manager, ingress).pipe(
       Layer.provide(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))
     )
   );

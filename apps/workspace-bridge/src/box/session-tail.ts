@@ -85,6 +85,46 @@ const summarize = (
   };
 };
 
+const summarizeForward = (
+  buffer: Buffer,
+  offset: number,
+  query: typeof PeonTailQuery.Type,
+  more: boolean
+): TailPage => {
+  const entries: TailPage["entries"][number][] = [];
+  const limit = query.entries ?? peonTailDefaultEntries;
+  let remaining = peonTailPageEntryBudget;
+  let begin = 1;
+
+  while (begin < buffer.length) {
+    const end = buffer.indexOf(lineFeed, begin);
+
+    if (end === -1) {
+      break;
+    }
+
+    if (end > begin) {
+      const entry = summarizeTailEntry(
+        buffer.subarray(begin, end),
+        `b${offset + end}`
+      );
+
+      const bytes = tailJsonBytes(JSON.stringify(entry)) + 1;
+
+      if (entries.length === limit || bytes > remaining) {
+        return { entries, status: "tail", truncated: true };
+      }
+
+      entries.push(entry);
+      remaining -= bytes;
+    }
+
+    begin = end + 1;
+  }
+
+  return { entries, status: "tail", truncated: more };
+};
+
 const sessionIo = <A>(operation: () => Promise<A>) =>
   Effect.tryPromise({
     // oxlint-disable-next-line typescript/promise-function-async -- Do not pass Effect's AbortSignal as an argument to bound Node I/O methods.
@@ -111,7 +151,8 @@ const anchoredAt = (directory: FileHandle, name: string) =>
 
 export const readSessionTail = (
   boxDirectory: string,
-  query: typeof PeonTailQuery.Type
+  query: typeof PeonTailQuery.Type,
+  mode?: "resume"
 ) =>
   Effect.gen(function* readTail() {
     const box = yield* opened(boxDirectory, directoryFlags);
@@ -131,8 +172,24 @@ export const readSessionTail = (
       );
     }
 
-    const start = Math.max(0, stat.size - scanBytes);
-    const buffer = Buffer.alloc(stat.size - start);
+    const cursor = mode === "resume" ? query.sinceId : undefined;
+    const offset = cursor === undefined ? undefined : Number(cursor.slice(1));
+
+    if (
+      offset !== undefined &&
+      (!Number.isSafeInteger(offset) || offset > stat.size)
+    ) {
+      return yield* refusal(
+        "The acknowledged tail offset is outside this session. Reconcile the session file before retrying that cursor.",
+        409
+      );
+    }
+
+    const start =
+      offset === undefined ? Math.max(0, stat.size - scanBytes) : offset - 1;
+
+    const length = Math.min(scanBytes, stat.size - start);
+    const buffer = Buffer.alloc(length);
 
     const { bytesRead } = yield* sessionIo(
       session.read.bind(session, { buffer, position: start })
@@ -145,7 +202,28 @@ export const readSessionTail = (
       );
     }
 
-    return summarize(buffer, start, query);
+    if (offset === undefined) {
+      return summarize(buffer, start, query);
+    }
+
+    if (buffer[0] !== lineFeed) {
+      return yield* refusal(
+        "The acknowledged tail offset is not a record boundary in this session. Reconcile the session file before retrying that cursor.",
+        409
+      );
+    }
+
+    const more = start + length < stat.size;
+    const page = summarizeForward(buffer, offset, query, more);
+
+    if (page.entries.length === 0 && more) {
+      return yield* refusal(
+        "The next session record is beyond the 1 MiB scan budget. Keep the acknowledged cursor and reconcile the session file before retrying tailPeon.",
+        503
+      );
+    }
+
+    return page;
   }).pipe(
     Effect.scoped,
     Effect.catchIf(

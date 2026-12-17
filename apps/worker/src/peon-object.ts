@@ -4,6 +4,7 @@ import { PeonRefused } from "@mischief/core";
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Option, Schema, Semaphore } from "effect";
 
+import { boxLink, boxLinkReady } from "./box-link.js";
 import { peonBox } from "./peon-box.js";
 import { peonHost } from "./peon-host.js";
 import { PEON_REGISTRY, PeonRequestReceipt, PeonStored } from "./peon-state.js";
@@ -38,10 +39,7 @@ export class Peon extends DurableObject<Env> {
     super(ctx, env);
     const registry = () => env.PEON_TEMPLATES.getByName(PEON_REGISTRY);
     this.host = peonHost({
-      box: peonBox(
-        env.MISCHIEF_BOX_URL ?? "http://192.0.2.1",
-        env.MISCHIEF_BOX_KEY ?? ""
-      ),
+      box: peonBox(boxLink(env)),
       clone: (id, source, requestId) =>
         Effect.gen(function* initializeClone() {
           const entry: typeof PeonIndexEntry.Type = {
@@ -147,14 +145,12 @@ export class Peon extends DurableObject<Env> {
   }
 
   private async run<A>(effect: Effect.Effect<A, PeonRefused>) {
-    if (
-      this.env.MISCHIEF_PEON_BOXES !== "on" ||
-      this.env.MISCHIEF_BOX_URL === undefined ||
-      this.env.MISCHIEF_BOX_KEY === undefined
-    ) {
+    if (!boxLinkReady(this.env, false)) {
       throw new PeonRefused({
         reason:
-          "Peon boxes are off or unwired; starting one would bypass host authorization. Ask the desk to set MISCHIEF_PEON_BOXES=on, MISCHIEF_BOX_URL and MISCHIEF_BOX_KEY, then retry spawnPeon.",
+          this.env.MISCHIEF_BOX_LINK === "signed"
+            ? "Signed peon boxes are unwired. Ask the desk to set MISCHIEF_PEON_BOXES=on, an HTTPS MISCHIEF_BOX_URL, and MISCHIEF_BOX_LINK_SIGNER, then retry with the same requestId."
+            : "Peon boxes are off or unwired; starting one would bypass host authorization. Ask the desk to set MISCHIEF_PEON_BOXES=on, MISCHIEF_BOX_URL and MISCHIEF_BOX_KEY, then retry spawnPeon.",
       });
     }
 

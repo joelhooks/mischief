@@ -130,21 +130,28 @@ const runRoute = Effect.fnUntraced(function* runRoute() {
     ({ dispose }) => Effect.promise(dispose)
   );
 
-  const tail = (body: Schema.Json, id = "test-box") =>
-    Effect.promise(
+  const tail = (body: Schema.Json, id = "test-box", mode?: "resume") => {
+    const headers = new Headers({
+      authorization: "Bearer fake-box-key",
+      "content-type": "application/json",
+    });
+
+    if (mode === "resume") {
+      headers.set("x-mischief-box-tail-resume", "true");
+    }
+
+    return Effect.promise(
       handler.handler.bind(
         undefined,
         new Request(`http://box.invalid/v1/boxes/${id}/tail`, {
           body: JSON.stringify(body),
-          headers: {
-            authorization: "Bearer fake-box-key",
-            "content-type": "application/json",
-          },
+          headers,
           method: "POST",
         }),
         Context.empty()
       )
     );
+  };
 
   return { fs, home, mount, recordState, tail };
 });
@@ -239,6 +246,62 @@ it.effect(
       if (defaults.result.status === "tail") {
         expect(defaults.result.entries).toHaveLength(30);
       }
+    }).pipe(Effect.provide(NodeServices.layer))
+);
+
+it.effect(
+  "signed tail resumes at the acknowledged offset even when the backlog exceeds a page",
+  () =>
+    Effect.gen(function* resumeTail() {
+      const { fs, home, tail } = yield* runRoute();
+      const file = `${home}/session.jsonl`;
+      const first = '{"type":"session"}\n';
+
+      const rest = Array.from(
+        { length: 7 },
+        (_, index) =>
+          `${JSON.stringify({ type: "message", message: { role: "assistant", content: `line ${index} 🐀` } })}\n`
+      );
+
+      yield* fs.writeFileString(file, first + rest.join(""));
+      let cursor = `b${Buffer.byteLength(first)}`;
+
+      const missed = yield* readPage(
+        yield* tail({ entries: 2, sinceId: cursor }, "test-box", "resume")
+      );
+
+      const seen: string[] = [];
+
+      for (let page = 0; page < 4; page += 1) {
+        const { result } = yield* readPage(
+          yield* tail({ entries: 2, sinceId: cursor }, "test-box", "resume")
+        );
+
+        if (result.status !== "tail" || result.entries.length === 0) {
+          return yield* Effect.die(
+            "Signed tail did not advance from a valid acknowledged offset"
+          );
+        }
+
+        if (page === 0) {
+          expect(result).toEqual(missed.result);
+        }
+
+        seen.push(...result.entries.map(({ id }) => id));
+        cursor = result.entries.at(-1)?.id ?? cursor;
+        expect(result.truncated).toBe(page < 3);
+      }
+
+      let offset = Buffer.byteLength(first);
+      expect(seen).toEqual(
+        rest.map((line) => {
+          offset += Buffer.byteLength(line);
+
+          return `b${offset}`;
+        })
+      );
+
+      return yield* Effect.void;
     }).pipe(Effect.provide(NodeServices.layer))
 );
 

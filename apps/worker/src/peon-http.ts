@@ -15,6 +15,7 @@ import { Clock, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
+import { boxLinkReady } from "./box-link.js";
 import { freshPeonId as freshId, hashPeonText } from "./peon-crypto.js";
 import { peonGranted } from "./peon-grants.js";
 import { assertPeonSpawnable } from "./peon-host.js";
@@ -248,15 +249,13 @@ export const servePeon = async (
   owner: string,
   capability: string
 ) => {
-  if (
-    env.MISCHIEF_PEON_BOXES !== "on" ||
-    (env.MISCHIEF_BOX_URL ?? "") === "" ||
-    (env.MISCHIEF_BOX_KEY ?? "") === ""
-  ) {
+  if (!boxLinkReady(env, true)) {
     return Response.json(
       {
         error:
-          "Peon boxes are off or unwired; starting a box would bypass host authorization. Ask the desk to set MISCHIEF_PEON_BOXES=on, MISCHIEF_BOX_URL and MISCHIEF_BOX_KEY, then retry spawnPeon.",
+          env.MISCHIEF_BOX_LINK === "signed"
+            ? "Signed peon boxes are unwired. Ask the desk to set MISCHIEF_PEON_BOXES=on, an HTTPS MISCHIEF_BOX_URL, and MISCHIEF_BOX_LINK_SIGNER, then retry with the same requestId."
+            : "Peon boxes are off or unwired; starting a box would bypass host authorization. Ask the desk to set MISCHIEF_PEON_BOXES=on, MISCHIEF_BOX_URL and MISCHIEF_BOX_KEY, then retry spawnPeon.",
       },
       { status: 503 }
     );

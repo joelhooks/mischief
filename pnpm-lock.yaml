@@ -447,6 +447,9 @@ importers:
       '@mischief/model-bridge':
         specifier: workspace:*
         version: link:../model-bridge
+      '@rat-king/mailbox-client':
+        specifier: github:joelhooks/rat-king#4504f5443c820c7af94ecff629b147deff84c870&path:/packages/mailbox-client/bundle
+        version: https://codeload.github.com/joelhooks/rat-king/tar.gz/4504f5443c820c7af94ecff629b147deff84c870#path:/packages/mailbox-client/bundle
       '@xstate/effect':
         specifier: 1.0.0-beta.0
         version: 1.0.0-beta.0(@oxlint/plugins@1.93.0)(effect@4.1.4)(xstate@6.0.0-beta.1)

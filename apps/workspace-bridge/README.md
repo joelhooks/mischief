@@ -32,6 +32,14 @@ The box manager records each prompt result or error under its request ID in host
 
 Pi's raw event stream goes to the private host file `metadata/<peon>/requests/<request hash>/events.jsonl`, not the box home. It is a bounded debug window: the manager truncates and restarts it when the next write would cross 32 MiB, so it can begin mid-record. The manager parses live events, never reads the file back to recover a turn, and uses the request receipt as the authority on replay. The returned reply and tool names still share a 16 MiB budget.
 
+## Signed box control link
+
+`MISCHIEF_BOX_LINK` defaults to `off`. In `signed` mode the Worker signs lifecycle and tail calls with its dedicated `MISCHIEF_BOX_LINK_SIGNER`. The box host pins the corresponding public key in `MISCHIEF_BOX_LINK_PINS`. Spend routes only accept a separately pinned spend signer. Signed requests use an HTTPS `MISCHIEF_BOX_URL`; the local bearer remains on the box host and is added only on the loopback hop to the manager.
+
+The signed ingress listens on `127.0.0.1:28017`; the legacy manager stays on `127.0.0.1:28014`. Terminate TLS in front of the signed listener. For TCP Serve, the TLS terminator must present the certificate for the service name and pass the original method, request target, headers and body without rewriting them. Point the service at the TLS terminator, never at the legacy manager. Verify the certificate and route in scratch before changing the Worker binding. This code does not provision Serve, certificates or a host unit.
+
+Back up `metadata/box-link.sqlite` with the manager receipts. The link database rejects reused nonces and binds mutation IDs to the original bytes; the manager is still the authority on the result. A transport outage retains the same pending request ID and retries with a fresh nonce. A receipt that only proves the operation began stops automatic retries until reconciled. Tail callers keep the last acknowledged `sinceId` and retry from that offset; if a caller disconnects, it must supply that same cursor on reconnect. An outage that lasts roughly ten minutes logs `peon_box_link_unavailable` without clearing the pending command.
+
 ## Workspace deployment
 
 These definitions do not create a Docker network, slice, firewall rule or unit, and the units are not registered with the infrastructure stack. Local image builds do not prove peon-network execution or live provider behavior; those proofs remain rollout work.

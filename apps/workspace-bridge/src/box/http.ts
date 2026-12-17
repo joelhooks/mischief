@@ -93,10 +93,15 @@ const tailBox = implement(
     description:
       "Summarize recent managed Pi entries from the box home without starting the box",
     failure: BridgeFailure,
-    input: Schema.Struct({ peonId: PeonId, ...PeonTailQuery.fields }),
+    input: Schema.Struct({
+      peonId: PeonId,
+      ...PeonTailQuery.fields,
+      mode: Schema.optionalKey(Schema.Literal("resume")),
+    }),
     output: BoxTailResult,
   }),
-  ({ peonId, ...query }) => Boxes.use(({ tail }) => tail(peonId, query))
+  ({ peonId, mode, ...query }) =>
+    Boxes.use(({ tail }) => tail(peonId, query, mode))
 );
 
 const taggedFailure = (
@@ -169,8 +174,14 @@ const route = (key: Redacted.Redacted) =>
         )
       );
 
+      const input = { ...query, peonId: match.id };
+
       return HttpServerResponse.jsonUnsafe(
-        yield* tailBox.handler({ ...query, peonId: match.id }),
+        yield* tailBox.handler(
+          request.headers["x-mischief-box-tail-resume"] === "true"
+            ? { ...input, mode: "resume" }
+            : input
+        ),
         {
           headers: { "cache-control": "no-store" },
         }
@@ -220,7 +231,16 @@ const route = (key: Redacted.Redacted) =>
     );
   }).pipe(
     Effect.catchTags({
-      BridgeFailure: (failure) => Effect.succeed(errorResponse(failure)),
+      BridgeFailure: (failure) =>
+        Effect.succeed(
+          "boxRequestHeld" in failure && failure.boxRequestHeld === true
+            ? HttpServerResponse.setHeader(
+                errorResponse(failure),
+                "x-mischief-box-operation-held",
+                "true"
+              )
+            : errorResponse(failure)
+        ),
       BoxBuildRefused: (failure) =>
         taggedFailure(
           failure,

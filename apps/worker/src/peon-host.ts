@@ -15,10 +15,14 @@ import type {
 } from "@mischief/core";
 import { Clock, Console, Effect, Schema } from "effect";
 
+import { isBoxLinkFault } from "./box-link.js";
+import type { BoxLinkFault } from "./box-link.js";
 import { isLegacyStaleResume } from "./peon-box.js";
 import type { PeonBox } from "./peon-box.js";
 import { hashPeonText as hashText } from "./peon-crypto.js";
 import {
+  BoxLinkWaiting,
+  BoxLinkReconcile,
   PeonBoxCloned,
   PeonBoxCreated,
   PeonBoxState,
@@ -89,6 +93,10 @@ const maxFailedDrives = 6;
 
 const retryGuardMultiples = 4;
 
+const linkAlarmMs = 10 * 60_000;
+
+const linkMaxDelayMs = 60_000;
+
 const failure = (reason: string) => new PeonRefused({ reason });
 
 const httpFailureDetails = ({ httpStatus, managerCode }: PeonRefused) => {
@@ -111,6 +119,21 @@ const loggedRefusalCode = (refusal: PeonRefused | undefined) => {
     : (refusal.managerCode ?? refusal.code ?? "uncoded");
 };
 
+const redriveOutcome = (refusal?: PeonRefused) => {
+  if (refusal === undefined) {
+    return "succeeded";
+  }
+
+  return isBoxLinkFault(refusal) && refusal.linkFailure !== "rejected"
+    ? refusal.linkFailure
+    : "refused";
+};
+
+const signedState = (
+  signed: boolean | undefined,
+  state: (typeof PeonReport.Type)["state"]
+) => (signed === true ? { previousState: state } : {});
+
 const logRedrive = (
   peonId: string,
   pending: typeof PeonPending.Type,
@@ -118,12 +141,15 @@ const logRedrive = (
 ) =>
   Console.log(
     JSON.stringify({
-      attempt: (pending.failures ?? 0) + 1,
+      attempt:
+        (pending.linkWait?._tag === "lost"
+          ? pending.linkWait.attempts
+          : (pending.failures ?? 0)) + 1,
       code: loggedRefusalCode(refusal),
       event: "peon_alarm_redrive",
       httpStatus: refusal?.httpStatus ?? null,
       op: pending.kind,
-      outcome: refusal === undefined ? "succeeded" : "refused",
+      outcome: redriveOutcome(refusal),
       peonId,
       requestId: pending.requestId,
     })
@@ -297,12 +323,16 @@ export const peonHost = ({
   ) {
     const now = yield* Clock.currentTimeMillis;
 
+    if (stored.pending === null) {
+      return yield* storage.commit(stored, idleAlarm(stored), receipt);
+    }
+
     const at =
-      stored.pending === null
-        ? idleAlarm(stored)
+      stored.pending.linkWait?._tag === "held"
+        ? null
         : (stored.pending.retryAt ?? now + guardMs);
 
-    yield* storage.commit(stored, at, receipt);
+    return yield* storage.commit(stored, at, receipt);
   });
 
   const move = Effect.fn("Peon.transition")(function* move(
@@ -499,11 +529,16 @@ export const peonHost = ({
       }
     }
 
-    const measured = yield* box.call(id, "inspect", undefined, PeonBoxState);
-    next = {
-      ...next,
-      report: reportWithMeasurements(next.report, measured),
-    };
+    const measured = yield* box
+      .call(id, "inspect", undefined, PeonBoxState)
+      .pipe(Effect.catchIf(isBoxLinkFault, () => Effect.undefined));
+
+    if (measured !== undefined) {
+      next = {
+        ...next,
+        report: reportWithMeasurements(next.report, measured),
+      };
+    }
 
     return { clonedReport, stored: next, turn };
   });
@@ -724,15 +759,93 @@ export const peonHost = ({
     return fault;
   });
 
+  const parkLink = Effect.fn("Peon.parkLink")(function* parkLink(
+    stored: PeonStoredValue,
+    pending: typeof PeonPending.Type,
+    fault: BoxLinkFault,
+    previouslyDispatched: boolean
+  ) {
+    const report = { ...stored.report, fault: fault.reason };
+
+    if (fault.linkFailure === "lost" && pending.linkWait?._tag !== "held") {
+      const now = yield* Clock.currentTimeMillis;
+      const since = pending.linkWait?.since ?? now;
+      const attempts = (pending.linkWait?.attempts ?? 0) + 1;
+      const alarmed = now - since >= linkAlarmMs;
+
+      const delay = Math.min(
+        linkMaxDelayMs,
+        guardMs * 2 ** Math.min(attempts - 1, 16)
+      );
+
+      if (alarmed && pending.linkWait?.alarmed !== true) {
+        yield* Console.log(
+          JSON.stringify({
+            event: "peon_box_link_unavailable",
+            peonId: report.peonId,
+            requestId: pending.requestId,
+            attempts,
+            since,
+          })
+        );
+      }
+
+      yield* commit({
+        ...stored,
+        report,
+        pending: {
+          ...pending,
+          retryAt: now + delay,
+          linkWait: BoxLinkWaiting.make({ since, alarmed, attempts }),
+        },
+      });
+    } else if (
+      fault.linkFailure === "rejected" &&
+      !previouslyDispatched &&
+      pending.linkWait === undefined
+    ) {
+      const rejected = {
+        ...report,
+        state: pending.previousState ?? report.state,
+      };
+
+      yield* commit(
+        { ...stored, report: rejected, pending: null },
+        {
+          requestId: pending.requestId,
+          value: {
+            hash: pending.inputHash,
+            refusal: { reason: fault.reason, ...httpFailureDetails(fault) },
+            report: rejected,
+          },
+        }
+      );
+      yield* publish(indexOf(rejected));
+    } else {
+      yield* commit({
+        ...stored,
+        report,
+        pending: { ...pending, linkWait: BoxLinkReconcile.make({}) },
+      });
+    }
+
+    return fault;
+  });
+
   const recordFault = Effect.fn("Peon.recordFault")(function* recordFault(
     beforeDrive: PeonStoredValue,
-    fault: PeonRefused
+    fault: PeonRefused,
+    previouslyDispatched: boolean
   ) {
     const stored = yield* requirePeon;
     const { pending } = stored;
 
     if (pending === null) {
       return fault;
+    }
+
+    if (isBoxLinkFault(fault)) {
+      return yield* parkLink(stored, pending, fault, previouslyDispatched);
     }
 
     const attempts = (pending.failures ?? 0) + 1;
@@ -764,8 +877,17 @@ export const peonHost = ({
       return yield* drive(current);
     }
 
+    if (fromAlarm && pending.linkWait?._tag === "held") {
+      yield* commit(current);
+
+      return reportWithPending(current);
+    }
+
     if (pending.retryAt !== undefined) {
-      if (fromAlarm && (yield* Clock.currentTimeMillis) < pending.retryAt) {
+      if (
+        (fromAlarm || pending.linkWait?._tag === "lost") &&
+        (yield* Clock.currentTimeMillis) < pending.retryAt
+      ) {
         yield* commit(current);
 
         return reportWithPending(current);
@@ -777,6 +899,20 @@ export const peonHost = ({
       yield* commit(current);
     }
 
+    const previouslyDispatched = pending.linkDispatched === true;
+
+    if (
+      box.signed === true &&
+      !previouslyDispatched &&
+      current.pending !== null
+    ) {
+      current = {
+        ...current,
+        pending: { ...current.pending, linkDispatched: true },
+      };
+      yield* commit(current);
+    }
+
     return yield* drive(current).pipe(
       Effect.matchEffect({
         onFailure: (fault) =>
@@ -785,9 +921,14 @@ export const peonHost = ({
               yield* logRedrive(current.report.peonId, pending, fault);
             }
 
-            const refusal = yield* recordFault(current, fault);
+            const refusal = yield* recordFault(
+              current,
+              fault,
+              previouslyDispatched
+            );
 
-            return fromAlarm
+            return fromAlarm ||
+              (isBoxLinkFault(refusal) && refusal.linkFailure !== "rejected")
               ? reportWithPending(yield* requirePeon)
               : yield* refusal;
           }),
@@ -835,7 +976,11 @@ export const peonHost = ({
         return options.defer === true ? stored.report : yield* recover();
       }
 
-      if (kind !== "destroy" || stored.report.fault === null) {
+      if (
+        stored.pending.linkWait !== undefined ||
+        kind !== "destroy" ||
+        stored.report.fault === null
+      ) {
         return yield* failure(
           `Peon ${stored.report.peonId} already has pending ${stored.pending.kind}; a second call would race its workspace. Use inspectPeon and retry after that request completes, or destroyPeon after a recorded box fault.`
         );
@@ -882,6 +1027,7 @@ export const peonHost = ({
       kind,
       mail: options.mail ?? false,
       newPeonId: options.newPeonId,
+      ...signedState(box.signed, stored.report.state),
       requestId,
       resumeRequestId: yield* hashText(
         JSON.stringify([stored.report.peonId, kind, requestId, "resume"])
@@ -1034,6 +1180,7 @@ export const peonHost = ({
         ),
         inputHash: yield* hashText(JSON.stringify({ kind: "spawn" })),
         kind: "spawn",
+        ...signedState(box.signed, "spawned"),
         requestId,
         resumeRequestId: yield* hashText(
           JSON.stringify([entry.peonId, "spawn", requestId, "resume"])
@@ -1057,6 +1204,10 @@ export const peonHost = ({
 
       const report = reportWithMeasurements(stored.report, measured);
       const { pending } = stored;
+
+      if (pending?.linkDispatched === true) {
+        return reportWithPending({ ...stored, report });
+      }
 
       if (
         pending?.kind === "resume" &&

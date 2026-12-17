@@ -22,6 +22,7 @@ import { deskHostUnit, deskWakeFromConfig } from "./desk-wake-config.ts";
 import { opusBridgeUnit } from "./opus-bridge-unit.ts";
 import { peonBoxesFromConfig } from "./peon-box-config.ts";
 import { peonBoxUnits } from "./peon-box-unit.ts";
+import { boxLinkMode } from "./peon-config.ts";
 import { peonProxyUnit, workspaceBridgeUnit } from "./workspace-bridge-unit.ts";
 import { workspaceFromConfig } from "./workspace-config.ts";
 
@@ -79,6 +80,8 @@ export const celldStack = (hostServices: Layer.Layer<HostShell>) =>
         ["off", "on"],
         "MISCHIEF_PEON_BOXES"
       ).pipe(Config.withDefault("off"));
+
+      const boxLink = yield* boxLinkMode;
 
       const bindingsFile = yield* Config.option(
         Config.String("MISCHIEF_BINDINGS_FILE")
@@ -243,7 +246,13 @@ export const celldStack = (hostServices: Layer.Layer<HostShell>) =>
                     secretNames: [
                       "MISCHIEF_IDENTITY",
                       "MISCHIEF_JEV_KEY",
-                      ...(peonBoxes === "on" ? ["MISCHIEF_BOX_KEY"] : []),
+                      ...(peonBoxes === "on"
+                        ? [
+                            boxLink === "signed"
+                              ? "MISCHIEF_BOX_LINK_SIGNER"
+                              : "MISCHIEF_BOX_KEY",
+                          ]
+                        : []),
                       ...(deskWake === null ? [] : ["MISCHIEF_DESK_WAKE_KEY"]),
                       ...(deepseekGoUrl === undefined
                         ? []

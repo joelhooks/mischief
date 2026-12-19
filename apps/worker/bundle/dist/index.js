@@ -91864,11 +91864,15 @@ var readText = async (response, limit2 = BODY_LIMIT) => {
   const decoder2 = new TextDecoder();
   const chunks = [];
   let left = limit2;
+  const proxyTruncated = response.headers.get("x-mischief-research-truncated") === "1";
   try {
     while (true) {
       const chunk = await reader.read();
       if (chunk.done) {
-        return { text: chunks.join("") + decoder2.decode(), truncated: false };
+        return {
+          text: chunks.join("") + decoder2.decode(),
+          truncated: proxyTruncated
+        };
       }
       const value = decodeChunk(chunk.value);
       chunks.push(decoder2.decode(value.subarray(0, left), { stream: true }));
@@ -92254,6 +92258,41 @@ var githubResearch = (fetcher, token, clean2) => {
   };
 };
 
+// src/peon-research-proxy.ts
+var RESEARCH_PROXY_URL = "http://127.0.0.1:31890/research";
+var researchProxyFetch = (fetcher, brave = false) => (
+  // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch API returns a Promise.
+  async (input, init) => {
+    if (!(input instanceof URL) || init?.method !== "GET") {
+      throw new ResearchFaultError(
+        "The research proxy accepts only URL GET requests."
+      );
+    }
+    const accept = new Headers(init.headers).get("accept");
+    const headers = new Headers({ "x-mischief-research-target": input.href });
+    if (accept !== null) {
+      headers.set("accept", accept);
+    }
+    if (brave) {
+      headers.set("x-mischief-research-provider", "brave");
+    }
+    const request2 = {
+      credentials: "omit",
+      headers,
+      method: "GET",
+      redirect: "manual",
+      signal: init.signal ?? null
+    };
+    const response = await fetcher(RESEARCH_PROXY_URL, request2);
+    if (response.headers.has("x-mischief-research-error")) {
+      throw new ResearchFaultError(
+        "The research proxy refused the destination, timed out, or is not configured. Try a public HTTPS source or ask the host operator to check the proxy."
+      );
+    }
+    return response;
+  }
+);
+
 // src/peon-web-fetch.ts
 import { Schema as Schema133 } from "effect";
 var DNS = "https://cloudflare-dns.com/dns-query";
@@ -92503,22 +92542,39 @@ var peonResearch = (env, fetcher = globalThis.fetch) => {
   if (env.MISCHIEF_PEON_TOOLS !== "on") {
     return void 0;
   }
-  const brave = env.MISCHIEF_BRAVE_KEY?.trim() ?? "";
-  const github = env.MISCHIEF_GITHUB_READ_TOKEN?.trim() ?? "";
+  const endpoint = env.MISCHIEF_RESEARCH_PROXY_URL;
+  const direct = endpoint === void 0 && env.MISCHIEF_RESEARCH_TRANSPORT === "cloudflare";
+  const brave = direct ? env.MISCHIEF_BRAVE_KEY?.trim() ?? "" : "";
+  const github = direct ? env.MISCHIEF_GITHUB_READ_TOKEN?.trim() ?? "" : "";
+  const sourceFetch = direct ? fetcher : researchProxyFetch(fetcher);
+  const searchFetch = direct ? fetcher : researchProxyFetch(fetcher, true);
   const clean2 = (text) => publicText(text, [brave, github]);
   const display = (text) => cappedText(clean2(text), false, 1024).text;
-  const handlers = githubResearch(fetcher, github, clean2);
+  const handlers = githubResearch(sourceFetch, github, clean2);
+  if (!direct && endpoint !== RESEARCH_PROXY_URL) {
+    const unconfigured = guarded(() => {
+      throw new ResearchFaultError(
+        "Celld research requires its fixed loopback proxy. Set MISCHIEF_RESEARCH_PROXY_URL after the host operator proves the proxy, or disable MISCHIEF_PEON_TOOLS."
+      );
+    });
+    return {
+      github_read: unconfigured,
+      github_search: unconfigured,
+      web_fetch: unconfigured,
+      web_search: unconfigured
+    };
+  }
   return {
     github_read: guarded(handlers.github_read),
     github_search: guarded(handlers.github_search),
     // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
     web_fetch: guarded(async ({ url }, signal) => ({
-      body: { ...await webFetch(fetcher, url, signal, clean2) }
+      body: { ...await webFetch(sourceFetch, url, signal, clean2) }
     })),
     web_search: guarded(
       // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
       async ({ count = DEFAULT_WEB_SEARCH_COUNT, query }, signal) => {
-        if (brave === "") {
+        if (direct && brave === "") {
           throw new ResearchFaultError(
             "web_search has no Brave key. Ask the host operator to bind MISCHIEF_BRAVE_KEY, or use another granted tool."
           );
@@ -92526,10 +92582,11 @@ var peonResearch = (env, fetcher = globalThis.fetch) => {
         const url = new URL(BRAVE);
         url.searchParams.set("q", query);
         url.searchParams.set("count", String(Math.min(count, 10)));
-        const response = await get(fetcher, url, signal, {
-          Accept: "application/json",
-          "X-Subscription-Token": brave
-        });
+        const headers = new Headers({ Accept: "application/json" });
+        if (direct) {
+          headers.set("X-Subscription-Token", brave);
+        }
+        const response = await get(searchFetch, url, signal, headers);
         if (!response.ok) {
           discard(response);
           return {

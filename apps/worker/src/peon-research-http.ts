@@ -62,13 +62,19 @@ export const readText = async (response: Response, limit = BODY_LIMIT) => {
   const chunks: string[] = [];
   let left = limit;
 
+  const proxyTruncated =
+    response.headers.get("x-mischief-research-truncated") === "1";
+
   try {
     while (true) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- Read one chunk at a time so the byte cap can cancel the stream.
       const chunk = await reader.read();
 
       if (chunk.done) {
-        return { text: chunks.join("") + decoder.decode(), truncated: false };
+        return {
+          text: chunks.join("") + decoder.decode(),
+          truncated: proxyTruncated,
+        };
       }
 
       const value = decodeChunk(chunk.value);

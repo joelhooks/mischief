@@ -69,7 +69,11 @@ const dns = (url: URL, address = "93.184.216.34") => {
 };
 
 const toolsFor = (fetcher: typeof fetch, token?: string) => {
-  const env = { MISCHIEF_BRAVE_KEY: BRAVE_KEY, MISCHIEF_PEON_TOOLS: "on" };
+  const env = {
+    MISCHIEF_BRAVE_KEY: BRAVE_KEY,
+    MISCHIEF_PEON_TOOLS: "on",
+    MISCHIEF_RESEARCH_TRANSPORT: "cloudflare",
+  };
 
   const tools = peonResearch(
     token === undefined ? env : { ...env, MISCHIEF_GITHUB_READ_TOKEN: token },

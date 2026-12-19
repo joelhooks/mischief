@@ -1,0 +1,242 @@
+import http.client
+import ipaddress
+import json
+import os
+import re
+import signal
+import socket
+import socketserver
+import ssl
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+
+LISTEN = ('127.0.0.1', 31890)
+ENTRY = '/research'
+RESOLVER = '/run/systemd/resolve/io.systemd.Resolve'
+DEADLINE = 10
+BODY_LIMIT = 2 * 1024 * 1024
+DNS_LIMIT = 32 * 1024
+BRAVE = 'api.search.brave.com'
+BRAVE_PATH = '/res/v1/web/search'
+HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
+PRIVATE_SUFFIXES = ('.localhost', '.local', '.internal', '.lan', '.ts.net', '.home.arpa', '.onion')
+TRANSITION = tuple(map(ipaddress.ip_network, ('64:ff9b::/96', '64:ff9b:1::/48', '2002::/16', '2001::/32')))
+ACCEPT = {'application/json', 'application/dns-json', 'application/vnd.github+json'}
+RESPONSE_HEADERS = ('content-type', 'location', 'retry-after', 'x-ratelimit-remaining', 'x-ratelimit-reset')
+CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+
+
+class Refused(Exception):
+    pass
+
+
+def destination(raw):
+    if not raw or len(raw) > 8192 or not raw.isascii() or re.search(r'[\x00-\x20\x7f\\]', raw):
+        raise Refused()
+    url = urlsplit(raw)
+    host = url.hostname or ''
+    if (url.scheme != 'https' or url.netloc not in (host, f'{host}:443') or len(host) > 253
+            or not HOST.fullmatch(host) or host.endswith(PRIVATE_SUFFIXES) or url.fragment):
+        raise Refused()
+    return url
+
+
+def public(address):
+    return (address.is_global and not address.is_multicast and not address.is_reserved
+            and not (address.version == 6 and (address.ipv4_mapped is not None
+                                              or any(address in prefix for prefix in TRANSITION))))
+
+
+def resolve(host, path=RESOLVER):
+    with closing(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) as resolver:
+        resolver.settimeout(DEADLINE)
+        resolver.connect(path)
+        request = {'method': 'io.systemd.Resolve.ResolveHostname', 'parameters': {'name': f'{host}.', 'family': 0}}
+        resolver.sendall(json.dumps(request).encode('ascii') + b'\0')
+        payload = bytearray()
+        while len(payload) < DNS_LIMIT:
+            chunk = resolver.recv(min(4096, DNS_LIMIT - len(payload)))
+            if not chunk:
+                break
+            payload.extend(chunk)
+            if b'\0' in chunk:
+                records = json.loads(payload.partition(b'\0')[0])['parameters']['addresses']
+                addresses = tuple(ipaddress.ip_address(bytes(record['address'])) for record in records)
+                if not addresses or not all(map(public, addresses)):
+                    raise Refused()
+                return sorted(set(addresses), key=lambda address: address.version)
+    raise Refused()
+
+
+class PinnedHTTPS(http.client.HTTPSConnection):
+    def __init__(self, host, address):
+        self.address = address
+        super().__init__(host, timeout=DEADLINE, context=ssl.create_default_context())
+
+    def connect(self):
+        family = socket.AF_INET if self.address.version == 4 else socket.AF_INET6
+        raw = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            raw.settimeout(DEADLINE)
+            raw.connect((str(self.address), 443))
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+        except BaseException:
+            raw.close()
+            raise
+
+
+def brave_request(url):
+    if url.netloc != BRAVE or url.path != BRAVE_PATH:
+        raise Refused()
+    args = parse_qs(url.query, strict_parsing=True, keep_blank_values=True, max_num_fields=2)
+    if (set(args) != {'q', 'count'} or len(args['q']) != 1 or not 0 < len(args['q'][0]) <= 512
+            or len(args['count']) != 1 or not re.fullmatch(r'[1-9]|10', args['count'][0])):
+        raise Refused()
+
+
+def clean_brave(body, key):
+    results = json.loads(body).get('web', {}).get('results', [])
+
+    def redact(text):
+        visible = CONTROLS.sub('', text)
+        return visible.replace(key, '[redacted]')
+
+    clean = [{field: redact(result[field]) for field in ('title', 'url', 'description')} for result in results[:10]]
+    return json.dumps({'web': {'results': clean}}, ensure_ascii=False).encode('utf-8')
+
+
+def fetch(raw, accept, provider, key, resolver=resolve, connect=PinnedHTTPS):
+    url = destination(raw)
+    headers = {'User-Agent': 'Mischief-Research', 'Accept-Encoding': 'identity'}
+    if accept in ACCEPT:
+        headers['Accept'] = accept
+    if provider == 'brave':
+        brave_request(url)
+        headers['X-Subscription-Token'] = key
+    elif provider or url.hostname == BRAVE:
+        raise Refused()
+    addresses = resolver(url.hostname)
+    if not addresses or not all(map(public, addresses)):
+        raise Refused()
+    path = url.path or '/'
+    if url.query:
+        path += '?' + url.query
+    with closing(connect(url.hostname, addresses[0])) as upstream:
+        upstream.request('GET', path, headers=headers)
+        with upstream.getresponse() as response:
+            if response.getheader('Content-Encoding', 'identity').lower() != 'identity':
+                raise Refused()
+            if provider == 'brave' and response.status != 200:
+                return response.status, {}, b''
+            if not 200 <= response.status < 600:
+                raise Refused()
+            body = b'' if response.status in (204, 205, 304) else response.read(BODY_LIMIT + 1)
+            if provider == 'brave':
+                if len(body) > BODY_LIMIT:
+                    raise Refused()
+                body = clean_brave(body, key)
+                if len(body) > BODY_LIMIT:
+                    raise Refused()
+                return response.status, {'content-type': 'application/json'}, body
+            metadata = {name: value for name in RESPONSE_HEADERS
+                        if (value := response.getheader(name)) and len(value) <= 2048
+                        and not re.search(r'[\x00-\x1f\x7f]', value)}
+            if len(body) > BODY_LIMIT:
+                metadata['x-mischief-research-truncated'] = '1'
+            return response.status, metadata, body[:BODY_LIMIT]
+
+
+class DeadlineExpired(BaseException):
+    pass
+
+
+def expire(_signum, _frame):
+    raise DeadlineExpired()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.0'
+
+    def log_message(self, *_args):
+        pass
+
+    def handle_one_request(self):
+        signal.signal(signal.SIGALRM, expire)
+        signal.alarm(DEADLINE)
+        try:
+            super().handle_one_request()
+        except DeadlineExpired:
+            self.close_connection = True
+        finally:
+            signal.alarm(0)
+
+    def respond(self, status, headers, body):
+        self.close_connection = True
+        self.send_response_only(status)
+        for name, value in headers.items():
+            self.send_header(name, value)
+        if status not in (204, 205, 304):
+            self.send_header('Content-Length', str(len(body)))
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if (self.path != ENTRY or self.headers.get('Content-Length') not in (None, '0')
+                or any(header in self.headers for header in ('Transfer-Encoding', 'Cookie', 'Authorization',
+                                                              'Proxy-Authorization', 'X-Subscription-Token'))):
+            self.respond(400, {'x-mischief-research-error': '1'}, b'')
+            return
+        targets = self.headers.get_all('x-mischief-research-target', [])
+        providers = self.headers.get_all('x-mischief-research-provider', [])
+        if len(targets) != 1 or len(providers) > 1:
+            self.respond(400, {'x-mischief-research-error': '1'}, b'')
+            return
+        try:
+            status, headers, body = fetch(targets[0], self.headers.get('accept'),
+                                          providers[0] if providers else None, self.server.brave_key)
+        except (Refused, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, http.client.HTTPException):
+            self.respond(502, {'x-mischief-research-error': '1'}, b'')
+            return
+        self.respond(status, headers, body)
+
+    def send_error(self, code, message=None, explain=None):
+        self.respond(code, {'x-mischief-research-error': '1'}, b'')
+
+
+class Server(socketserver.ForkingMixIn, HTTPServer):
+    max_children = 8
+
+    def handle_error(self, _request, _client_address):
+        pass
+
+
+def startup_key():
+    path = Path(os.environ['CREDENTIALS_DIRECTORY']) / 'MISCHIEF_BRAVE_KEY'
+    with path.open('rb') as credential:
+        key = credential.read(513).decode('ascii').strip()
+    if not re.fullmatch(r'[\x21-\x7e]{1,512}', key):
+        raise Refused()
+    return key
+
+
+def main():
+    if os.environ.get('LISTEN_PID') != str(os.getpid()) or os.environ.get('LISTEN_FDS') != '1':
+        raise Refused()
+    with Server(LISTEN, Handler, bind_and_activate=False) as server:
+        server.socket.close()
+        server.socket = socket.socket(fileno=3)
+        if server.socket.getsockname() != LISTEN or not server.socket.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+            raise Refused()
+        server.brave_key = startup_key()
+        server.serve_forever()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (Refused, OSError, ValueError, KeyError):
+        raise SystemExit('Research egress failed startup: check the inherited loopback socket and Brave credential.') from None

@@ -31,6 +31,7 @@ export const cloudflare = Stack(
       research === "on"
         ? {
             MISCHIEF_PEON_TOOLS: research,
+            MISCHIEF_RESEARCH_TRANSPORT: "cloudflare",
             MISCHIEF_BRAVE_KEY: Config.Redacted("MISCHIEF_BRAVE_KEY"),
           }
         : {};

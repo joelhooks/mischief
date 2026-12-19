@@ -9,6 +9,7 @@ import {
   Result,
   Schema,
 } from "effect";
+import { Digest } from "effect/crypto";
 
 import armVector from "../../worker/test/fixtures/peer-lookup-arm-v1.json" with { type: "json" };
 import { buildWorker, INSTANCE } from "../celld-build.ts";
@@ -187,6 +188,79 @@ const renderWith = (config: Record<string, string>, input = buildInput) =>
       NodeServices.layer,
     ])
   );
+
+it.effect(
+  "keeps the pinned public configuration byte-identical when off and emits only two nonsecret research vars on",
+  () =>
+    Effect.gen(function* researchConfig() {
+      const sentinel = "fixture-credential-never-stage-this";
+      const proxy = "http://127.0.0.1:31890/research";
+      const ordinary = yield* renderWith({});
+
+      const off = yield* renderWith({
+        MISCHIEF_PEON_TOOLS: "off",
+        MISCHIEF_RESEARCH_PROXY_URL: "invalid-ignored-when-off",
+        MISCHIEF_BRAVE_KEY: sentinel,
+      });
+
+      const on = yield* renderWith({
+        MISCHIEF_PEON_TOOLS: "on",
+        MISCHIEF_RESEARCH_PROXY_URL: proxy,
+        MISCHIEF_BRAVE_KEY: sentinel,
+      });
+
+      const without = yield* decodeConfiguration(off.configuration);
+      const withResearch = yield* decodeConfiguration(on.configuration);
+
+      const offDigest = yield* Digest.Digest.use((crypto) =>
+        crypto.digestHex(
+          Digest.sha256,
+          new TextEncoder().encode(off.configuration)
+        )
+      ).pipe(Effect.provide(Digest.layerWebCrypto));
+
+      expect(offDigest).toBe(
+        "2f39c26b5537046dd1087b9f5b8c82ff06d78cd9a66ea3c6c7b2128958816000"
+      );
+      expect(off.configuration).toBe(ordinary.configuration);
+      expect(off.bundle).toBe(ordinary.bundle);
+      expect(on.bundle).toBe(off.bundle);
+      expect(withResearch).toEqual({
+        ...without,
+        vars: {
+          ...without.vars,
+          MISCHIEF_PEON_TOOLS: "on",
+          MISCHIEF_RESEARCH_PROXY_URL: proxy,
+        },
+      });
+      expect(on.configuration).not.toContain("MISCHIEF_BRAVE_KEY");
+      expect(on.configuration).not.toContain(sentinel);
+      expect(on.bundle).not.toContain(sentinel);
+    }),
+  60_000
+);
+
+it.effect.each([
+  undefined,
+  "http://other.example/research",
+  "http://127.0.0.1:31890/research?extra",
+])(
+  "refuses to build with research on and a missing or noncanonical proxy (%s)",
+  (endpoint) =>
+    Effect.gen(function* badResearchConfig() {
+      const exit = yield* Effect.exit(
+        renderWith({
+          MISCHIEF_PEON_TOOLS: "on",
+          MISCHIEF_RESEARCH_PROXY_URL: endpoint ?? "",
+        })
+      );
+
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(
+        String(Exit.isFailure(exit) ? Cause.squash(exit.cause) : "")
+      ).toContain("Set MISCHIEF_RESEARCH_PROXY_URL=");
+    })
+);
 
 it.effect(
   "the proof adds only the dedicated evidence bindings and preserves an off render byte for byte when unset",

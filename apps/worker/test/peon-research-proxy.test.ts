@@ -152,6 +152,145 @@ it.effect.prop(
     })
 );
 
+it.effect.each(["public", "private"])(
+  "rechecks redirect DNS (%s) and never escalates an ordinary request to Brave",
+  (resolution) =>
+    Effect.gen(function* noEscalation() {
+      const brave =
+        "https://api.search.brave.com/res/v1/web/search?q=target&count=1";
+
+      const visited: string[] = [];
+
+      const fetcher = refuseDirect((target, headers) => {
+        expect(headers.has("x-mischief-research-provider")).toBe(false);
+
+        if (target.hostname === "cloudflare-dns.com") {
+          const host = target.searchParams.get("name");
+          const type = target.searchParams.get("type");
+
+          const address =
+            host === "api.search.brave.com" && resolution === "private"
+              ? "10.0.0.1"
+              : "93.184.216.34";
+
+          visited.push(`${host}:${type}`);
+
+          return Response.json({
+            Answer: type === "A" ? [{ data: address, type: 1 }] : [],
+            Status: 0,
+          });
+        }
+
+        visited.push(target.href);
+
+        if (target.href === fixtureUrl) {
+          return new Response(null, {
+            headers: { Location: brave },
+            status: 302,
+          });
+        }
+
+        expect(target.href).toBe(brave);
+
+        return new Response(null, {
+          headers: { "x-mischief-research-error": "1" },
+          status: 502,
+        });
+      });
+
+      const tools = peonResearch(
+        { MISCHIEF_PEON_TOOLS: "on", MISCHIEF_RESEARCH_PROXY_URL: proxy },
+        fetcher
+      );
+
+      if (tools === undefined) {
+        throw new Error("Expected opted-in research");
+      }
+
+      const result = yield* Effect.promise(
+        // @effect-diagnostics-next-line asyncFunction:off -- This calls the Fetch Promise boundary.
+        async (signal) => await tools.web_fetch({ url: fixtureUrl }, signal)
+      );
+
+      expect(result.body).toHaveProperty("_tag", "ResearchRefused");
+      expect(visited.slice(0, 5)).toEqual([
+        "public.example:A",
+        "public.example:AAAA",
+        fixtureUrl,
+        "api.search.brave.com:A",
+        "api.search.brave.com:AAAA",
+      ]);
+      expect(visited.slice(5)).toEqual(resolution === "public" ? [brave] : []);
+    })
+);
+
+it.effect(
+  "admits an exact 2048-byte URL but refuses larger encoded targets before sending",
+  () =>
+    Effect.gen(function* boundedUrl() {
+      const targets: string[] = [];
+
+      const fetcher = refuseDirect((target) => {
+        if (target.hostname === "cloudflare-dns.com") {
+          return Response.json({
+            Answer:
+              target.searchParams.get("type") === "A"
+                ? [{ data: "93.184.216.34", type: 1 }]
+                : [],
+            Status: 0,
+          });
+        }
+
+        targets.push(target.href);
+
+        return new Response("public fixture", {
+          headers: { "content-type": "text/plain" },
+        });
+      });
+
+      const tools = peonResearch(
+        { MISCHIEF_PEON_TOOLS: "on", MISCHIEF_RESEARCH_PROXY_URL: proxy },
+        fetcher
+      );
+
+      if (tools === undefined) {
+        throw new Error("Expected opted-in research");
+      }
+
+      const exact = fixtureUrl.padEnd(2048, "x");
+
+      const accepted = yield* Effect.promise(
+        // @effect-diagnostics-next-line asyncFunction:off -- This calls the Fetch Promise boundary.
+        async (signal) => await tools.web_fetch({ url: exact }, signal)
+      );
+
+      expect(accepted.body).toHaveProperty("text", "public fixture");
+      expect(targets).toEqual([exact]);
+      const prior = fetcher.mock.calls.length;
+
+      const rejected = yield* Effect.promise(
+        // @effect-diagnostics-next-line asyncFunction:off -- These fixtures exercise the Fetch Promise boundary.
+        async (signal) =>
+          await Promise.all([
+            tools.web_fetch({ url: `${exact}x` }, signal),
+            tools.web_fetch({ url: fixtureUrl + "é".repeat(400) }, signal),
+            tools.web_search({ query: "é".repeat(400) }, signal),
+            tools.github_search(
+              { kind: "issues", query: "é".repeat(400) },
+              signal
+            ),
+          ])
+      );
+
+      for (const result of rejected) {
+        expect(result.body).toHaveProperty("_tag", "ResearchRefused");
+        expect(JSON.stringify(result.body)).toContain("2048 bytes");
+      }
+
+      expect(fetcher).toHaveBeenCalledTimes(prior);
+    })
+);
+
 it.effect.each([
   undefined,
   "http://127.0.0.1:31890/research?other",

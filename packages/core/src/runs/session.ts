@@ -64,7 +64,7 @@ import {
   whyDocName,
 } from "../steps/judge.js";
 import { Mail, SealedSchema } from "../steps/mail.js";
-import { NeedsToolRefusal } from "../steps/needs-tool.js";
+import { NeedsToolRefusal, ResearchToolName } from "../steps/needs-tool.js";
 import { Operator } from "../steps/operator.js";
 import { ProviderUnavailable } from "../steps/provider-unavailable.js";
 import { thinkLine, thinkTotals } from "../steps/receipt.js";
@@ -955,10 +955,43 @@ export const driveSession = (
         })
       );
 
-    const think = (input: ThinkInput) =>
+    const isResearchTool = Schema.is(ResearchToolName);
+
+    const invokeThink = (input: ThinkInput) =>
       input.post === undefined
         ? recordedThink(input)
         : unrecordedThink(input, input.post);
+
+    const think = (input: ThinkInput) =>
+      Effect.gen(function* admitResearch() {
+        const { seeded } = run.state;
+
+        if (seeded?.length === 0) {
+          return yield* invokeThink(input);
+        }
+
+        const tools = input.agent?.tools ?? run.plan.defaults.agent.tools ?? [];
+
+        const admittedTools = tools.filter(
+          (tool) => !isResearchTool(tool) && tool !== "needs_tool"
+        );
+
+        if (admittedTools.length === tools.length) {
+          return yield* invokeThink(input);
+        }
+
+        const researchWithheld =
+          seeded === null ? "attachment-state-unknown" : "attached-docs";
+
+        const key = `research:${input.key}#${visitOf(input.key)}@${epochOf()}`;
+
+        yield* recordJournal(key, { researchWithheld });
+
+        return yield* invokeThink({
+          ...input,
+          agent: { ...input.agent, tools: admittedTools },
+        });
+      });
 
     const callOut = (input: CallInput) =>
       Effect.gen(function* callStep() {

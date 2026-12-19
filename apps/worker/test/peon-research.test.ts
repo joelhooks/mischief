@@ -1,6 +1,16 @@
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { Thinker } from "@mischief/core";
+import {
+  Drive,
+  Judge,
+  Mail,
+  Operator,
+  RedriveAttempts,
+  RunHost,
+  RunStore,
+  Thinker,
+} from "@mischief/core";
+import { webCrypto } from "@mischief/plan-run";
 import { gatewayThinkerOptions, piThinker } from "@mischief/thinking";
 import type { GatewayConfig } from "@mischief/thinking";
 import { nodeSqliteStorageFor } from "@mischief/thinking/node";
@@ -334,7 +344,7 @@ it("follows a public redirect without credentials and extracts only text", async
 
     if (url.href === `${PUBLIC}/ok`) {
       return new Response(
-        `<p title="1 > 0">${DOC} &amp; text</p><script data-test=">">hiddenScript()</script><style data-test='>'>hiddenStyle</style><noscript>hiddenFallback</noscript><template><template>hiddenNested</template>hiddenOuter</template><svg/><br><p>visible after SVG</p>`,
+        `<p title="1 > 0">${DOC} &amp; text</p><script data-test=">">hiddenScript()</script><style data-test='>'>hiddenStyle</style><noscript>hiddenFallback</noscript><template><template>hiddenNested</template>hiddenOuter</template><svg/><br><p>visible after SVG</p><svg data-x=a/>hiddenUnquotedSlash</svg><svg data-x=a />after spaced slash<svg data-x="a"/>after quoted value<svg><script/>hiddenForeignRawText</svg>after SVG script`,
         { headers: { "content-type": "text/html" } }
       );
     }
@@ -346,7 +356,7 @@ it("follows a public redirect without credentials and extracts only text", async
 
   expect(result.body).toEqual({
     status: 200,
-    text: `${DOC} & text visible after SVG`,
+    text: `${DOC} & text visible after SVG after spaced slash after quoted value after SVG script`,
     truncated: false,
     url: `${PUBLIC}/ok`,
   });
@@ -761,8 +771,10 @@ it("refuses GitHub API redirects rather than asking the proxy for their destinat
 
 const DeepSeekRequest = Schema.fromJsonString(
   Schema.Struct({
-    tools: Schema.Array(
-      Schema.Struct({ function: Schema.Struct({ name: Schema.String }) })
+    tools: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({ function: Schema.Struct({ name: Schema.String }) })
+      )
     ),
     messages: Schema.Array(
       Schema.Struct({
@@ -792,6 +804,156 @@ const turn = (delta: Record<string, Schema.Json>, reason: string) => {
     }
   );
 };
+
+const gatePlan = (tools: string[]) => ({
+  defaults: { agent: { model: "deepseek", tools } },
+  envelope: {
+    maxAgents: 2,
+    maxDepth: 3,
+    maxSteps: 10,
+    maxThinking: "low",
+    models: ["deepseek"],
+    names: [],
+    thresholds: { judge: 0.8 },
+    tools: ["web_search"],
+  },
+  goal: "Find public material",
+  id: "gate-six",
+  machine: {
+    id: "gate-six",
+    initial: "research",
+    states: {
+      done: { type: "final" },
+      research: {
+        meta: {
+          step: {
+            kind: "think",
+            prompt: "Find public material",
+            writes: "result",
+          },
+        },
+        on: { done: { target: "verify" } },
+      },
+      verify: {
+        meta: {
+          step: {
+            agent: { tools },
+            kind: "think",
+            prompt: "Check the conclusion",
+            writes: "checked",
+          },
+        },
+        on: { done: { target: "done" } },
+      },
+    },
+  },
+});
+
+it.effect(
+  "attached docs withhold research at every step and keep the no-grant model prompts",
+  () =>
+    Effect.gen(function* attachmentGate() {
+      const fs = yield* FileSystem.FileSystem;
+
+      const dir = yield* fs.makeTempDirectoryScoped({
+        prefix: "worker-attachment-gate-",
+      });
+
+      const sent: (typeof DeepSeekRequest.Type)[] = [];
+
+      // @effect-diagnostics-next-line asyncFunction:off -- The fixture implements the model provider Fetch Promise API.
+      const model: NonNullable<GatewayConfig["fetch"]> = async (
+        _input,
+        init
+      ) => {
+        sent.push(Schema.decodeUnknownSync(DeepSeekRequest)(init?.body));
+
+        return await Promise.resolve(turn({ content: "completed" }, "stop"));
+      };
+
+      const fetcher = fixture(() => {
+        throw new Error("The model did not request any tools");
+      });
+
+      const config = {
+        apiKey: Redacted.make("cliproxy-fixture-key"),
+        baseUrl: "https://cliproxy.invalid/v1",
+        deepseekGo: {
+          apiKey: Redacted.make("go-fixture-key"),
+          baseUrl: "https://go.invalid/v1",
+          fetch: model,
+        },
+      };
+
+      const host = yield* RunHost.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Drive.inline,
+            Judge.unwired,
+            Mail.unwired,
+            RunStore.memory,
+            webCrypto,
+            Layer.succeed(Operator, Operator.of({ notify: () => Effect.void })),
+            piThinker({
+              ...gatewayThinkerOptions(nodeSqliteStorageFor(dir), config),
+              research: toolsFor(fetcher),
+            })
+          )
+        ),
+        Effect.provideService(RedriveAttempts, Number.MAX_SAFE_INTEGER)
+      );
+
+      const granted = gatePlan(["web_search"]);
+      const enabled = yield* host.submit("granted", granted);
+      const baseline = yield* host.submit("no-grant", gatePlan([]));
+
+      expect(enabled.docs.checked).toBe("completed");
+      expect(baseline.docs.checked).toBe("completed");
+
+      const withGrants = sent.slice(0, 2);
+      const noGrants = sent.slice(2, 4);
+
+      for (const request of withGrants) {
+        expect(
+          request.tools?.map(({ function: tool }) => tool.name).toSorted()
+        ).toEqual(["needs_tool", "web_search"]);
+      }
+
+      for (const request of noGrants) {
+        expect(request.tools ?? []).toEqual([]);
+      }
+
+      for (const name of ["input", "brief-notes", "peon-frozen"]) {
+        const runId = `attached-${name}`;
+
+        const submitted = yield* host.submit(runId, granted, {
+          [name]: "not read by this step",
+        });
+
+        const record = yield* host.read(runId);
+        const requests = sent.slice(-2);
+
+        expect(submitted.docs.checked).toBe("completed");
+        expect(requests.map((request) => request.tools ?? [])).toEqual([
+          [],
+          [],
+        ]);
+        expect(requests.map((request) => request.messages)).toEqual(
+          noGrants.map((request) => request.messages)
+        );
+
+        for (const key of ["research", "verify"]) {
+          expect(record.journal).toContainEqual({
+            entry: { researchWithheld: "attached-docs" },
+            key: `research:${key}#1@0`,
+          });
+        }
+      }
+
+      expect(sent).toHaveLength(10);
+      expect(fetcher).not.toHaveBeenCalled();
+    }).pipe(Effect.provide(NodeServices.layer))
+);
 
 const researchCalls = [
   { name: "github_read", args: { repo: "a/b" } },
@@ -890,7 +1052,7 @@ it.effect(
       ) => {
         const sent = Schema.decodeUnknownSync(DeepSeekRequest)(init?.body);
         expect(
-          sent.tools.map(({ function: tool }) => tool.name).toSorted()
+          sent.tools?.map(({ function: tool }) => tool.name).toSorted()
         ).toEqual(researchGrants);
         expect(JSON.stringify(sent)).not.toContain(BRAVE_KEY);
 

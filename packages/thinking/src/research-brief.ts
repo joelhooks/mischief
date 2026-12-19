@@ -2,16 +2,17 @@ import {
   defineDoc,
   defineExtension,
   defineTool,
+  LiveDoc,
 } from "@earendil-works/pi-durable";
 import { ResearchToolName } from "@mischief/core";
 import type { ResearchTool } from "@mischief/core";
 import { Option, Schema } from "effect";
 
 import {
+  admitResearchSlot,
   budgetExhausted,
-  creditResearchCall,
   ResearchDoc,
-  spendRefusalCall,
+  spendResearchCall,
 } from "./research-budget.js";
 
 const NEEDS_TOOL = "needs_tool";
@@ -55,32 +56,39 @@ const refusalExtension = (missing: readonly ResearchTool[]) => {
       // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable tool tasks and commits use Promise callbacks.
       const admitted = await api.commit(async (tx) => {
         const state = await tx.doc(ResearchDoc, api.conversationId);
-        const spent = spendRefusalCall(state, api.taskId);
+        const live = await tx.doc(LiveDoc, api.conversationId);
+        const slot = admitResearchSlot(state, live, api.taskId);
+
+        if (slot === "stopped") {
+          return "budget";
+        }
 
         if (Option.isSome(value)) {
           const refusal = await tx.doc(ResearchRefusal, api.conversationId);
 
-          if (refusal.tool === undefined) {
-            refusal.tool = value.value.tool;
-
-            if (!spent) {
-              creditResearchCall(state);
-            }
+          if (slot === "fresh") {
+            spendResearchCall(state, true);
+            refusal.tool ??= value.value.tool;
           }
+
+          return "refused";
         }
 
-        return spent;
+        return slot === "fresh" && spendResearchCall(state)
+          ? "invalid"
+          : "budget";
       }, context);
 
-      if (Option.isNone(value)) {
+      if (admitted !== "refused") {
         return {
-          isError: admitted,
+          isError: admitted === "invalid",
           output: [
             {
               type: "text",
-              text: admitted
-                ? "Choose an ungranted research tool and give a nonempty reason up to 1024 characters."
-                : budgetExhausted.text,
+              text:
+                admitted === "invalid"
+                  ? "Choose an ungranted research tool and give a nonempty reason up to 1024 characters."
+                  : budgetExhausted.text,
             },
           ],
         };

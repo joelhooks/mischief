@@ -62333,7 +62333,7 @@ var closeOpenAsks = (runId2, open3, supersededBy) => Effect20.gen(function* clos
 import { Context as Context18, Effect as Effect21, Layer as Layer8 } from "effect";
 var Drive = class extends Context18.Service()("@mischief/core/Drive") {
   static inline = Layer8.succeed(this, {
-    stored: (_report, advance3) => advance3
+    stored: (_report, advance4) => advance4
   });
   static scheduled = (wake2) => Layer8.succeed(this, {
     stored: (report2) => wake2.pipe(Effect21.as(report2))
@@ -63273,7 +63273,26 @@ ${docText(text)}`
     };
     return thought2.receipt === void 0 ? base3 : { ...base3, receipt: thought2.receipt };
   }));
-  const think = (input) => input.post === void 0 ? recordedThink(input) : unrecordedThink(input, input.post);
+  const isResearchTool2 = Schema56.is(ResearchToolName);
+  const invokeThink = (input) => input.post === void 0 ? recordedThink(input) : unrecordedThink(input, input.post);
+  const think = (input) => Effect31.gen(function* admitResearch() {
+    const { seeded } = run2.state;
+    if (seeded?.length === 0) {
+      return yield* invokeThink(input);
+    }
+    const tools = input.agent?.tools ?? run2.plan.defaults.agent.tools ?? [];
+    const admittedTools = tools.filter((tool) => !isResearchTool2(tool) && tool !== "needs_tool");
+    if (admittedTools.length === tools.length) {
+      return yield* invokeThink(input);
+    }
+    const researchWithheld = seeded === null ? "attachment-state-unknown" : "attached-docs";
+    const key = `research:${input.key}#${visitOf(input.key)}@${epochOf()}`;
+    yield* recordJournal(key, { researchWithheld });
+    return yield* invokeThink({
+      ...input,
+      agent: { ...input.agent, tools: admittedTools }
+    });
+  });
   const callOut = (input) => Effect31.gen(function* callStep() {
     const found = yield* step(input.key, capabilityNamed(input.key, input.capability));
     const given = yield* step(input.key, capabilityInput(input.key, input));
@@ -63747,7 +63766,7 @@ ${docText(text)}`
     yield* execution.flush();
     return true;
   });
-  const advance3 = (event) => Effect31.gen(function* advanceRun() {
+  const advance4 = (event) => Effect31.gen(function* advanceRun() {
     const before = leaves(execution.view().value);
     countStarts(execution.send(event));
     run2.state = { ...run2.state, transitions: run2.state.transitions + 1 };
@@ -63825,7 +63844,7 @@ ${docText(text)}`
       if (choice.kind === "halt") {
         return yield* mark(choice.status);
       }
-      if (!(yield* advance3(choice.event))) {
+      if (!(yield* advance4(choice.event))) {
         return yield* report2;
       }
     }
@@ -64027,7 +64046,7 @@ var RunHost = class extends Context25.Service()("@mischief/core/RunHost", {
       }
       return yield* inspect(runId2);
     });
-    const advance3 = Effect33.fn("RunHost.advance")(function* advance4(runId2) {
+    const advance4 = Effect33.fn("RunHost.advance")(function* advance5(runId2) {
       const opened = yield* loadRun(runId2);
       if (opened.state.status !== "waiting-for-provider") {
         return yield* drive(runId2);
@@ -64210,10 +64229,10 @@ ${refusals.map((error) => `- ${error}`).join("\n")}`);
       };
     });
     const unit = (runId2) => withinRun(store, runId2);
-    const afterStored = (effect) => effect.pipe(Effect33.flatMap((report2) => driver.stored(report2, unit(report2.runId)(advance3(report2.runId))).pipe(Effect33.orDie)));
+    const afterStored = (effect) => effect.pipe(Effect33.flatMap((report2) => driver.stored(report2, unit(report2.runId)(advance4(report2.runId))).pipe(Effect33.orDie)));
     return {
       abort: (runId2, supersededBy, reason) => unit(runId2)(abort(runId2, supersededBy, reason)),
-      advance: (runId2) => unit(runId2)(advance3(runId2)),
+      advance: (runId2) => unit(runId2)(advance4(runId2)),
       answer: (runId2, reply2, provenance) => afterStored(unit(runId2)(answer2(runId2, reply2, provenance)).pipe(Effect33.tap(() => provenance === void 0 ? Effect33.logWarning("answerRun accepted without provenance").pipe(Effect33.annotateLogs({ provenance: "missing", runId: runId2 })) : Effect33.void))),
       deliver: (line) => afterStored(store.readMessage(line.replyTo).pipe(Effect33.flatMap((owner) => Option18.isSome(owner) ? unit(owner.value)(deliver(line)) : deliver(line)))),
       extend: (runId2, maxSteps) => afterStored(unit(runId2)(extend(runId2, maxSteps))),
@@ -65479,52 +65498,68 @@ var ResearchDoc = defineDoc({
   scope: "conversation",
   version: 1
 });
-var creditResearchCall = (state3) => {
-  state3.credited = (state3.credited ?? 0) + 1;
-};
-var spendResearchCall = (state3) => {
+var researchBudgetStopped = (state3) => (state3?.overrun ?? 0) > MAX_GRACE_CALLS;
+var spendResearchCall = (state3, terminalRefusal = false) => {
   const calls = state3.calls ?? state3.keys.length;
-  if (calls >= MAX_CALLS) {
-    return false;
-  }
-  state3.calls = calls + 1;
-  creditResearchCall(state3);
-  return true;
-};
-var spendRefusalCall = (state3, task) => {
-  if (state3.refusalCalls?.includes(task) === true) {
+  if (calls < MAX_CALLS) {
+    state3.calls = calls + 1;
     return true;
   }
-  if (!spendResearchCall(state3)) {
+  if (!terminalRefusal && !researchBudgetStopped(state3)) {
+    state3.overrun = (state3.overrun ?? 0) + 1;
+  }
+  return false;
+};
+var takeResearchReplay = (state3, key) => {
+  const remaining3 = state3.redrive?.remaining;
+  const index3 = key === void 0 ? -1 : remaining3?.indexOf(key) ?? -1;
+  if (remaining3 === void 0 || index3 === -1) {
     return false;
   }
-  state3.refusalCalls ??= [];
-  state3.refusalCalls.push(task);
+  remaining3.splice(index3, 1);
+  if ((state3.overrun ?? 0) > 0) {
+    spendResearchCall(state3);
+  }
   return true;
 };
-var researchBudgetStopped = (state3) => (state3?.overrun ?? 0) > MAX_GRACE_CALLS;
-var settleRound = (state3, assistant, results) => {
-  if (state3.lastRound !== assistant) {
-    const uncredited = Math.max(0, results - (state3.credited ?? 0));
-    const charged = (state3.calls ?? state3.keys.length) + uncredited;
-    const overrun = Math.max(0, charged - MAX_CALLS);
-    state3.calls = Math.min(MAX_CALLS, charged);
-    state3.overrun = Math.min(MAX_GRACE_CALLS + 1, (state3.overrun ?? 0) + overrun);
-    state3.lastRound = assistant;
-    state3.credited = 0;
+var advance3 = (state3, generation, before) => {
+  if (state3.round?.generation !== generation) {
+    state3.round = { generation, next: 0 };
   }
-  return researchBudgetStopped(state3);
+  while (state3.round.next < before && !researchBudgetStopped(state3)) {
+    spendResearchCall(state3);
+    state3.round.next += 1;
+  }
+  return state3.round;
+};
+var admitResearchSlot = (state3, live, task) => {
+  const generation = live.run?.taskId;
+  const index3 = live.tools?.findIndex((slot) => slot.taskId === task) ?? -1;
+  if (generation === void 0 || index3 === -1) {
+    throw new Error("The research call has no live ordered tool slot.");
+  }
+  const round = advance3(state3, generation, index3);
+  if (round.next > index3) {
+    return "recorded";
+  }
+  if (researchBudgetStopped(state3)) {
+    return "stopped";
+  }
+  round.next += 1;
+  return "fresh";
 };
 var researchBudgetBoundary = (current) => (
   // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable generation hooks use Promise callbacks.
-  async (assistant, results, api, context) => {
+  async (_assistant, _results, api, context) => {
     const conversation = await current()?.conversation(api.conversationId, context);
     if (conversation === void 0) {
       throw new Error("Cannot apply the research budget without the running Pi Durable conversation.");
     }
     const stop2 = await conversation.commit(async (tx) => {
       const state3 = await tx.doc(ResearchDoc, conversation.id);
-      return settleRound(state3, assistant, results.length);
+      const live = await tx.doc(LiveDoc, conversation.id);
+      advance3(state3, api.taskId, live.tools?.length ?? 0);
+      return researchBudgetStopped(state3);
     }, context);
     if (stop2) {
       await conversation.submit({
@@ -65577,25 +65612,28 @@ var refusalExtension = (missing) => {
       const value = decode15(args).pipe(Option24.filter(({ why }) => why.trim() !== ""));
       const admitted = await api.commit(async (tx) => {
         const state3 = await tx.doc(ResearchDoc, api.conversationId);
-        const spent = spendRefusalCall(state3, api.taskId);
+        const live = await tx.doc(LiveDoc, api.conversationId);
+        const slot = admitResearchSlot(state3, live, api.taskId);
+        if (slot === "stopped") {
+          return "budget";
+        }
         if (Option24.isSome(value)) {
           const refusal3 = await tx.doc(ResearchRefusal, api.conversationId);
-          if (refusal3.tool === void 0) {
-            refusal3.tool = value.value.tool;
-            if (!spent) {
-              creditResearchCall(state3);
-            }
+          if (slot === "fresh") {
+            spendResearchCall(state3, true);
+            refusal3.tool ??= value.value.tool;
           }
+          return "refused";
         }
-        return spent;
+        return slot === "fresh" && spendResearchCall(state3) ? "invalid" : "budget";
       }, context);
-      if (Option24.isNone(value)) {
+      if (admitted !== "refused") {
         return {
-          isError: admitted,
+          isError: admitted === "invalid",
           output: [
             {
               type: "text",
-              text: admitted ? "Choose an ungranted research tool and give a nonempty reason up to 1024 characters." : budgetExhausted.text
+              text: admitted === "invalid" ? "Choose an ungranted research tool and give a nonempty reason up to 1024 characters." : budgetExhausted.text
             }
           ]
         };
@@ -65682,6 +65720,47 @@ var canonicalArguments = (name, args) => {
   }
   return normalized;
 };
+var resultKey = (name, args) => `${name}:${JSON.stringify(args, Object.keys(args).toSorted())}`;
+var previewKey = (name, args, tools) => {
+  if (!isResearchTool(name) || !tools.has(name)) {
+    return Option25.none();
+  }
+  const normalized = canonicalArguments(name, args);
+  const decoded = Schema72.decodeUnknownOption(inputs[name], {
+    onExcessProperty: "error"
+  })(normalized);
+  return Option25.isSome(decoded) ? Option25.some(resultKey(name, decoded.value)) : Option25.none();
+};
+var limitResponse = (
+  // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable generation hooks use Promise callbacks.
+  async (message, api, context) => {
+    if (message.stopReason !== "toolUse") {
+      return;
+    }
+    const saved = await api.snapshot(ResearchDoc, api.conversationId, context);
+    const agent = await api.snapshot(AgentDoc, api.conversationId, context);
+    const tools = new Set(Array.isArray(agent?.tools) ? agent.tools : []);
+    const state3 = { ...saved ?? ResearchDoc.definition.initial() };
+    if (state3.redrive !== void 0) {
+      state3.redrive = {
+        ...state3.redrive,
+        remaining: [...state3.redrive.remaining]
+      };
+    }
+    message.content = message.content.filter((block) => {
+      if (block.type !== "toolCall") {
+        return true;
+      }
+      if (researchBudgetStopped(state3)) {
+        return false;
+      }
+      if (!takeResearchReplay(state3, Option25.getOrUndefined(previewKey(block.name, block.arguments, tools)))) {
+        spendResearchCall(state3);
+      }
+      return true;
+    });
+  }
+);
 var MAX_RESPONSE_BYTES = 144 * 1024;
 var prepareResearchRedrive = (conversation, attempt, context) => conversation.commit(
   // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable commits use Promise callbacks.
@@ -65725,22 +65804,22 @@ var registration = (name, input, execute) => {
     execute: async (args, api, context) => {
       const decoded = decode15(args);
       const admission = await api.commit(async (tx) => {
+        const state3 = await tx.doc(ResearchDoc, api.conversationId);
+        const live = await tx.doc(LiveDoc, api.conversationId);
+        if (admitResearchSlot(state3, live, api.taskId) !== "fresh") {
+          return budgetExhausted;
+        }
         const refusal3 = await tx.doc(ResearchRefusal, api.conversationId);
         if (refusal3.tool !== void 0) {
           return toolError("ResearchStopped", "The think already recorded an ungranted tool it needs.");
         }
-        const state3 = await tx.doc(ResearchDoc, api.conversationId);
-        const key = Option25.isNone(decoded) ? void 0 : `${name}:${JSON.stringify(decoded.value, Object.keys(decoded.value).toSorted())}`;
+        const key = Option25.isSome(decoded) ? resultKey(name, decoded.value) : void 0;
         const existing = key === void 0 ? -1 : state3.keys.indexOf(key);
         const resultDoc2 = resultDocs[existing];
         const saved = resultDoc2 === void 0 ? null : await tx.doc(resultDoc2, api.conversationId);
         const recorded = saved?.result;
         const result2 = recorded === null || recorded === void 0 ? toolError("Interrupted", "The earlier attempt ended before recording a result. Use another public source.") : { isError: recorded.isError, text: recorded.text };
-        const remaining3 = state3.redrive?.remaining;
-        const replay = key === void 0 ? -1 : remaining3?.indexOf(key) ?? -1;
-        if (remaining3 !== void 0 && replay !== -1 && existing !== -1) {
-          remaining3.splice(replay, 1);
-          creditResearchCall(state3);
+        if (existing !== -1 && takeResearchReplay(state3, key)) {
           return result2;
         }
         if (!spendResearchCall(state3)) {
@@ -65782,12 +65861,12 @@ var registration = (name, input, execute) => {
       ...Schema72.toJsonSchemaDocument(input).schema,
       additionalProperties: false
     },
-    prepareArguments: (args) => canonicalArguments(name, decodeArguments(args)),
+    prepareArguments: (args) => Option25.getOrThrowWith(decode15(canonicalArguments(name, decodeArguments(args))), () => new Error(`Invalid ${name} arguments. Send only the fields in the tool schema and retry.`)),
     replay: "unsafe"
   });
 };
 var researchExtension = (handlers, afterTools) => defineExtension({
-  hooks: [hook(GenerationTask, { afterTools })],
+  hooks: [hook(GenerationTask, { afterResponse: limitResponse, afterTools })],
   name: "mischief.research",
   tools: [
     registration("web_search", inputs.web_search, handlers.web_search),
@@ -85833,7 +85912,7 @@ Naming to lets it work even if your reader no longer holds the ask (pi-ratking f
       }
     }
   });
-  const advance3 = (seq) => {
+  const advance4 = (seq) => {
     storage.sql.exec(
       "INSERT INTO postbox_cursor (id, seq) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET seq = MAX(seq, excluded.seq)",
       seq
@@ -85847,7 +85926,7 @@ Naming to lets it work even if your reader no longer holds the ask (pi-ratking f
   );
   return {
     abort: aborts.abort,
-    advance: advance3,
+    advance: advance4,
     cursor,
     flushAbortNotices: aborts.flush,
     markAborted: aborts.markAborted,
@@ -91830,12 +91909,20 @@ import { DateTime as DateTime7, Option as Option68, Schema as Schema131 } from "
 // src/peon-research-http.ts
 import { Schema as Schema130 } from "effect";
 import { constVoid as constVoid4 } from "effect/Function";
-var BODY_LIMIT = 2 * 1024 * 1024;
-var TEXT_LIMIT = 64 * 1024;
-var TRUNCATED = "\n[truncated]";
 var ResearchFaultError = class extends Error {
   name = "ResearchFaultError";
 };
+var RESEARCH_URL_LIMIT = 2048;
+var checkResearchUrlSize = (target) => {
+  if (new TextEncoder().encode(target).length > RESEARCH_URL_LIMIT) {
+    throw new ResearchFaultError(
+      "Research target URLs must fit in 2048 bytes after encoding. Shorten the URL or query and retry."
+    );
+  }
+};
+var BODY_LIMIT = 2 * 1024 * 1024;
+var TEXT_LIMIT = 64 * 1024;
+var TRUNCATED = "\n[truncated]";
 var decodeChunk = Schema130.decodeUnknownSync(Schema130.Uint8Array);
 var get = async (fetcher, url, signal, headers = {}) => {
   const outbound = new Headers(headers);
@@ -92177,8 +92264,10 @@ var researchProxyFetch = (fetcher, brave = false) => (
         "The research proxy accepts only URL GET requests."
       );
     }
+    const target = input.href;
+    checkResearchUrlSize(target);
     const accept = new Headers(init.headers).get("accept");
-    const headers = new Headers({ "x-mischief-research-target": input.href });
+    const headers = new Headers({ "x-mischief-research-target": target });
     if (accept !== null) {
       headers.set("accept", accept);
     }
@@ -92224,10 +92313,12 @@ var publicHost = (host) => {
   );
 };
 var publicUrl = (input, base3) => {
-  if (input.length <= 2048 && URL.canParse(input, base3?.href)) {
+  checkResearchUrlSize(input);
+  if (URL.canParse(input, base3?.href)) {
     const url = new URL(input, base3?.href);
     if (url.protocol === "https:" && url.port === "" && !url.username && !url.password && publicHost(url.hostname)) {
       url.hash = "";
+      checkResearchUrlSize(url.href);
       return url;
     }
   }
@@ -92304,11 +92395,26 @@ var tagEnd = (html, start) => {
   remainder.lastIndex = start;
   return remainder.test(html) ? remainder.lastIndex : html.length;
 };
+var selfCloses = (html, start, end2) => {
+  if (!html.endsWith("/>", end2)) {
+    return false;
+  }
+  const attribute = /\s+|\/(?!>)|[^\s/>=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?|=/uy;
+  attribute.lastIndex = start;
+  const slash = end2 - 2;
+  while (attribute.lastIndex < slash) {
+    if (!attribute.test(html)) {
+      return false;
+    }
+  }
+  return attribute.lastIndex === slash;
+};
 var rawTextEnd = (html, name, start) => {
   const closing = new RegExp(`</${name}(?=[\\s/>])`, "giu");
   closing.lastIndex = start;
   return closing.test(html) ? tagEnd(html, closing.lastIndex) : html.length;
 };
+var skipRawText = (html, name, start, end2, hidden) => hidden.includes("svg") && selfCloses(html, start, end2) ? end2 : rawTextEnd(html, name, end2);
 var closeHidden = (hidden, name) => {
   if (!hiddenContainers.has(name)) {
     return;
@@ -92358,8 +92464,8 @@ var htmlText = (html) => {
     if (match?.groups?.close === "/") {
       closeHidden(hidden, name);
     } else if (rawTextElements.has(name)) {
-      offset = rawTextEnd(html, name, offset);
-    } else if (hiddenContainers.has(name) && !html.endsWith("/>", offset)) {
+      offset = skipRawText(html, name, tag.lastIndex, offset, hidden);
+    } else if (hiddenContainers.has(name) && !selfCloses(html, tag.lastIndex, offset)) {
       if (hidden.length === MAX_HIDDEN_DEPTH) {
         truncated2 = true;
         break;

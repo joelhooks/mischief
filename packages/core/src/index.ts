@@ -319,7 +319,15 @@ export {
   callConcurrencyLayer,
 } from "./steps/call-concurrency.js";
 
-export { StepFailed } from "./steps/step-failed.js";
+export { BudgetExhaustedRefusal, StepFailed } from "./steps/step-failed.js";
+
+export {
+  NeedsTool,
+  NeedsToolRefusal,
+  ResearchToolName,
+} from "./steps/needs-tool.js";
+
+export type { ResearchTool } from "./steps/needs-tool.js";
 
 export {
   ThinkModelUnmapped,

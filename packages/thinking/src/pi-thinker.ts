@@ -5,6 +5,7 @@ import { clampThinkingLevel } from "@earendil-works/pi-ai/models";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import {
+  createRegistry,
   defineDoc,
   Harness,
   UsageDoc,
@@ -15,6 +16,7 @@ import type {
   ConversationId,
   ConversationStreamOptions,
   EntryId,
+  Extension,
   HarnessOptions,
   HarnessSettings,
   ModelRef,
@@ -32,7 +34,9 @@ import type {
   ThinkReceipt,
 } from "@mischief/core";
 import {
+  BudgetExhaustedRefusal,
   DeclaredThinking,
+  NeedsTool,
   ProviderUnavailable,
   StepFailed,
   ThinkModelUnmapped,
@@ -59,6 +63,24 @@ import {
 import type { ProviderVerdict } from "./provider-status.js";
 import { receiptOf, requestedOf } from "./receipt.js";
 import type { ThinkDefaults } from "./receipt.js";
+import {
+  refusalExtensions,
+  refusalFor,
+  researchInstructions,
+  ResearchRefusal,
+} from "./research-brief.js";
+import {
+  MAX_CALLS,
+  ResearchDoc,
+  researchBudgetBoundary,
+  researchBudgetStopped,
+} from "./research-budget.js";
+import {
+  isResearchTool,
+  prepareResearchRedrive,
+  researchExtension,
+} from "./research-tools.js";
+import type { ResearchHandlers } from "./research-tools.js";
 
 const StepsDoc = defineDoc<{ byAddress: Record<string, ConversationId> }>({
   checkpointWhen: () => false,
@@ -75,6 +97,7 @@ export interface PiThinkerOptions {
   readonly defaults?: ThinkDefaults;
   readonly models: Models;
   readonly registry: HarnessOptions["registry"];
+  readonly research?: ResearchHandlers | undefined;
   readonly modelRefs: Readonly<Record<string, ModelRef>>;
   readonly storageFor: (runId: string) => Effect.Effect<Storage, StepFailed>;
   readonly streamFor?: (runId: string) => ConversationStreamOptions;
@@ -87,6 +110,7 @@ interface OpenRun {
   readonly harness: Harness;
   readonly fresh: boolean;
   readonly parked: Map<ConversationId, Deferred.Deferred<ReportTask>>;
+  readonly research: Extension | undefined;
 }
 
 const parkedFor = (
@@ -134,6 +158,43 @@ const pi = <A>(call: StepCall, operation: string, run: () => Promise<A>) =>
     try: run,
   });
 
+const checkResearchStop = (
+  call: StepCall,
+  conversation: Conversation,
+  harness: Harness
+) =>
+  Effect.gen(function* checkResearch() {
+    const state = yield* pi(
+      call,
+      "read research budget",
+      async () =>
+        await harness.snapshot(ResearchDoc, conversation.id, BACKGROUND_CONTEXT)
+    );
+
+    if (researchBudgetStopped(state)) {
+      return yield* new StepFailed({
+        key: call.key,
+        reason: `the model kept calling tools after using all ${MAX_CALLS} research calls. Inspect the run, then resubmit with a narrower research brief`,
+        refusal: BudgetExhaustedRefusal.make({ limit: MAX_CALLS }),
+      });
+    }
+
+    const refusal = yield* pi(
+      call,
+      "read research refusal",
+      async () =>
+        await harness.snapshot(
+          ResearchRefusal,
+          conversation.id,
+          BACKGROUND_CONTEXT
+        )
+    );
+
+    return yield* refusal?.tool === undefined
+      ? Effect.void
+      : new NeedsTool({ key: call.key, tool: refusal.tool });
+  });
+
 const addressOf = (call: StepCall) =>
   call.epoch === 0
     ? `${call.key}#${call.visit}`
@@ -177,7 +238,7 @@ const failureOf = (
 const thought = <R>(
   answered: Effect.Effect<
     Answer,
-    StepFailed | ProviderUnavailable | ThinkModelUnmapped,
+    NeedsTool | StepFailed | ProviderUnavailable | ThinkModelUnmapped,
     R
   >
 ) =>
@@ -198,6 +259,9 @@ const thought = <R>(
       tokens,
     }))
   );
+
+const unexpectedResearchRefusal = ({ key, message }: NeedsTool) =>
+  new StepFailed({ key, reason: message });
 
 const firstToken = (
   call: StepCall,
@@ -279,6 +343,26 @@ const failedMessagesOf = (
       });
 
 const thinkerOf = (options: PiThinkerOptions) => {
+  const registryFor = (research: Extension | undefined) => {
+    if (research === undefined) {
+      return options.registry;
+    }
+
+    const configured = createRegistry();
+
+    for (const extension of options.registry.snapshot().installed()) {
+      configured.install(extension);
+    }
+
+    configured.install(research);
+
+    for (const extension of refusalExtensions()) {
+      configured.install(extension);
+    }
+
+    return configured;
+  };
+
   const sentThinkingOf = (ref: ModelRef, level: ThinkingLevel) => {
     const served = options.models.getModel(ref.provider, ref.modelId);
 
@@ -337,7 +421,8 @@ const thinkerOf = (options: PiThinkerOptions) => {
   const conversationFor = (
     call: StepCall,
     harness: Harness,
-    requested: ReturnType<typeof requestedOf>
+    requested: ReturnType<typeof requestedOf>,
+    research: Extension | undefined
   ) =>
     Effect.gen(function* restore() {
       const model = yield* modelOf(call, requested);
@@ -398,19 +483,45 @@ const thinkerOf = (options: PiThinkerOptions) => {
         )
       );
 
+      const grants = requested.agent.tools ?? [];
+
+      const active =
+        requested.agent.workspace === undefined && grants.some(isResearchTool)
+          ? research
+          : undefined;
+
       yield* pi(call, "configure", async () => {
+        const refusal = active === undefined ? undefined : refusalFor(grants);
+        const extensions = active === undefined ? [] : [active];
+
+        const tools =
+          active?.tools?.filter(({ name }) => grants.includes(name)) ?? [];
+
+        if (refusal !== undefined) {
+          extensions.push(refusal);
+          tools.push(...(refusal.tools ?? []));
+        }
+
+        const config = {
+          extensions,
+          model,
+          thinkingLevel: sentThinkingOf(model, requested.thinking),
+          tools,
+        };
+
         await conversation.configure(
-          {
-            extensions: [],
-            model,
-            thinkingLevel: sentThinkingOf(model, requested.thinking),
-            tools: [],
-          },
+          active === undefined
+            ? config
+            : { ...config, instructions: researchInstructions },
           BACKGROUND_CONTEXT
         );
       });
 
-      return { conversation, created: found.created };
+      return {
+        conversation,
+        created: found.created,
+        researchEnabled: active !== undefined,
+      };
     }).pipe(Effect.withSpan("spawn.restore"));
 
   return Layer.effect(
@@ -436,7 +547,8 @@ const thinkerOf = (options: PiThinkerOptions) => {
 
       const settingsFor = (
         runId: string,
-        parked: OpenRun["parked"]
+        parked: OpenRun["parked"],
+        registry: HarnessOptions["registry"]
       ): HarnessOptions => ({
         models: options.models,
         onReport: (_error, info) => {
@@ -447,7 +559,7 @@ const thinkerOf = (options: PiThinkerOptions) => {
             );
           }
         },
-        registry: options.registry,
+        registry,
         settings:
           options.streamFor === undefined
             ? THINKER_OWNS_PROVIDER_RETRIES
@@ -464,13 +576,26 @@ const thinkerOf = (options: PiThinkerOptions) => {
       ) =>
         Effect.gen(function* openingHarness() {
           const parked: OpenRun["parked"] = new Map();
+          let activeHarness: Harness | undefined;
+
+          const research =
+            options.research === undefined
+              ? undefined
+              : researchExtension(
+                  options.research,
+                  researchBudgetBoundary(() => activeHarness)
+                );
+
+          const registry = registryFor(research);
 
           const harness = yield* pi(call, operation, async () => {
             const opened = await Harness.open(
               storage,
-              settingsFor(call.runId, parked),
+              settingsFor(call.runId, parked, registry),
               BACKGROUND_CONTEXT
             );
+
+            activeHarness = opened;
 
             const inspection = await opened.inspect(BACKGROUND_CONTEXT);
 
@@ -493,7 +618,7 @@ const thinkerOf = (options: PiThinkerOptions) => {
             return opened;
           });
 
-          return { fresh: true, harness, parked } satisfies OpenRun;
+          return { fresh: true, harness, parked, research } satisfies OpenRun;
         });
 
       const unrecordedHarness = (call: StepCall) =>
@@ -530,13 +655,36 @@ const thinkerOf = (options: PiThinkerOptions) => {
         call: StepCall,
         conversation: Conversation,
         model: ModelRef,
-        attempt: { readonly n: number; readonly fresh: boolean },
+        attempt: {
+          readonly n: number;
+          readonly fresh: boolean;
+          readonly research: Harness | undefined;
+        },
         content: string,
         seen: Deferred.Deferred<boolean>,
         retried: boolean
-      ): Effect.Effect<EntryId, StepFailed | ProviderUnavailable> =>
+      ): Effect.Effect<EntryId, StepFailed | ProviderUnavailable | NeedsTool> =>
         Effect.gen(function* submitted() {
+          const harness = attempt.research;
+
+          const checkStop =
+            harness === undefined
+              ? Effect.void
+              : checkResearchStop(call, conversation, harness);
+
+          yield* checkStop;
+
           if (attempt.fresh && attempt.n > 1) {
+            if (harness !== undefined) {
+              yield* pi(call, "prepare research redrive", async () => {
+                await prepareResearchRedrive(
+                  conversation,
+                  attempt.n,
+                  BACKGROUND_CONTEXT
+                );
+              });
+            }
+
             yield* pi(call, "reset", async () => {
               await conversation.reset(undefined, BACKGROUND_CONTEXT);
             });
@@ -570,6 +718,8 @@ const thinkerOf = (options: PiThinkerOptions) => {
             "wait",
             async () => await submission.wait(BACKGROUND_CONTEXT)
           );
+
+          yield* checkStop;
 
           if (settled.status === "done" && settled.type === "input") {
             return settled.answer;
@@ -606,7 +756,10 @@ const thinkerOf = (options: PiThinkerOptions) => {
           const outcomes: Readonly<
             Record<
               ProviderVerdict,
-              () => Effect.Effect<EntryId, StepFailed | ProviderUnavailable>
+              () => Effect.Effect<
+                EntryId,
+                StepFailed | ProviderUnavailable | NeedsTool
+              >
             >
           > = {
             fail: () =>
@@ -624,7 +777,7 @@ const thinkerOf = (options: PiThinkerOptions) => {
                     call,
                     conversation,
                     model,
-                    { fresh: true, n: attempt.n + 1 },
+                    { ...attempt, fresh: true, n: attempt.n + 1 },
                     content,
                     seen,
                     true
@@ -640,16 +793,19 @@ const thinkerOf = (options: PiThinkerOptions) => {
         call: StepCall,
         requested: ReturnType<typeof requestedOf>,
         content: string,
-        opened: Effect.Effect<OpenRun, StepFailed, R>
+        opened: Effect.Effect<OpenRun, StepFailed, R>,
+        useResearch = false
       ) =>
         Effect.gen(function* firstTurn() {
-          const { fresh, harness, parked } = yield* opened;
+          const { fresh, harness, parked, research } = yield* opened;
 
-          const { conversation, created } = yield* conversationFor(
-            call,
-            harness,
-            requested
-          );
+          const { conversation, created, researchEnabled } =
+            yield* conversationFor(
+              call,
+              harness,
+              requested,
+              useResearch ? research : undefined
+            );
 
           const model = yield* modelOf(call, requested);
 
@@ -667,6 +823,7 @@ const thinkerOf = (options: PiThinkerOptions) => {
               {
                 fresh: resumed,
                 n: resumed ? latest.attempt + 1 : latest.attempt,
+                research: researchEnabled ? harness : undefined,
               },
               content,
               watching.seen,
@@ -809,6 +966,7 @@ const thinkerOf = (options: PiThinkerOptions) => {
             `${call.question}\n\nAnswer with one JSON object and nothing else: {"choice": <one of ${JSON.stringify(call.options)}>, "confidence": <0 to 1>}.`,
             harnessFor(call)
           ).pipe(
+            Effect.catchTag("NeedsTool", unexpectedResearchRefusal),
             Effect.map(({ receipt, text, tokens, usd }) => ({
               decision: Schema.decodeUnknownOption(DecisionSchema)(
                 text.trim()
@@ -831,15 +989,29 @@ const thinkerOf = (options: PiThinkerOptions) => {
             call,
             requestedOf(call.agent, options.defaults, call.ceiling),
             call.prompt,
-            harnessFor(call)
+            harnessFor(call),
+            options.research !== undefined
           ).pipe(thought),
         thinkUnrecorded: (call) =>
-          answer(
-            call,
-            requestedOf(call.agent, options.defaults, call.ceiling),
-            call.prompt,
-            unrecordedHarness(call)
-          ).pipe(thought, Effect.scoped),
+          options.research !== undefined &&
+          call.agent.tools?.some(isResearchTool) === true
+            ? Effect.fail(
+                new StepFailed({
+                  key: call.key,
+                  reason:
+                    "Research tools require a recorded think so redrive can reuse tool results. Remove research grants from this unrecorded step, or move the public research into a separate recorded step.",
+                })
+              )
+            : answer(
+                call,
+                requestedOf(call.agent, options.defaults, call.ceiling),
+                call.prompt,
+                unrecordedHarness(call)
+              ).pipe(
+                thought,
+                Effect.catchTag("NeedsTool", unexpectedResearchRefusal),
+                Effect.scoped
+              ),
       });
     })
   );

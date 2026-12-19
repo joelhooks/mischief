@@ -296,9 +296,13 @@ it.effect(
           think({ ...call, agent: { model: "deepseek", thinking: "high" } })
         ).pipe(Effect.provide(piThinker(options)), Effect.flip);
 
-        const reason = Predicate.isTagged(failure, "StepFailed")
+        const stepReason = Predicate.isTagged(failure, "StepFailed")
           ? failure.reason
-          : (failure.error ?? failure.message);
+          : failure.message;
+
+        const reason = Predicate.isTagged(failure, "ProviderUnavailable")
+          ? (failure.error ?? failure.message)
+          : stepReason;
 
         const receipt = JSON.stringify(commits.mock.calls);
 

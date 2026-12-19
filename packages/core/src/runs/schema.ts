@@ -4,6 +4,7 @@ import { Count, PlanSchema } from "../plans/schema.js";
 import { QuestionInputSchema } from "../steps/inputs.js";
 import { ProviderCauseSchema } from "../steps/provider-unavailable.js";
 import { ThinkTotalsSchema } from "../steps/receipt.js";
+import { StepRefusal } from "../steps/step-failed.js";
 
 export const RunId = Schema.String.check(
   Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,63}$/u)
@@ -225,6 +226,7 @@ export type Question = typeof QuestionSchema.Type;
 export const FailureSchema = Schema.Struct({
   key: Schema.String,
   reason: Schema.String,
+  refusal: Schema.optionalKey(StepRefusal),
 });
 
 export type StepFailure = typeof FailureSchema.Type;

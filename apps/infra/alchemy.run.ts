@@ -1,6 +1,6 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { localState, Stack } from "alchemy";
-import { Config, Effect, FileSystem, Path } from "effect";
+import { Config, Effect, FileSystem, Option, Path, Redacted } from "effect";
 
 import { callersFromConfig } from "./callers.ts";
 import { peonVars } from "./peon-config.ts";
@@ -16,6 +16,29 @@ export const cloudflare = Stack(
 
     const { callers, did, mailReach, peonGrants } = yield* callersFromConfig;
     const peons = yield* peonVars;
+
+    const research = yield* Config.Literals(
+      ["on", "off"],
+      "MISCHIEF_PEON_TOOLS"
+    ).pipe(Config.withDefault("off"));
+
+    const github =
+      research === "on"
+        ? yield* Config.option(Config.Redacted("MISCHIEF_GITHUB_READ_TOKEN"))
+        : Option.none();
+
+    const researchBindings =
+      research === "on"
+        ? {
+            MISCHIEF_PEON_TOOLS: research,
+            MISCHIEF_BRAVE_KEY: Config.Redacted("MISCHIEF_BRAVE_KEY"),
+          }
+        : {};
+
+    const githubBinding =
+      Option.isSome(github) && Redacted.value(github.value).trim() !== ""
+        ? { MISCHIEF_GITHUB_READ_TOKEN: github.value }
+        : {};
 
     const script = yield* fs.readFileString(
       path.resolve(import.meta.dirname, "../worker/dist/worker.js")
@@ -35,10 +58,15 @@ export const cloudflare = Stack(
 
     const worker = yield* Cloudflare.Worker("mischief", {
       bundle: false,
-      compatibility: { date: "2026-09-01", flags: [] },
+      compatibility: {
+        date: "2026-09-01",
+        flags: research === "on" ? ["global_fetch_strictly_public"] : [],
+      },
       env: {
         ...peons,
         ...peonKey,
+        ...researchBindings,
+        ...githubBinding,
         CALLER_THINKS: Cloudflare.DurableObject("CALLER_THINKS", {
           className: "CallerThinks",
         }),

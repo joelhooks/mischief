@@ -322,6 +322,14 @@ export {
 export { StepFailed } from "./steps/step-failed.js";
 
 export {
+  NeedsTool,
+  NeedsToolRefusal,
+  ResearchToolName,
+} from "./steps/needs-tool.js";
+
+export type { ResearchTool } from "./steps/needs-tool.js";
+
+export {
   ThinkModelUnmapped,
   unmappedReason,
 } from "./steps/think-model-unmapped.js";

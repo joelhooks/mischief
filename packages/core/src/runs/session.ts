@@ -64,6 +64,7 @@ import {
   whyDocName,
 } from "../steps/judge.js";
 import { Mail, SealedSchema } from "../steps/mail.js";
+import { NeedsToolRefusal } from "../steps/needs-tool.js";
 import { Operator } from "../steps/operator.js";
 import { ProviderUnavailable } from "../steps/provider-unavailable.js";
 import { thinkLine, thinkTotals } from "../steps/receipt.js";
@@ -144,6 +145,7 @@ const decodeFailure = Schema.decodeUnknownOption(
   Schema.Struct({
     error: Schema.String,
     reason: Schema.optionalKey(Schema.String),
+    refusal: Schema.optionalKey(NeedsToolRefusal),
   })
 );
 
@@ -219,7 +221,11 @@ export const reportOf = (runId: string, plan: Plan, state: RunState) =>
     const failures = journal.flatMap(([key, entry]) =>
       Option.match(decodeFailure(entry), {
         onNone: () => [],
-        onSome: (failure) => [{ key, reason: reasonOf(failure) }],
+        onSome: (failure) => [
+          failure.refusal === undefined
+            ? { key, reason: reasonOf(failure) }
+            : { key, reason: reasonOf(failure), refusal: failure.refusal },
+        ],
       })
     );
 
@@ -410,7 +416,12 @@ export const driveSession = (
         const { failure } = outcome;
 
         if (isStepFailed(failure)) {
-          const entry = { error: `${key} failed`, reason: failure.reason };
+          const base = { error: `${key} failed`, reason: failure.reason };
+
+          const entry =
+            failure.refusal === undefined
+              ? base
+              : { ...base, refusal: failure.refusal };
 
           journal.set(key, entry);
           yield* store.writeJournal(runId, key, entry);
@@ -660,6 +671,15 @@ export const driveSession = (
                   visit: visitOf(input.key),
                 })
               )
+            ),
+            Effect.catchTag(
+              "NeedsTool",
+              (refusal) =>
+                new StepFailed({
+                  key: input.key,
+                  reason: refusal.message,
+                  refusal: NeedsToolRefusal.make({ tool: refusal.tool }),
+                })
             ),
             Effect.tap(({ receipt }) => observed(input.key, receipt))
           )
@@ -1251,14 +1271,26 @@ export const driveSession = (
         const stepKey = stepKeyOf(actor.address);
 
         const work = Effect.tryPromise({
-          catch: (cause) =>
-            cause instanceof VerdictDeferred ||
-            Schema.is(ProviderUnavailable)(cause)
-              ? cause
-              : failed(
-                  key,
-                  isStepFailed(cause) ? cause.reason : `${key} failed`
-                ),
+          catch: (cause) => {
+            if (
+              cause instanceof VerdictDeferred ||
+              Schema.is(ProviderUnavailable)(cause)
+            ) {
+              return cause;
+            }
+
+            if (!isStepFailed(cause)) {
+              return failed(key, `${key} failed`);
+            }
+
+            const base = { key, reason: cause.reason };
+
+            return new StepFailed(
+              cause.refusal === undefined
+                ? base
+                : { ...base, refusal: cause.refusal }
+            );
+          },
           // oxlint-disable-next-line typescript/promise-function-async -- xstate hands the step body over as a Promise factory.
           try: () => {
             visits.set(stepKeyOf(actor.address), visit);

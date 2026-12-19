@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect";
 
 import { Count, PlanSchema } from "../plans/schema.js";
 import { QuestionInputSchema } from "../steps/inputs.js";
+import { NeedsToolRefusal } from "../steps/needs-tool.js";
 import { ProviderCauseSchema } from "../steps/provider-unavailable.js";
 import { ThinkTotalsSchema } from "../steps/receipt.js";
 
@@ -225,6 +226,7 @@ export type Question = typeof QuestionSchema.Type;
 export const FailureSchema = Schema.Struct({
   key: Schema.String,
   reason: Schema.String,
+  refusal: Schema.optionalKey(NeedsToolRefusal),
 });
 
 export type StepFailure = typeof FailureSchema.Type;

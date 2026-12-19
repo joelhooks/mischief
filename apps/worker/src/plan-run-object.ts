@@ -64,6 +64,7 @@ import {
 import { reachableMail } from "./mail-reach.js";
 import type { Peon } from "./peon-object.js";
 import type { PeonTemplates } from "./peon-registry.js";
+import { peonResearch } from "./peon-research.js";
 import {
   OBJECT_HEADER,
   objectOf,
@@ -94,6 +95,9 @@ export interface Env {
   readonly PEON: DurableObjectNamespace<Peon>;
   readonly PEON_TEMPLATES: DurableObjectNamespace<PeonTemplates>;
   readonly MISCHIEF_PEON_BOXES?: string;
+  readonly MISCHIEF_PEON_TOOLS?: string;
+  readonly MISCHIEF_BRAVE_KEY?: string;
+  readonly MISCHIEF_GITHUB_READ_TOKEN?: string;
   readonly MISCHIEF_BOX_URL?: string;
   readonly MISCHIEF_BOX_KEY?: string;
   readonly MISCHIEF_BOX_LINK?: string;
@@ -142,8 +146,10 @@ const thinkerFor = (
   storageFor: Parameters<typeof fauxThinkerOptions>[0],
   goFetch: typeof globalThis.fetch | undefined
 ) => {
+  const research = peonResearch(env);
+
   if (env.MISCHIEF_MODEL === "faux") {
-    return piThinker(fauxThinkerOptions(storageFor));
+    return piThinker({ ...fauxThinkerOptions(storageFor), research });
   }
 
   const key = env.MISCHIEF_CLIPROXY_KEY ?? "";
@@ -155,8 +161,8 @@ const thinkerFor = (
   );
 
   return env.MISCHIEF_MODEL === "cliproxy" && key !== "" && baseUrl !== ""
-    ? piThinker(
-        gatewayThinkerOptions(storageFor, {
+    ? piThinker({
+        ...gatewayThinkerOptions(storageFor, {
           apiKey: Redacted.make(key),
           baseUrl,
           deepseekGo:
@@ -174,8 +180,9 @@ const thinkerFor = (
                   env.MISCHIEF_WORKSPACE_BRIDGE_KEY
                 )
               : undefined,
-        })
-      )
+        }),
+        research,
+      })
     : Thinker.unwired;
 };
 

@@ -2,6 +2,7 @@ import { Context, Effect, Layer } from "effect";
 import type { Option, Schema } from "effect";
 
 import type { AgentConfig, Envelope } from "../plans/schema.js";
+import type { NeedsTool } from "./needs-tool.js";
 import type { ProviderUnavailable } from "./provider-unavailable.js";
 import type { ThinkReceipt } from "./receipt.js";
 import { StepFailed } from "./step-failed.js";
@@ -52,7 +53,7 @@ export class Thinker extends Context.Service<
     readonly abort?: (call: StepCall) => Effect.Effect<void, StepFailed>;
     readonly think: (
       call: ThinkCall
-    ) => Effect.Effect<Thought, StepFailed | ProviderUnavailable>;
+    ) => Effect.Effect<Thought, StepFailed | ProviderUnavailable | NeedsTool>;
     readonly thinkUnrecorded?: (
       call: ThinkCall
     ) => Effect.Effect<Thought, StepFailed | ProviderUnavailable>;

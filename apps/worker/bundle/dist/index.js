@@ -91879,6 +91879,11 @@ var RateLimited = Schema131.TaggedStruct("RateLimited", {
   resetAt: Schema131.optionalKey(Schema131.String),
   retryAfterSeconds: Schema131.optionalKey(Schema131.Int)
 });
+var GitHubErrorMessage = Schema131.fromJsonString(
+  Schema131.Struct({ message: Schema131.String })
+);
+var decodeGitHubErrorMessage = Schema131.decodeOption(GitHubErrorMessage);
+var ERROR_BODY_LIMIT = 8 * 1024;
 var GitHubError = Schema131.TaggedStruct("GitHubError", {
   authenticated: Schema131.Boolean,
   message: Schema131.String,
@@ -91898,31 +91903,46 @@ var resetTimeOf = (reset, retry) => {
   }
   return retry !== null && !/^\d+$/u.test(retry) ? DateTime7.make(retry) : Option68.none();
 };
-var rateLimit = (response, authenticated) => {
-  const reset = response.headers.get("x-ratelimit-reset");
-  const retry = response.headers.get("retry-after");
-  if (response.status !== 429 && (response.status !== 403 || response.headers.get("x-ratelimit-remaining") !== "0" && retry === null)) {
-    return void 0;
-  }
-  discard(response);
+var rateLimit = (headers, authenticated, primaryQuotaUsed) => {
+  const reset = primaryQuotaUsed ? headers.get("x-ratelimit-reset") : null;
+  const retry = headers.get("retry-after");
   const resetAt = Option68.map(
     resetTimeOf(reset, retry),
     (time) => DateTime7.formatIso(time)
   );
   const base3 = {
     authenticated,
-    message: "GitHub limited this request. Wait for the reset or use another public source."
+    message: "GitHub limited this request. Wait before retrying, or use another public source."
   };
   const timed = Option68.isSome(resetAt) ? { ...base3, resetAt: resetAt.value } : base3;
   const fields = retry !== null && /^\d{1,8}$/u.test(retry) ? { ...timed, retryAfterSeconds: Number(retry) } : timed;
   return { body: RateLimited.make(fields), isError: true };
 };
-var githubError = (response, authenticated) => {
-  const limited2 = rateLimit(response, authenticated);
-  if (limited2 !== void 0) {
-    return limited2;
+var isSecondaryLimit = async (response) => {
+  const { text, truncated: truncated2 } = await readText(response, ERROR_BODY_LIMIT);
+  if (truncated2) {
+    return false;
   }
-  discard(response);
+  const decoded = decodeGitHubErrorMessage(text);
+  return Option68.exists(
+    decoded,
+    ({ message }) => /\b(?:secondary rate limit|abuse)\b/iu.test(message)
+  );
+};
+var githubError = async (response, authenticated) => {
+  const { headers, status } = response;
+  const primaryQuotaUsed = headers.get("x-ratelimit-remaining") === "0";
+  if (status === 429 || status === 403 && (primaryQuotaUsed || headers.has("retry-after"))) {
+    discard(response);
+    return rateLimit(headers, authenticated, primaryQuotaUsed);
+  }
+  if (status === 403) {
+    if (await isSecondaryLimit(response)) {
+      return rateLimit(headers, authenticated, false);
+    }
+  } else {
+    discard(response);
+  }
   return {
     body: GitHubError.make({
       authenticated,
@@ -91951,7 +91971,7 @@ var githubResearch = (fetcher, token, clean2) => {
       false
     );
     if (!response.ok) {
-      return githubError(response, false);
+      return await githubError(response, false);
     }
     await decodeJson2(GitHubRepo, response);
     return null;
@@ -91968,7 +91988,7 @@ var githubResearch = (fetcher, token, clean2) => {
       return void 0;
     }
     if (!response.ok) {
-      return githubError(response, false);
+      return await githubError(response, false);
     }
     const { text, truncated: truncated2 } = await readText(response);
     return {
@@ -91992,7 +92012,7 @@ var githubResearch = (fetcher, token, clean2) => {
       false
     );
     if (!commit.ok) {
-      return { error: githubError(commit, false) };
+      return { error: await githubError(commit, false) };
     }
     const { sha: sha2 } = await decodeJson2(GitHubCommit, commit);
     return { resolved: sha2 };
@@ -92030,7 +92050,7 @@ var githubResearch = (fetcher, token, clean2) => {
       }
       const response = await apiGet(url, signal);
       if (!response.ok) {
-        return githubError(response, authenticated);
+        return await githubError(response, authenticated);
       }
       const content = await decodeJson2(GitHubContent, response);
       if (!("type" in content)) {
@@ -92095,7 +92115,7 @@ var githubResearch = (fetcher, token, clean2) => {
       url.searchParams.set("per_page", String(PAGE_SIZE));
       const response = await apiGet(url, signal);
       if (!response.ok) {
-        return githubError(response, authenticated);
+        return await githubError(response, authenticated);
       }
       const { items } = await decodeJson2(SearchResults, response);
       const decodeItem = Schema131.decodeUnknownSync(SearchItem);
@@ -92232,6 +92252,7 @@ var decodeEntity = (whole, entity) => {
 };
 var rawTextElements = /* @__PURE__ */ new Set(["script", "style", "noscript"]);
 var hiddenContainers = /* @__PURE__ */ new Set(["head", "svg", "template"]);
+var MAX_HIDDEN_DEPTH = 256;
 var tagEnd = (html, start) => {
   const remainder = /(?:[^>"']|"[^"]*"|'[^']*')*>/uy;
   remainder.lastIndex = start;
@@ -92242,11 +92263,21 @@ var rawTextEnd = (html, name, start) => {
   closing.lastIndex = start;
   return closing.test(html) ? tagEnd(html, closing.lastIndex) : html.length;
 };
+var closeHidden = (hidden, name) => {
+  if (!hiddenContainers.has(name)) {
+    return;
+  }
+  const index3 = hidden.lastIndexOf(name);
+  if (index3 !== -1) {
+    hidden.length = index3;
+  }
+};
 var htmlText = (html) => {
   const tag = /<(?<close>\/?)(?<name>[a-z][\w:-]*)(?=[\s/>])/iuy;
   const hidden = [];
   const output = [];
   let offset = 0;
+  let truncated2 = false;
   while (offset < html.length) {
     const next = html.indexOf("<", offset);
     const end2 = next === -1 ? html.length : next;
@@ -92274,21 +92305,23 @@ var htmlText = (html) => {
     }
     offset = tagEnd(html, tag.lastIndex);
     if (match?.groups?.close === "/") {
-      const index3 = hidden.lastIndexOf(name);
-      if (index3 !== -1) {
-        hidden.length = index3;
-      }
+      closeHidden(hidden, name);
     } else if (rawTextElements.has(name)) {
       offset = rawTextEnd(html, name, offset);
     } else if (hiddenContainers.has(name)) {
+      if (hidden.length === MAX_HIDDEN_DEPTH) {
+        truncated2 = true;
+        break;
+      }
       hidden.push(name);
     }
     output.push(" ");
   }
-  return output.join("").replaceAll(
+  const text = output.join("").replaceAll(
     /&(?<entity>amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[\da-f]{1,6});/giu,
     decodeEntity
   ).replaceAll(/\s+/gu, " ").trim();
+  return { text, truncated: truncated2 };
 };
 var fetchPublic = async (fetcher, url, signal, clean2, redirectsLeft) => {
   await publicResolution(fetcher, url.hostname, signal);
@@ -92318,8 +92351,11 @@ var fetchPublic = async (fetcher, url, signal, clean2, redirectsLeft) => {
     return { ...final, text: "", truncated: false };
   }
   const { text, truncated: truncated2 } = await readText(response);
-  const extracted = media === "text/html" || media === "application/xhtml+xml" ? htmlText(text) : text;
-  return { ...final, ...cappedText(clean2(extracted), truncated2) };
+  const extracted = media === "text/html" || media === "application/xhtml+xml" ? htmlText(text) : { text, truncated: false };
+  return {
+    ...final,
+    ...cappedText(clean2(extracted.text), truncated2 || extracted.truncated)
+  };
 };
 var webFetch = async (fetcher, input, signal, clean2) => await fetchPublic(fetcher, publicUrl(input), signal, clean2, MAX_REDIRECTS);
 

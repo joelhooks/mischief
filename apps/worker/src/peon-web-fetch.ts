@@ -171,6 +171,8 @@ const rawTextElements = new Set(["script", "style", "noscript"]);
 
 const hiddenContainers = new Set(["head", "svg", "template"]);
 
+const MAX_HIDDEN_DEPTH = 256;
+
 const tagEnd = (html: string, start: number) => {
   const remainder = /(?:[^>"']|"[^"]*"|'[^']*')*>/uy;
   remainder.lastIndex = start;
@@ -185,11 +187,24 @@ const rawTextEnd = (html: string, name: string, start: number) => {
   return closing.test(html) ? tagEnd(html, closing.lastIndex) : html.length;
 };
 
+const closeHidden = (hidden: string[], name: string) => {
+  if (!hiddenContainers.has(name)) {
+    return;
+  }
+
+  const index = hidden.lastIndexOf(name);
+
+  if (index !== -1) {
+    hidden.length = index;
+  }
+};
+
 const htmlText = (html: string) => {
   const tag = /<(?<close>\/?)(?<name>[a-z][\w:-]*)(?=[\s/>])/iuy;
   const hidden: string[] = [];
   const output: string[] = [];
   let offset = 0;
+  let truncated = false;
 
   while (offset < html.length) {
     const next = html.indexOf("<", offset);
@@ -227,21 +242,22 @@ const htmlText = (html: string) => {
     offset = tagEnd(html, tag.lastIndex);
 
     if (match?.groups?.close === "/") {
-      const index = hidden.lastIndexOf(name);
-
-      if (index !== -1) {
-        hidden.length = index;
-      }
+      closeHidden(hidden, name);
     } else if (rawTextElements.has(name)) {
       offset = rawTextEnd(html, name, offset);
     } else if (hiddenContainers.has(name)) {
+      if (hidden.length === MAX_HIDDEN_DEPTH) {
+        truncated = true;
+        break;
+      }
+
       hidden.push(name);
     }
 
     output.push(" ");
   }
 
-  return output
+  const text = output
     .join("")
     .replaceAll(
       /&(?<entity>amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[\da-f]{1,6});/giu,
@@ -249,6 +265,8 @@ const htmlText = (html: string) => {
     )
     .replaceAll(/\s+/gu, " ")
     .trim();
+
+  return { text, truncated };
 };
 
 interface FetchedPage {
@@ -316,9 +334,12 @@ const fetchPublic = async (
   const extracted =
     media === "text/html" || media === "application/xhtml+xml"
       ? htmlText(text)
-      : text;
+      : { text, truncated: false };
 
-  return { ...final, ...cappedText(clean(extracted), truncated) };
+  return {
+    ...final,
+    ...cappedText(clean(extracted.text), truncated || extracted.truncated),
+  };
 };
 
 // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.

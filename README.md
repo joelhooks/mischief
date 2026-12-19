@@ -16,7 +16,7 @@ Early, and dogfooded daily. Today a run executes from the CLI with a file store:
 
 Recorded, non-workspace thinks can use public research tools when the Worker has `MISCHIEF_PEON_TOOLS=on` and the plan grants each tool in both `AgentConfig.tools` and `Envelope.tools`. The flag defaults off. Steps with no research grants get the same prompt and tool list as before. When a research grant is missing from a partial tool set, the model can call `needs_tool` to stop the step with a structured refusal. Prompt and answer text are not scanned for refusals.
 
-Each research call has a 10-second network deadline. Text extraction and serialization run locally after the fetch on bounded data. The Worker reads at most 2 MiB before extraction and caps returned page text at 64 KiB.
+Each research call has a 10-second network deadline. Text extraction and serialization run locally after the fetch on bounded data. The Worker reads at most 2 MiB before extraction and caps returned page text at 64 KiB. If HTML nests more than 256 hidden elements, extraction stops there and marks the text as truncated.
 
 Public-edge deployment is the primary network fence for `web_fetch`: the Worker has no route to the fleet's private networks. Hostname checks and public DNS checks before each request and redirect add another layer. They do not pin the platform's connection to the checked DNS answer. Rebinding can change the address the platform sees, but cannot add a route from the Worker to a network it could not otherwise reach. Do not enable these tools on a host with private network egress.
 

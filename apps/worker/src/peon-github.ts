@@ -79,6 +79,14 @@ const RateLimited = Schema.TaggedStruct("RateLimited", {
   retryAfterSeconds: Schema.optionalKey(Schema.Int),
 });
 
+const GitHubErrorMessage = Schema.fromJsonString(
+  Schema.Struct({ message: Schema.String })
+);
+
+const decodeGitHubErrorMessage = Schema.decodeOption(GitHubErrorMessage);
+
+const ERROR_BODY_LIMIT = 8 * 1024;
+
 const GitHubError = Schema.TaggedStruct("GitHubError", {
   authenticated: Schema.Boolean,
   message: Schema.String,
@@ -106,21 +114,12 @@ const resetTimeOf = (reset: string | null, retry: string | null) => {
 };
 
 const rateLimit = (
-  response: Response,
-  authenticated: boolean
-): ResearchResponse | undefined => {
-  const reset = response.headers.get("x-ratelimit-reset");
-  const retry = response.headers.get("retry-after");
-
-  if (
-    response.status !== 429 &&
-    (response.status !== 403 ||
-      (response.headers.get("x-ratelimit-remaining") !== "0" && retry === null))
-  ) {
-    return undefined;
-  }
-
-  discard(response);
+  headers: Headers,
+  authenticated: boolean,
+  primaryQuotaUsed: boolean
+): ResearchResponse => {
+  const reset = primaryQuotaUsed ? headers.get("x-ratelimit-reset") : null;
+  const retry = headers.get("retry-after");
 
   const resetAt = Option.map(resetTimeOf(reset, retry), (time) =>
     DateTime.formatIso(time)
@@ -129,7 +128,7 @@ const rateLimit = (
   const base = {
     authenticated,
     message:
-      "GitHub limited this request. Wait for the reset or use another public source.",
+      "GitHub limited this request. Wait before retrying, or use another public source.",
   };
 
   const timed = Option.isSome(resetAt)
@@ -144,17 +143,45 @@ const rateLimit = (
   return { body: RateLimited.make(fields), isError: true };
 };
 
-const githubError = (
-  response: Response,
-  authenticated: boolean
-): ResearchResponse => {
-  const limited = rateLimit(response, authenticated);
+// @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
+const isSecondaryLimit = async (response: Response) => {
+  const { text, truncated } = await readText(response, ERROR_BODY_LIMIT);
 
-  if (limited !== undefined) {
-    return limited;
+  if (truncated) {
+    return false;
   }
 
-  discard(response);
+  const decoded = decodeGitHubErrorMessage(text);
+
+  return Option.exists(decoded, ({ message }) =>
+    /\b(?:secondary rate limit|abuse)\b/iu.test(message)
+  );
+};
+
+// @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
+const githubError = async (
+  response: Response,
+  authenticated: boolean
+): Promise<ResearchResponse> => {
+  const { headers, status } = response;
+  const primaryQuotaUsed = headers.get("x-ratelimit-remaining") === "0";
+
+  if (
+    status === 429 ||
+    (status === 403 && (primaryQuotaUsed || headers.has("retry-after")))
+  ) {
+    discard(response);
+
+    return rateLimit(headers, authenticated, primaryQuotaUsed);
+  }
+
+  if (status === 403) {
+    if (await isSecondaryLimit(response)) {
+      return rateLimit(headers, authenticated, false);
+    }
+  } else {
+    discard(response);
+  }
 
   return {
     body: GitHubError.make({
@@ -201,7 +228,7 @@ export const githubResearch = (
     );
 
     if (!response.ok) {
-      return githubError(response, false);
+      return await githubError(response, false);
     }
 
     await decodeJson(GitHubRepo, response);
@@ -232,7 +259,7 @@ export const githubResearch = (
     }
 
     if (!response.ok) {
-      return githubError(response, false);
+      return await githubError(response, false);
     }
 
     const { text, truncated } = await readText(response);
@@ -269,7 +296,7 @@ export const githubResearch = (
     );
 
     if (!commit.ok) {
-      return { error: githubError(commit, false) };
+      return { error: await githubError(commit, false) };
     }
 
     const { sha } = await decodeJson(GitHubCommit, commit);
@@ -319,7 +346,7 @@ export const githubResearch = (
       const response = await apiGet(url, signal);
 
       if (!response.ok) {
-        return githubError(response, authenticated);
+        return await githubError(response, authenticated);
       }
 
       const content = await decodeJson(GitHubContent, response);
@@ -401,7 +428,7 @@ export const githubResearch = (
       const response = await apiGet(url, signal);
 
       if (!response.ok) {
-        return githubError(response, authenticated);
+        return await githubError(response, authenticated);
       }
 
       const { items } = await decodeJson(SearchResults, response);

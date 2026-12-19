@@ -371,6 +371,29 @@ it("follows a public redirect without credentials and extracts only text", async
   }
 });
 
+it.each([
+  { depth: 256, text: "Visible After", truncated: false },
+  { depth: 257, text: "Visible\n[truncated]", truncated: true },
+])(
+  "bounds hidden HTML at depth $depth with incidental unmatched closing tags",
+  // @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
+  async ({ depth, text, truncated }) => {
+    const markup = `<p>Visible</p>${"<template>".repeat(256)}${"</svg>".repeat(128)}${"<template>".repeat(depth - 256)}Hidden${"</template>".repeat(depth)}<p>After</p>`;
+
+    const fetcher = fixture((url) =>
+      url.origin === PUBLIC
+        ? new Response(markup, { headers: { "content-type": "text/html" } })
+        : dns(url)
+    );
+
+    const started = performance.now();
+    const result = await toolsFor(fetcher).web_fetch({ url: PUBLIC }, signal());
+
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(result.body).toMatchObject({ text, truncated });
+  }
+);
+
 // @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
 it("caps source bytes before extraction and caps returned UTF-8 with a marker", async () => {
   const encoder = new TextEncoder();
@@ -595,7 +618,60 @@ it("searches anonymously and reports throttling without echoing a provider body"
     },
     isError: true,
   });
+  expect(JSON.stringify(limited.body)).not.toContain(GITHUB_TOKEN);
 });
+
+it.each([
+  {
+    message: "You have exceeded a secondary rate limit.",
+    status: 403,
+    tag: "RateLimited",
+  },
+  {
+    message: "This request has triggered abuse detection.",
+    status: 403,
+    tag: "RateLimited",
+  },
+  {
+    message: "Resource not accessible by integration.",
+    status: 403,
+    tag: "GitHubError",
+  },
+  { message: "Too many requests.", status: 429, tag: "RateLimited" },
+])(
+  "classifies a GitHub $status with quota remaining as $tag for '$message'",
+  // @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
+  async ({ message, status, tag }) => {
+    const fetcher = fixture(() =>
+      Response.json(
+        {
+          message: `${message} ${GITHUB_TOKEN}`,
+          documentation_url: "https://docs.github.com/about-abuse",
+        },
+        {
+          headers: {
+            "x-ratelimit-remaining": "12",
+            "x-ratelimit-reset": "1800000000",
+          },
+          status,
+        }
+      )
+    );
+
+    const result = await toolsFor(fetcher).github_search(
+      { kind: "repos", query: "example" },
+      signal()
+    );
+
+    expect(result).toMatchObject({
+      body: { _tag: tag, authenticated: false },
+      isError: true,
+    });
+    expect(result.body).not.toHaveProperty("resetAt");
+    expect(result.body).not.toHaveProperty("retryAfterSeconds");
+    expect(JSON.stringify(result.body)).not.toContain(GITHUB_TOKEN);
+  }
+);
 
 // @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
 it("uses the token only on the GitHub API, refuses redirect targets, and redacts echoed credentials", async () => {

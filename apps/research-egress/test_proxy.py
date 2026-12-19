@@ -67,6 +67,18 @@ class ProxyTest(unittest.TestCase):
             self.assertNotIn('X-Subscription-Token', upstream.request.call_args.kwargs['headers'])
             connect.assert_called_once_with('example.com', PUBLIC)
 
+    def test_brave_snippet_keeps_authorization_on_its_own_line_for_worker_redaction(self):
+        fragmented_key = '\x07'.join(KEY)
+        description = f'Public word\nAuthorization: Bearer fixture-echo\r\nX-Subscription-Token: {fragmented_key}'
+        source = json.dumps({'web': {'results': [{'title': 'Public title', 'description': description,
+                                                  'url': 'https://example.com/'}]}}).encode()
+        connect, _ = fixture(body=source)
+        target = f'https://{proxy.BRAVE}{proxy.BRAVE_PATH}?q=fixture&count=1'
+        with patch.object(proxy, 'read_key', return_value=KEY):
+            _, _, body = proxy.fetch(target, 'application/json', 'brave', lambda _: [PUBLIC], connect)
+        snippet = json.loads(body)['web']['results'][0]['description']
+        self.assertEqual(snippet, 'Public word\nAuthorization: Bearer fixture-echo\r\nX-Subscription-Token: [redacted]')
+
     def test_reads_the_service_credential_each_brave_request_and_only_reports_match(self):
         target = f'https://{proxy.BRAVE}{proxy.BRAVE_PATH}?q=fixture&count=1'
         with tempfile.TemporaryDirectory(prefix='mischief-creds-') as directory:
@@ -108,10 +120,19 @@ class ProxyTest(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises(proxy.Refused):
                 proxy.destination(raw)
 
+    def test_relay_range_is_never_dialed_even_with_a_global_classification(self):
+        connect, _ = fixture()
+        with patch.object(ipaddress.IPv4Address, 'is_global', True):
+            for raw in ('192.88.99.0', '192.88.99.2', '192.88.99.255'):
+                with self.subTest(address=raw), self.assertRaises(proxy.Refused):
+                    proxy.fetch('https://fixture.example/', None, None, lambda _: [ipaddress.ip_address(raw)], connect)
+        connect.assert_not_called()
+
     def test_dns_over_varlink_uses_one_answer_set_for_connect_and_rejects_private_answers(self):
         for address in ('93.184.216.34', '127.0.0.1', '10.78.0.1', '172.16.0.1', '100.64.0.1',
                         '169.254.169.254', '::ffff:127.0.0.1', '64:ff9b::7f00:1', 'fec0::1', 'feff:ffff::1',
-                        '192.0.2.1', '2001:db8::1'):
+                        '192.0.0.8', '192.0.2.1', '192.88.99.2', '198.51.100.1', '203.0.113.1',
+                        '100::1', '100:0:0:1::1', '2001:2::1', '2001:db8::1', '3fff::1', '5f00::1'):
             with self.subTest(address=address), tempfile.TemporaryDirectory(prefix='mischief-dns-') as directory:
                 path = str(Path(directory) / 'resolve.sock')
                 ip = ipaddress.ip_address(address)

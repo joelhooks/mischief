@@ -99,7 +99,7 @@ it("does not read the key bindings with the flag absent or off", () => {
 });
 
 // @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
-it("bounds Brave results and only returns sanitized source fields", async () => {
+it("bounds Brave results and redacts an Authorization line after a public word", async () => {
   const fetcher = fixture((url) => {
     expect(url.origin + url.pathname).toBe(
       "https://api.search.brave.com/res/v1/web/search"
@@ -110,7 +110,8 @@ it("bounds Brave results and only returns sanitized source fields", async () => 
     return Response.json({
       web: {
         results: Array.from({ length: 12 }, () => ({
-          description: "ghp_fixture123\u0007\nAuthorization: fixture-echo",
+          description:
+            "ghp_fixture123 Public word\u0007\nAuthorization: Bearer fixture-echo\r\nX-Subscription-Token: [redacted]",
           title: "Public result",
           url: PUBLIC,
         })),
@@ -125,7 +126,7 @@ it("bounds Brave results and only returns sanitized source fields", async () => 
 
   expect(result.body).toEqual({
     results: Array.from({ length: 10 }, () => ({
-      snippet: "[redacted]\n[redacted]",
+      snippet: "[redacted] Public word\n[redacted]\r\n[redacted]",
       title: "Public result",
       url: PUBLIC,
     })),

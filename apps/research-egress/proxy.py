@@ -26,11 +26,14 @@ BRAVE = 'api.search.brave.com'
 BRAVE_PATH = '/res/v1/web/search'
 HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
 PRIVATE_SUFFIXES = ('.localhost', '.local', '.internal', '.lan', '.ts.net', '.home.arpa', '.onion')
-SITE_LOCAL = ipaddress.ip_network('fec0::/10')
-TRANSITION = tuple(map(ipaddress.ip_network, ('64:ff9b::/96', '64:ff9b:1::/48', '2002::/16', '2001::/32')))
+SPECIAL_USE = tuple(map(ipaddress.ip_network, (
+    '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '198.51.100.0/24', '203.0.113.0/24',
+    '64:ff9b::/96', '64:ff9b:1::/48', '100::/64', '100:0:0:1::/64', '2001::/23', '2001:db8::/32',
+    '2002::/16', '3fff::/20', '5f00::/16', 'fec0::/10',
+)))
 ACCEPT = {'application/json', 'application/dns-json', 'application/vnd.github+json'}
 RESPONSE_HEADERS = ('content-type', 'location', 'retry-after', 'x-ratelimit-remaining', 'x-ratelimit-reset')
-CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+NON_LAYOUT_CONTROLS = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]')
 
 
 class Refused(Exception):
@@ -50,9 +53,8 @@ def destination(raw):
 
 def public(address):
     return (address.is_global and not address.is_multicast and not address.is_reserved
-            and not (address.version == 6 and (address.ipv4_mapped is not None
-                                              or address in SITE_LOCAL
-                                              or any(address in prefix for prefix in TRANSITION))))
+            and not (address.version == 6 and address.ipv4_mapped is not None)
+            and not any(address in prefix for prefix in SPECIAL_USE))
 
 
 def resolve(host, path=RESOLVER):
@@ -112,7 +114,9 @@ def clean_brave(body, key):
     secret = re.compile('|'.join(alternatives))
 
     def redact(text):
-        return secret.sub('[redacted]', CONTROLS.sub('', text))
+        redacted = secret.sub('[redacted]', text)
+        shaped = NON_LAYOUT_CONTROLS.sub('', redacted)
+        return secret.sub('[redacted]', shaped) if shaped != redacted else redacted
 
     clean = [{field: redact(result[field]) for field in ('title', 'url', 'description')} for result in results[:10]]
     return json.dumps({'web': {'results': clean}}, ensure_ascii=False).encode('utf-8')

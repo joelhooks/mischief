@@ -35,8 +35,10 @@ def fetch(raw, *args):
     return proxy.fetch(proxy.destination(raw), *args)
 
 
-def request(target, provider=None):
-    headers = ['GET /research HTTP/1.0', f'X-Mischief-Research-Target: {target}']
+def request(target=None, provider=None, start='GET /research HTTP/1.0'):
+    headers = [start]
+    if target is not None:
+        headers.append(f'X-Mischief-Research-Target: {target}')
     if provider is not None:
         headers.append(f'X-Mischief-Research-Provider: {provider}')
     client = Mock()
@@ -149,6 +151,29 @@ class ProxyTest(unittest.TestCase):
         connect.assert_called_once_with('public.example', PUBLIC)
         self.assertNotIn('X-Subscription-Token', upstream.request.call_args.kwargs['headers'])
 
+    def test_rejected_requests_are_audited_once_without_fetching_or_reading_key(self):
+        target = 'https://public.example/?q=sentinel-query'
+        cases = (
+            ('POST /research HTTP/1.0', target, None, 501, False),
+            ('POST /research HTTP/1.0', target, 'brave', 501, True),
+            ('malformed-sentinel', None, None, 400, False),
+            ('', None, None, 400, False),
+            ('GET /research', None, None, 400, False),
+            ('GET /research HTTP/1.0', None, 'brave', 400, True),
+            ('GET /not-research HTTP/1.0', target, 'brave', 400, True),
+        )
+        with patch.object(proxy, 'fetch') as dispatch, patch.object(proxy, 'read_key') as read:
+            for start, url, provider, status, declared in cases:
+                with self.subTest(start=start, provider=provider):
+                    reply, logged = request(url, provider, start)
+                    self.assertTrue(reply.startswith(f'HTTP/1.0 {status} '.encode()))
+                    self.assertEqual(len(logged.splitlines()), 1)
+                    self.assertEqual(json.loads(logged),
+                                     {'host': '-', 'status': status, 'bytes': 0, 'brave': declared})
+                    self.assertNotIn('sentinel', logged)
+            dispatch.assert_not_called()
+            read.assert_not_called()
+
     def test_journals_only_host_status_bytes_and_brave_flag_and_caps_url_before_fetch(self):
         query = 'sentinel-query-do-not-log'
         host = 'https://public.example/'
@@ -163,7 +188,7 @@ class ProxyTest(unittest.TestCase):
         with patch.object(proxy, 'fetch', side_effect=upstream) as dispatch, \
                 patch.object(proxy, 'read_key', return_value=KEY):
             requests = ((near_cap, None, 'public.example', 200, 6),
-                        (near_cap + 'z', None, None, 502, 0),
+                        (near_cap + 'z', None, '-', 502, 0),
                         (brave, 'brave', proxy.BRAVE, 502, 0))
             for target, provider, name, status, size in requests:
                 with self.subTest(status=status, provider=provider):

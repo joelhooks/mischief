@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 LISTEN = ('127.0.0.1', 31890)
 ENTRY = '/research'
+PROVIDER_HEADER = 'x-mischief-research-provider'
 RESOLVER = '/run/systemd/resolve/io.systemd.Resolve'
 DEADLINE = 10
 BODY_LIMIT = 2 * 1024 * 1024
@@ -184,7 +185,8 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def handle_one_request(self):
-        self.audit_host = None
+        self.raw_requestline = b''
+        self.audit_host = '-'
         self.audit_brave = False
         self.audit_result = None
         signal.signal(signal.SIGALRM, expire)
@@ -197,10 +199,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.audit_result = (408, 0)
         finally:
             signal.alarm(0)
-            if self.audit_result is not None:
-                status, size = self.audit_result
+            if self.raw_requestline or self.audit_result is not None:
+                status, size = self.audit_result or (500, 0)
                 print(json.dumps({'host': self.audit_host, 'status': status, 'bytes': size,
                                   'brave': self.audit_brave}, separators=(',', ':')), flush=True)
+
+    def parse_request(self):
+        if super().parse_request() and self.request_version != 'HTTP/0.9':
+            self.audit_brave = 'brave' in self.headers.get_all(PROVIDER_HEADER, [])
+            return True
+        if self.audit_result is None:
+            self.request_version = ''
+            self.send_error(400)
+        return False
 
     def respond(self, status, headers, body):
         self.audit_result = (status, len(body))
@@ -221,12 +232,11 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(400, {'x-mischief-research-error': '1'}, b'')
             return
         targets = self.headers.get_all('x-mischief-research-target', [])
-        providers = self.headers.get_all('x-mischief-research-provider', [])
+        providers = self.headers.get_all(PROVIDER_HEADER, [])
         if len(targets) != 1 or len(providers) > 1:
             self.respond(400, {'x-mischief-research-error': '1'}, b'')
             return
         provider = providers[0] if providers else None
-        self.audit_brave = provider == 'brave'
         try:
             url = destination(targets[0])
             self.audit_host = url.hostname

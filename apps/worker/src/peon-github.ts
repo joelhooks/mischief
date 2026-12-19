@@ -23,18 +23,7 @@ const GitHubEntry = Schema.Struct({
   type: Schema.String,
 });
 
-const GitHubFile = Schema.Struct({
-  ...GitHubEntry.fields,
-  content: Schema.optionalKey(Schema.String),
-  encoding: Schema.optionalKey(Schema.String),
-});
-
-const GitHubContent = Schema.Union([GitHubFile, Schema.Array(GitHubEntry)]);
-
-const GitHubRepo = Schema.Struct({
-  private: Schema.Literal(false),
-  visibility: Schema.Literal("public"),
-});
+const GitHubContent = Schema.Union([GitHubEntry, Schema.Array(GitHubEntry)]);
 
 const GitHubCommit = Schema.Struct({
   sha: Schema.String.check(Schema.isPattern(/^[\da-f]{40}$/iu)),
@@ -51,7 +40,6 @@ const SearchItem = Schema.Struct({
   repository: Schema.optionalKey(
     Schema.Struct({ private: Schema.Boolean, full_name: Schema.String })
   ),
-  repository_url: Schema.optionalKey(Schema.String),
   title: Schema.optionalKey(Schema.String),
 });
 
@@ -93,11 +81,11 @@ const GitHubError = Schema.TaggedStruct("GitHubError", {
   status: Schema.Int,
 });
 
-const needsToken = (): ResearchResponse => ({
+const codeSearchUnavailable = (): ResearchResponse => ({
   body: GitHubError.make({
     authenticated: false,
     message:
-      "GitHub code search needs a GitHub token. Search public repositories or issues, or ask the operator to bind MISCHIEF_GITHUB_READ_TOKEN.",
+      "GitHub code search needs authentication, which the public proxy does not send. Search public repositories or issues, or read a known public file.",
     status: 401,
   }),
   isError: true,
@@ -115,7 +103,6 @@ const resetTimeOf = (reset: string | null, retry: string | null) => {
 
 const rateLimit = (
   headers: Headers,
-  authenticated: boolean,
   primaryQuotaUsed: boolean
 ): ResearchResponse => {
   const reset = primaryQuotaUsed ? headers.get("x-ratelimit-reset") : null;
@@ -126,7 +113,7 @@ const rateLimit = (
   );
 
   const base = {
-    authenticated,
+    authenticated: false,
     message:
       "GitHub limited this request. Wait before retrying, or use another public source.",
   };
@@ -159,10 +146,7 @@ const isSecondaryLimit = async (response: Response) => {
 };
 
 // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
-const githubError = async (
-  response: Response,
-  authenticated: boolean
-): Promise<ResearchResponse> => {
+const githubError = async (response: Response): Promise<ResearchResponse> => {
   const { headers, status } = response;
   const primaryQuotaUsed = headers.get("x-ratelimit-remaining") === "0";
 
@@ -172,12 +156,12 @@ const githubError = async (
   ) {
     discard(response);
 
-    return rateLimit(headers, authenticated, primaryQuotaUsed);
+    return rateLimit(headers, primaryQuotaUsed);
   }
 
   if (status === 403) {
     if (await isSecondaryLimit(response)) {
-      return rateLimit(headers, authenticated, false);
+      return rateLimit(headers, false);
     }
   } else {
     discard(response);
@@ -185,7 +169,7 @@ const githubError = async (
 
   return {
     body: GitHubError.make({
-      authenticated,
+      authenticated: false,
       message:
         "GitHub did not return public data. Check the owner/repo, path, ref or search syntax and retry without private repositories.",
       status: response.status,
@@ -196,45 +180,11 @@ const githubError = async (
 
 export const githubResearch = (
   fetcher: typeof fetch,
-  token: string,
   clean: (text: string) => string
 ): Pick<ResearchHandlers, "github_read" | "github_search"> => {
-  const authenticated = token !== "";
-
   // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
-  const apiGet = async (
-    url: URL,
-    signal: AbortSignal,
-    withToken = authenticated
-  ) => {
-    const headers = new Headers({
-      Accept: "application/vnd.github+json",
-      "User-Agent": "Mischief-Research",
-    });
-
-    if (withToken) {
-      headers.set("Authorization", `Bearer ${token}`);
-    }
-
-    return await get(fetcher, url, signal, headers);
-  };
-
-  // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
-  const publicRepo = async (repo: string, signal: AbortSignal) => {
-    const response = await apiGet(
-      new URL(`/repos/${pathOf(repo)}`, API),
-      signal,
-      false
-    );
-
-    if (!response.ok) {
-      return await githubError(response, false);
-    }
-
-    await decodeJson(GitHubRepo, response);
-
-    return null;
-  };
+  const apiGet = async (url: URL, signal: AbortSignal) =>
+    await get(fetcher, url, signal, { Accept: "application/vnd.github+json" });
 
   const display = (value: string) => cappedText(clean(value), false, 512).text;
 
@@ -259,7 +209,7 @@ export const githubResearch = (
     }
 
     if (!response.ok) {
-      return await githubError(response, false);
+      return await githubError(response);
     }
 
     const { text, truncated } = await readText(response);
@@ -283,7 +233,7 @@ export const githubResearch = (
   ): Promise<
     { resolved: string | undefined } | { error: ResearchResponse }
   > => {
-    if (authenticated || ref?.includes("/") !== true) {
+    if (ref?.includes("/") !== true) {
       return { resolved: ref };
     }
 
@@ -291,12 +241,11 @@ export const githubResearch = (
 
     const commit = await apiGet(
       new URL(`/repos/${pathOf(repo)}/commits/${encodeURIComponent(ref)}`, API),
-      signal,
-      false
+      signal
     );
 
     if (!commit.ok) {
-      return { error: await githubError(commit, false) };
+      return { error: await githubError(commit) };
     }
 
     const { sha } = await decodeJson(GitHubCommit, commit);
@@ -317,23 +266,15 @@ export const githubResearch = (
 
       const { resolved } = pinned;
 
-      if (authenticated) {
-        const problem = await publicRepo(repo, signal);
+      const raw = await readRaw(
+        repo,
+        isReadme ? "README.md" : path,
+        resolved,
+        signal
+      );
 
-        if (problem !== null) {
-          return problem;
-        }
-      } else {
-        const raw = await readRaw(
-          repo,
-          isReadme ? "README.md" : path,
-          resolved,
-          signal
-        );
-
-        if (raw !== undefined) {
-          return raw;
-        }
+      if (raw !== undefined) {
+        return raw;
       }
 
       const url = new URL(`/repos/${pathOf(repo)}/${endpoint}`, API);
@@ -346,7 +287,7 @@ export const githubResearch = (
       const response = await apiGet(url, signal);
 
       if (!response.ok) {
-        return await githubError(response, authenticated);
+        return await githubError(response);
       }
 
       const content = await decodeJson(GitHubContent, response);
@@ -354,7 +295,7 @@ export const githubResearch = (
       if (!("type" in content)) {
         return {
           body: {
-            authenticated,
+            authenticated: false,
             entries: content.slice(0, 20).map((item) => ({
               name: display(item.name),
               path: display(item.path),
@@ -368,54 +309,22 @@ export const githubResearch = (
         };
       }
 
-      if (!authenticated) {
-        return (
-          (await readRaw(repo, content.path, resolved, signal)) ?? {
-            body: GitHubError.make({
-              authenticated,
-              message:
-                "The public file was not available on GitHub's raw content host. Check the path or try a pinned ref.",
-              status: 404,
-            }),
-            isError: true,
-          }
-        );
-      }
-
-      if (
-        content.type !== "file" ||
-        content.content === undefined ||
-        content.encoding !== "base64"
-      ) {
-        throw new ResearchFaultError(
-          "GitHub did not return an inline file. Request a smaller regular text file or try without authentication."
-        );
-      }
-
-      const decoded = Schema.decodeOption(Schema.Uint8ArrayFromBase64)(
-        content.content.replaceAll(/\s+/gu, "")
+      return (
+        (await readRaw(repo, content.path, resolved, signal)) ?? {
+          body: GitHubError.make({
+            authenticated: false,
+            message:
+              "The public file was not available on GitHub's raw content host. Check the path or try a pinned ref.",
+            status: 404,
+          }),
+          isError: true,
+        }
       );
-
-      if (Option.isNone(decoded)) {
-        throw new ResearchFaultError(
-          "GitHub returned an invalid file encoding. Try the public raw URL instead."
-        );
-      }
-
-      return {
-        body: {
-          authenticated,
-          kind: "file",
-          path: display(content.path),
-          url: content.html_url === null ? null : display(content.html_url),
-          ...cappedText(clean(new TextDecoder().decode(decoded.value)), false),
-        },
-      };
     },
     // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
     github_search: async ({ kind, query }, signal) => {
-      if (kind === "code" && !authenticated) {
-        return needsToken();
+      if (kind === "code") {
+        return codeSearchUnavailable();
       }
 
       const url = new URL(
@@ -428,41 +337,15 @@ export const githubResearch = (
       const response = await apiGet(url, signal);
 
       if (!response.ok) {
-        return await githubError(response, authenticated);
+        return await githubError(response);
       }
 
       const { items } = await decodeJson(SearchResults, response);
       const decodeItem = Schema.decodeUnknownSync(SearchItem);
       const page = items.slice(0, PAGE_SIZE).map((item) => decodeItem(item));
 
-      const verified = await Promise.all(
-        // @effect-diagnostics-next-line asyncFunction:off -- Public repository checks are independent Fetch promises.
-        page.map(async (item) => {
-          if (kind === "repos") {
-            return item.private === false ? item : null;
-          }
-
-          if (kind === "code") {
-            return item.repository?.private === false ? item : null;
-          }
-
-          if (!authenticated) {
-            return item;
-          }
-
-          const repo =
-            /^https:\/\/api\.github\.com\/repos\/(?<repo>[\da-z-]+\/[\da-z_.-]+)$/iu.exec(
-              item.repository_url ?? ""
-            )?.groups?.repo;
-
-          return repo !== undefined && (await publicRepo(repo, signal)) === null
-            ? item
-            : null;
-        })
-      );
-
-      const results = verified.flatMap((item) =>
-        item === null
+      const results = page.flatMap((item) =>
+        kind === "repos" && item.private !== false
           ? []
           : [
               {
@@ -477,7 +360,7 @@ export const githubResearch = (
             ]
       );
 
-      return { body: { authenticated, kind, results } };
+      return { body: { authenticated: false, kind, results } };
     },
   };
 };

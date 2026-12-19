@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -7,6 +9,7 @@ import signal
 import socket
 import socketserver
 import ssl
+import sys
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -23,6 +26,7 @@ BRAVE = 'api.search.brave.com'
 BRAVE_PATH = '/res/v1/web/search'
 HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
 PRIVATE_SUFFIXES = ('.localhost', '.local', '.internal', '.lan', '.ts.net', '.home.arpa', '.onion')
+SITE_LOCAL = ipaddress.ip_network('fec0::/10')
 TRANSITION = tuple(map(ipaddress.ip_network, ('64:ff9b::/96', '64:ff9b:1::/48', '2002::/16', '2001::/32')))
 ACCEPT = {'application/json', 'application/dns-json', 'application/vnd.github+json'}
 RESPONSE_HEADERS = ('content-type', 'location', 'retry-after', 'x-ratelimit-remaining', 'x-ratelimit-reset')
@@ -47,6 +51,7 @@ def destination(raw):
 def public(address):
     return (address.is_global and not address.is_multicast and not address.is_reserved
             and not (address.version == 6 and (address.ipv4_mapped is not None
+                                              or address in SITE_LOCAL
                                               or any(address in prefix for prefix in TRANSITION))))
 
 
@@ -100,21 +105,27 @@ def brave_request(url):
 def clean_brave(body, key):
     results = json.loads(body).get('web', {}).get('results', [])
 
+    raw = key.encode('ascii')
+    base64_forms = {base64.b64encode(raw), base64.urlsafe_b64encode(raw)}
+    alternatives = [re.escape(form.decode('ascii').rstrip('=')) + r'=*' for form in sorted(base64_forms)]
+    alternatives.append(''.join(f'(?:{re.escape(chr(byte))}|%(?i:{byte:02x}))' for byte in raw))
+    secret = re.compile('|'.join(alternatives))
+
     def redact(text):
-        visible = CONTROLS.sub('', text)
-        return visible.replace(key, '[redacted]')
+        return secret.sub('[redacted]', CONTROLS.sub('', text))
 
     clean = [{field: redact(result[field]) for field in ('title', 'url', 'description')} for result in results[:10]]
     return json.dumps({'web': {'results': clean}}, ensure_ascii=False).encode('utf-8')
 
 
-def fetch(raw, accept, provider, key, resolver=resolve, connect=PinnedHTTPS):
+def fetch(raw, accept, provider, resolver=resolve, connect=PinnedHTTPS):
     url = destination(raw)
     headers = {'User-Agent': 'Mischief-Research', 'Accept-Encoding': 'identity'}
     if accept in ACCEPT:
         headers['Accept'] = accept
     if provider == 'brave':
         brave_request(url)
+        key = read_key()
         headers['X-Subscription-Token'] = key
     elif provider or url.hostname == BRAVE:
         raise Refused()
@@ -197,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             status, headers, body = fetch(targets[0], self.headers.get('accept'),
-                                          providers[0] if providers else None, self.server.brave_key)
+                                          providers[0] if providers else None)
         except (Refused, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, http.client.HTTPException):
             self.respond(502, {'x-mischief-research-error': '1'}, b'')
             return
@@ -214,13 +225,22 @@ class Server(socketserver.ForkingMixIn, HTTPServer):
         pass
 
 
-def startup_key():
+def read_key():
     path = Path(os.environ['CREDENTIALS_DIRECTORY']) / 'MISCHIEF_BRAVE_KEY'
     with path.open('rb') as credential:
-        key = credential.read(513).decode('ascii').strip()
-    if not re.fullmatch(r'[\x21-\x7e]{1,512}', key):
+        key = credential.read(514).removesuffix(b'\n')
+    if not re.fullmatch(rb'[\x21-\x7e]{1,512}', key):
         raise Refused()
-    return key
+    return key.decode('ascii')
+
+
+def check_credential(expected):
+    try:
+        matched = hashlib.sha256(read_key().encode('ascii')).hexdigest()[:12] == expected
+    except (Refused, OSError, KeyError):
+        matched = False
+    print('sha12 match true' if matched else 'sha12 match false')
+    return 0 if matched else 1
 
 
 def main():
@@ -231,12 +251,13 @@ def main():
         server.socket = socket.socket(fileno=3)
         if server.socket.getsockname() != LISTEN or not server.socket.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
             raise Refused()
-        server.brave_key = startup_key()
         server.serve_forever()
 
 
 if __name__ == '__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == 'check-credential':
+        sys.exit(check_credential(sys.argv[2]))
     try:
         main()
     except (Refused, OSError, ValueError, KeyError):
-        raise SystemExit('Research egress failed startup: check the inherited loopback socket and Brave credential.') from None
+        raise SystemExit('Research egress failed startup: check the inherited loopback socket.') from None

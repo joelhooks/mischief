@@ -97,9 +97,6 @@ export interface Env {
   readonly MISCHIEF_PEON_BOXES?: string;
   readonly MISCHIEF_PEON_TOOLS?: string;
   readonly MISCHIEF_RESEARCH_PROXY_URL?: string;
-  readonly MISCHIEF_RESEARCH_TRANSPORT?: string;
-  readonly MISCHIEF_BRAVE_KEY?: string;
-  readonly MISCHIEF_GITHUB_READ_TOKEN?: string;
   readonly MISCHIEF_BOX_URL?: string;
   readonly MISCHIEF_BOX_KEY?: string;
   readonly MISCHIEF_BOX_LINK?: string;

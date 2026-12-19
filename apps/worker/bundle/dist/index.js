@@ -91839,9 +91839,9 @@ var ResearchFaultError = class extends Error {
 var decodeChunk = Schema130.decodeUnknownSync(Schema130.Uint8Array);
 var get = async (fetcher, url, signal, headers = {}) => {
   const outbound = new Headers(headers);
-  if (outbound.has("authorization") && url.origin !== "https://api.github.com" || outbound.has("x-subscription-token") && url.origin !== "https://api.search.brave.com" || outbound.has("cookie") || outbound.has("proxy-authorization")) {
+  if (outbound.has("authorization") || outbound.has("x-subscription-token") || outbound.has("cookie") || outbound.has("proxy-authorization")) {
     throw new ResearchFaultError(
-      "Research credentials may only be sent to their own HTTPS API host."
+      "Worker research requests cannot carry credentials. Use the dedicated proxy."
     );
   }
   const request2 = {
@@ -91908,25 +91908,16 @@ var cappedText = (text, truncated2, limit2 = TEXT_LIMIT) => {
   };
 };
 var withoutControls = (text) => text.replaceAll(/[^\P{Cc}\r\n\t]/gu, "");
-var publicText = (text, secrets) => {
-  let clean2 = withoutControls(text);
-  for (const secret of secrets) {
-    const printable = withoutControls(secret);
-    if (printable !== "") {
-      clean2 = clean2.replaceAll(printable, "[redacted]");
-    }
-  }
-  return clean2.replaceAll(
-    /\b(?:authorization|x-subscription-token|proxy-authorization)\s*[:=][^\r\n]*/giu,
-    "[redacted]"
-  ).replaceAll(
-    /\b(?:bearer\s+[\w.~+/=-]+|gh[pousr]_[\da-z_]+|github_pat_[\da-z_]+|sk-[\da-z_-]{12,})/giu,
-    "[redacted]"
-  ).replaceAll(
-    /\beyJ[\w-]*(?:\.[\w-]+\.[\w-]*)?/giu,
-    (candidate) => candidate.includes(".") ? "[redacted]" : candidate
-  );
-};
+var publicText = (text) => withoutControls(text).replaceAll(
+  /\b(?:authorization|x-subscription-token|proxy-authorization)\s*[:=][^\r\n]*/giu,
+  "[redacted]"
+).replaceAll(
+  /\b(?:bearer\s+[\w.~+/=-]+|gh[pousr]_[\da-z_]+|github_pat_[\da-z_]+|sk-[\da-z_-]{12,})/giu,
+  "[redacted]"
+).replaceAll(
+  /\beyJ[\w-]*(?:\.[\w-]+\.[\w-]*)?/giu,
+  (candidate) => candidate.includes(".") ? "[redacted]" : candidate
+);
 
 // src/peon-github.ts
 var API = "https://api.github.com";
@@ -91938,16 +91929,7 @@ var GitHubEntry = Schema131.Struct({
   path: Schema131.String,
   type: Schema131.String
 });
-var GitHubFile = Schema131.Struct({
-  ...GitHubEntry.fields,
-  content: Schema131.optionalKey(Schema131.String),
-  encoding: Schema131.optionalKey(Schema131.String)
-});
-var GitHubContent = Schema131.Union([GitHubFile, Schema131.Array(GitHubEntry)]);
-var GitHubRepo = Schema131.Struct({
-  private: Schema131.Literal(false),
-  visibility: Schema131.Literal("public")
-});
+var GitHubContent = Schema131.Union([GitHubEntry, Schema131.Array(GitHubEntry)]);
 var GitHubCommit = Schema131.Struct({
   sha: Schema131.String.check(Schema131.isPattern(/^[\da-f]{40}$/iu))
 });
@@ -91961,7 +91943,6 @@ var SearchItem = Schema131.Struct({
   repository: Schema131.optionalKey(
     Schema131.Struct({ private: Schema131.Boolean, full_name: Schema131.String })
   ),
-  repository_url: Schema131.optionalKey(Schema131.String),
   title: Schema131.optionalKey(Schema131.String)
 });
 var pathOf = (value) => {
@@ -91991,10 +91972,10 @@ var GitHubError = Schema131.TaggedStruct("GitHubError", {
   message: Schema131.String,
   status: Schema131.Int
 });
-var needsToken = () => ({
+var codeSearchUnavailable = () => ({
   body: GitHubError.make({
     authenticated: false,
-    message: "GitHub code search needs a GitHub token. Search public repositories or issues, or ask the operator to bind MISCHIEF_GITHUB_READ_TOKEN.",
+    message: "GitHub code search needs authentication, which the public proxy does not send. Search public repositories or issues, or read a known public file.",
     status: 401
   }),
   isError: true
@@ -92005,7 +91986,7 @@ var resetTimeOf = (reset, retry) => {
   }
   return retry !== null && !/^\d+$/u.test(retry) ? DateTime7.make(retry) : Option68.none();
 };
-var rateLimit = (headers, authenticated, primaryQuotaUsed) => {
+var rateLimit = (headers, primaryQuotaUsed) => {
   const reset = primaryQuotaUsed ? headers.get("x-ratelimit-reset") : null;
   const retry = headers.get("retry-after");
   const resetAt = Option68.map(
@@ -92013,7 +91994,7 @@ var rateLimit = (headers, authenticated, primaryQuotaUsed) => {
     (time) => DateTime7.formatIso(time)
   );
   const base3 = {
-    authenticated,
+    authenticated: false,
     message: "GitHub limited this request. Wait before retrying, or use another public source."
   };
   const timed = Option68.isSome(resetAt) ? { ...base3, resetAt: resetAt.value } : base3;
@@ -92031,54 +92012,32 @@ var isSecondaryLimit = async (response) => {
     ({ message }) => /\b(?:secondary rate limit|abuse)\b/iu.test(message)
   );
 };
-var githubError = async (response, authenticated) => {
+var githubError = async (response) => {
   const { headers, status } = response;
   const primaryQuotaUsed = headers.get("x-ratelimit-remaining") === "0";
   if (status === 429 || status === 403 && (primaryQuotaUsed || headers.has("retry-after"))) {
     discard(response);
-    return rateLimit(headers, authenticated, primaryQuotaUsed);
+    return rateLimit(headers, primaryQuotaUsed);
   }
   if (status === 403) {
     if (await isSecondaryLimit(response)) {
-      return rateLimit(headers, authenticated, false);
+      return rateLimit(headers, false);
     }
   } else {
     discard(response);
   }
   return {
     body: GitHubError.make({
-      authenticated,
+      authenticated: false,
       message: "GitHub did not return public data. Check the owner/repo, path, ref or search syntax and retry without private repositories.",
       status: response.status
     }),
     isError: true
   };
 };
-var githubResearch = (fetcher, token, clean2) => {
-  const authenticated = token !== "";
-  const apiGet = async (url, signal, withToken = authenticated) => {
-    const headers = new Headers({
-      Accept: "application/vnd.github+json",
-      "User-Agent": "Mischief-Research"
-    });
-    if (withToken) {
-      headers.set("Authorization", `Bearer ${token}`);
-    }
-    return await get(fetcher, url, signal, headers);
-  };
-  const publicRepo = async (repo, signal) => {
-    const response = await apiGet(
-      new URL(`/repos/${pathOf(repo)}`, API),
-      signal,
-      false
-    );
-    if (!response.ok) {
-      return await githubError(response, false);
-    }
-    await decodeJson2(GitHubRepo, response);
-    return null;
-  };
-  const display = (value) => cappedText(clean2(value), false, 512).text;
+var githubResearch = (fetcher, clean2) => {
+  const apiGet = async (url, signal) => await get(fetcher, url, signal, { Accept: "application/vnd.github+json" });
+  const display2 = (value) => cappedText(clean2(value), false, 512).text;
   const readRaw = async (repo, path2, ref, signal) => {
     const url = new URL(
       `/${pathOf(repo)}/${pathOf(ref ?? "HEAD")}/${pathOf(path2)}`,
@@ -92090,7 +92049,7 @@ var githubResearch = (fetcher, token, clean2) => {
       return void 0;
     }
     if (!response.ok) {
-      return await githubError(response, false);
+      return await githubError(response);
     }
     const { text, truncated: truncated2 } = await readText(response);
     return {
@@ -92104,17 +92063,16 @@ var githubResearch = (fetcher, token, clean2) => {
     };
   };
   const pinRawRef = async (repo, ref, signal) => {
-    if (authenticated || ref?.includes("/") !== true) {
+    if (ref?.includes("/") !== true) {
       return { resolved: ref };
     }
     pathOf(ref);
     const commit = await apiGet(
       new URL(`/repos/${pathOf(repo)}/commits/${encodeURIComponent(ref)}`, API),
-      signal,
-      false
+      signal
     );
     if (!commit.ok) {
-      return { error: await githubError(commit, false) };
+      return { error: await githubError(commit) };
     }
     const { sha: sha2 } = await decodeJson2(GitHubCommit, commit);
     return { resolved: sha2 };
@@ -92129,21 +92087,14 @@ var githubResearch = (fetcher, token, clean2) => {
         return pinned.error;
       }
       const { resolved } = pinned;
-      if (authenticated) {
-        const problem = await publicRepo(repo, signal);
-        if (problem !== null) {
-          return problem;
-        }
-      } else {
-        const raw = await readRaw(
-          repo,
-          isReadme ? "README.md" : path2,
-          resolved,
-          signal
-        );
-        if (raw !== void 0) {
-          return raw;
-        }
+      const raw = await readRaw(
+        repo,
+        isReadme ? "README.md" : path2,
+        resolved,
+        signal
+      );
+      if (raw !== void 0) {
+        return raw;
       }
       const url = new URL(`/repos/${pathOf(repo)}/${endpoint}`, API);
       if (resolved !== void 0) {
@@ -92152,18 +92103,18 @@ var githubResearch = (fetcher, token, clean2) => {
       }
       const response = await apiGet(url, signal);
       if (!response.ok) {
-        return await githubError(response, authenticated);
+        return await githubError(response);
       }
       const content = await decodeJson2(GitHubContent, response);
       if (!("type" in content)) {
         return {
           body: {
-            authenticated,
+            authenticated: false,
             entries: content.slice(0, 20).map((item) => ({
-              name: display(item.name),
-              path: display(item.path),
-              type: display(item.type),
-              url: item.html_url === null ? null : display(item.html_url)
+              name: display2(item.name),
+              path: display2(item.path),
+              type: display2(item.type),
+              url: item.html_url === null ? null : display2(item.html_url)
             })),
             kind: "directory",
             path: clean2(path2 ?? ""),
@@ -92171,43 +92122,19 @@ var githubResearch = (fetcher, token, clean2) => {
           }
         };
       }
-      if (!authenticated) {
-        return await readRaw(repo, content.path, resolved, signal) ?? {
-          body: GitHubError.make({
-            authenticated,
-            message: "The public file was not available on GitHub's raw content host. Check the path or try a pinned ref.",
-            status: 404
-          }),
-          isError: true
-        };
-      }
-      if (content.type !== "file" || content.content === void 0 || content.encoding !== "base64") {
-        throw new ResearchFaultError(
-          "GitHub did not return an inline file. Request a smaller regular text file or try without authentication."
-        );
-      }
-      const decoded = Schema131.decodeOption(Schema131.Uint8ArrayFromBase64)(
-        content.content.replaceAll(/\s+/gu, "")
-      );
-      if (Option68.isNone(decoded)) {
-        throw new ResearchFaultError(
-          "GitHub returned an invalid file encoding. Try the public raw URL instead."
-        );
-      }
-      return {
-        body: {
-          authenticated,
-          kind: "file",
-          path: display(content.path),
-          url: content.html_url === null ? null : display(content.html_url),
-          ...cappedText(clean2(new TextDecoder().decode(decoded.value)), false)
-        }
+      return await readRaw(repo, content.path, resolved, signal) ?? {
+        body: GitHubError.make({
+          authenticated: false,
+          message: "The public file was not available on GitHub's raw content host. Check the path or try a pinned ref.",
+          status: 404
+        }),
+        isError: true
       };
     },
     // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
     github_search: async ({ kind, query }, signal) => {
-      if (kind === "code" && !authenticated) {
-        return needsToken();
+      if (kind === "code") {
+        return codeSearchUnavailable();
       }
       const url = new URL(
         `/search/${kind === "repos" ? "repositories" : kind}`,
@@ -92217,43 +92144,25 @@ var githubResearch = (fetcher, token, clean2) => {
       url.searchParams.set("per_page", String(PAGE_SIZE));
       const response = await apiGet(url, signal);
       if (!response.ok) {
-        return await githubError(response, authenticated);
+        return await githubError(response);
       }
       const { items } = await decodeJson2(SearchResults, response);
       const decodeItem = Schema131.decodeUnknownSync(SearchItem);
       const page3 = items.slice(0, PAGE_SIZE).map((item) => decodeItem(item));
-      const verified2 = await Promise.all(
-        // @effect-diagnostics-next-line asyncFunction:off -- Public repository checks are independent Fetch promises.
-        page3.map(async (item) => {
-          if (kind === "repos") {
-            return item.private === false ? item : null;
-          }
-          if (kind === "code") {
-            return item.repository?.private === false ? item : null;
-          }
-          if (!authenticated) {
-            return item;
-          }
-          const repo = /^https:\/\/api\.github\.com\/repos\/(?<repo>[\da-z-]+\/[\da-z_.-]+)$/iu.exec(
-            item.repository_url ?? ""
-          )?.groups?.repo;
-          return repo !== void 0 && await publicRepo(repo, signal) === null ? item : null;
-        })
-      );
-      const results = verified2.flatMap(
-        (item) => item === null ? [] : [
+      const results = page3.flatMap(
+        (item) => kind === "repos" && item.private !== false ? [] : [
           {
-            title: display(
+            title: display2(
               item.title ?? item.path ?? item.full_name ?? "GitHub result"
             ),
-            url: display(item.html_url),
-            snippet: display(
+            url: display2(item.html_url),
+            snippet: display2(
               item.description ?? item.repository?.full_name ?? ""
             )
           }
         ]
       );
-      return { body: { authenticated, kind, results } };
+      return { body: { authenticated: false, kind, results } };
     }
   };
 };
@@ -92538,20 +92447,12 @@ var guarded = (run2) => (
     }
   }
 );
+var display = (text) => cappedText(publicText(text), false, 1024).text;
 var peonResearch = (env, fetcher = globalThis.fetch) => {
   if (env.MISCHIEF_PEON_TOOLS !== "on") {
     return void 0;
   }
-  const endpoint = env.MISCHIEF_RESEARCH_PROXY_URL;
-  const direct = endpoint === void 0 && env.MISCHIEF_RESEARCH_TRANSPORT === "cloudflare";
-  const brave = direct ? env.MISCHIEF_BRAVE_KEY?.trim() ?? "" : "";
-  const github = direct ? env.MISCHIEF_GITHUB_READ_TOKEN?.trim() ?? "" : "";
-  const sourceFetch = direct ? fetcher : researchProxyFetch(fetcher);
-  const searchFetch = direct ? fetcher : researchProxyFetch(fetcher, true);
-  const clean2 = (text) => publicText(text, [brave, github]);
-  const display = (text) => cappedText(clean2(text), false, 1024).text;
-  const handlers = githubResearch(sourceFetch, github, clean2);
-  if (!direct && endpoint !== RESEARCH_PROXY_URL) {
+  if (env.MISCHIEF_RESEARCH_PROXY_URL !== RESEARCH_PROXY_URL) {
     const unconfigured = guarded(() => {
       throw new ResearchFaultError(
         "Celld research requires its fixed loopback proxy. Set MISCHIEF_RESEARCH_PROXY_URL after the host operator proves the proxy, or disable MISCHIEF_PEON_TOOLS."
@@ -92564,29 +92465,25 @@ var peonResearch = (env, fetcher = globalThis.fetch) => {
       web_search: unconfigured
     };
   }
+  const sourceFetch = researchProxyFetch(fetcher);
+  const searchFetch = researchProxyFetch(fetcher, true);
+  const handlers = githubResearch(sourceFetch, publicText);
   return {
     github_read: guarded(handlers.github_read),
     github_search: guarded(handlers.github_search),
     // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
     web_fetch: guarded(async ({ url }, signal) => ({
-      body: { ...await webFetch(sourceFetch, url, signal, clean2) }
+      body: { ...await webFetch(sourceFetch, url, signal, publicText) }
     })),
     web_search: guarded(
       // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
       async ({ count = DEFAULT_WEB_SEARCH_COUNT, query }, signal) => {
-        if (direct && brave === "") {
-          throw new ResearchFaultError(
-            "web_search has no Brave key. Ask the host operator to bind MISCHIEF_BRAVE_KEY, or use another granted tool."
-          );
-        }
         const url = new URL(BRAVE);
         url.searchParams.set("q", query);
         url.searchParams.set("count", String(Math.min(count, 10)));
-        const headers = new Headers({ Accept: "application/json" });
-        if (direct) {
-          headers.set("X-Subscription-Token", brave);
-        }
-        const response = await get(searchFetch, url, signal, headers);
+        const response = await get(searchFetch, url, signal, {
+          Accept: "application/json"
+        });
         if (!response.ok) {
           discard(response);
           return {

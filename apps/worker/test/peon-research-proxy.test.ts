@@ -107,19 +107,18 @@ it.effect.prop(
         });
       });
 
-      const tools = peonResearch(
-        {
-          get MISCHIEF_BRAVE_KEY(): string {
-            throw new Error("Read celld Brave key");
-          },
-          get MISCHIEF_GITHUB_READ_TOKEN(): string {
-            throw new Error("Read celld GitHub token");
-          },
-          MISCHIEF_PEON_TOOLS: "on",
-          MISCHIEF_RESEARCH_PROXY_URL: proxy,
+      const env = {
+        get MISCHIEF_BRAVE_KEY(): string {
+          throw new Error("Read celld Brave key");
         },
-        fetcher
-      );
+        get MISCHIEF_GITHUB_READ_TOKEN(): string {
+          throw new Error("Read celld GitHub token");
+        },
+        MISCHIEF_PEON_TOOLS: "on",
+        MISCHIEF_RESEARCH_PROXY_URL: proxy,
+      };
+
+      const tools = peonResearch(env, fetcher);
 
       if (tools === undefined) {
         throw new Error("Expected opted-in research");
@@ -165,11 +164,15 @@ it.effect.each([
         throw new Error("Unconfigured research tried to fetch");
       });
 
+      const env = {
+        MISCHIEF_PEON_TOOLS: "on",
+        MISCHIEF_RESEARCH_TRANSPORT: "cloudflare",
+      };
+
       const tools = peonResearch(
-        {
-          MISCHIEF_PEON_TOOLS: "on",
-          MISCHIEF_RESEARCH_PROXY_URL: endpoint ?? "",
-        },
+        endpoint === undefined
+          ? env
+          : { ...env, MISCHIEF_RESEARCH_PROXY_URL: endpoint },
         fetcher
       );
 

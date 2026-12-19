@@ -22,35 +22,28 @@ const DOC = "Public source";
 
 const signal = () => AbortSignal.timeout(60_000);
 
-const inputUrl = (input: Parameters<typeof fetch>[0]) => {
-  if (input instanceof Request) {
-    return input.url;
-  }
+const proxyUrl = "http://127.0.0.1:31890/research";
 
-  return input instanceof URL ? input.href : input;
-};
+const targetUrl = ([, init]: Parameters<typeof fetch>) =>
+  new URL(new Headers(init?.headers).get("x-mischief-research-target") ?? "");
 
 const fixture = (respond: (url: URL) => Response) => {
   // @effect-diagnostics-next-line asyncFunction:off -- The fixture implements the Fetch Promise API.
   const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+    expect(input).toBe(proxyUrl);
     expect(init?.method).toBe("GET");
     expect(init?.body).toBeUndefined();
     expect(init?.redirect).toBe("manual");
     expect(init?.signal).toBeInstanceOf(AbortSignal);
-    const url = new URL(inputUrl(input));
+    const url = targetUrl([input, init]);
     const headers = new Headers(init?.headers);
     expect(headers.has("cookie")).toBe(false);
     expect(headers.has("proxy-authorization")).toBe(false);
-
-    if (headers.has("authorization")) {
-      expect(url.origin).toBe("https://api.github.com");
-      expect(headers.get("authorization")).toBe(`Bearer ${GITHUB_TOKEN}`);
-    }
-
-    if (headers.has("x-subscription-token")) {
-      expect(url.origin).toBe("https://api.search.brave.com");
-      expect(headers.get("x-subscription-token")).toBe(BRAVE_KEY);
-    }
+    expect(headers.has("authorization")).toBe(false);
+    expect(headers.has("x-subscription-token")).toBe(false);
+    expect(headers.get("x-mischief-research-provider")).toBe(
+      url.hostname === "api.search.brave.com" ? "brave" : null
+    );
 
     return await Promise.resolve(respond(url));
   });
@@ -68,15 +61,12 @@ const dns = (url: URL, address = "93.184.216.34") => {
   });
 };
 
-const toolsFor = (fetcher: typeof fetch, token?: string) => {
-  const env = {
-    MISCHIEF_BRAVE_KEY: BRAVE_KEY,
-    MISCHIEF_PEON_TOOLS: "on",
-    MISCHIEF_RESEARCH_TRANSPORT: "cloudflare",
-  };
-
+const toolsFor = (fetcher: typeof fetch) => {
   const tools = peonResearch(
-    token === undefined ? env : { ...env, MISCHIEF_GITHUB_READ_TOKEN: token },
+    {
+      MISCHIEF_PEON_TOOLS: "on",
+      MISCHIEF_RESEARCH_PROXY_URL: proxyUrl,
+    },
     fetcher
   );
 
@@ -101,7 +91,7 @@ it("does not read the key bindings with the flag absent or off", () => {
     },
   };
 
-  expect(peonResearch(env, fetcher)).toBeUndefined();
+  expect(peonResearch({}, fetcher)).toBeUndefined();
   expect(
     peonResearch(Object.assign(env, { MISCHIEF_PEON_TOOLS: "off" }), fetcher)
   ).toBeUndefined();
@@ -120,7 +110,7 @@ it("bounds Brave results and only returns sanitized source fields", async () => 
     return Response.json({
       web: {
         results: Array.from({ length: 12 }, () => ({
-          description: `${BRAVE_KEY.replaceAll(/./gu, "$&\u0007")} ghp_fixture123\nAuthorization: fixture-echo`,
+          description: "ghp_fixture123\u0007\nAuthorization: fixture-echo",
           title: "Public result",
           url: PUBLIC,
         })),
@@ -135,14 +125,11 @@ it("bounds Brave results and only returns sanitized source fields", async () => 
 
   expect(result.body).toEqual({
     results: Array.from({ length: 10 }, () => ({
-      snippet: "[redacted] [redacted]\n[redacted]",
+      snippet: "[redacted]\n[redacted]",
       title: "Public result",
       url: PUBLIC,
     })),
   });
-  expect(
-    new Headers(fetcher.mock.calls[0]?.[1]?.headers).has("x-subscription-token")
-  ).toBe(true);
 });
 
 it.each([
@@ -248,7 +235,7 @@ it.each(privateTargets)(
       signal()
     );
 
-    const calls = fetcher.mock.calls.map(([url]) => new URL(inputUrl(url)));
+    const calls = fetcher.mock.calls.map(targetUrl);
 
     expect(result).toHaveProperty("body._tag", "ResearchRefused");
     expect(calls.map((url) => url.origin)).toEqual([dnsOrigin, dnsOrigin]);
@@ -279,7 +266,7 @@ it.each(privateTargets)(
     });
 
     const result = await toolsFor(fetcher).web_fetch({ url: PUBLIC }, signal());
-    const calls = fetcher.mock.calls.map(([url]) => new URL(inputUrl(url)));
+    const calls = fetcher.mock.calls.map(targetUrl);
 
     expect(result).toHaveProperty("body._tag", "ResearchRefused");
     expect(calls.map((url) => url.origin)).toEqual([
@@ -326,9 +313,7 @@ it.each([
 
     const result = await toolsFor(fetcher).web_fetch({ url: PUBLIC }, signal());
 
-    const origins = fetcher.mock.calls.map(
-      ([url]) => new URL(inputUrl(url)).origin
-    );
+    const origins = fetcher.mock.calls.map((call) => targetUrl(call).origin);
 
     expect(result).toHaveProperty("body._tag", "ResearchRefused");
     expect(result.isError).toBe(true);
@@ -356,10 +341,7 @@ it("follows a public redirect without credentials and extracts only text", async
     return dns(url);
   });
 
-  const result = await toolsFor(fetcher, GITHUB_TOKEN).web_fetch(
-    { url: PUBLIC },
-    signal()
-  );
+  const result = await toolsFor(fetcher).web_fetch({ url: PUBLIC }, signal());
 
   expect(result.body).toEqual({
     status: 200,
@@ -574,7 +556,7 @@ it("pins a slash ref to a commit instead of reading an ambiguous raw path", asyn
     text: "nested path file",
     url: overlapping,
   });
-  expect(fetcher.mock.calls.map(([url]) => inputUrl(url))).toEqual([
+  expect(fetcher.mock.calls.map((call) => targetUrl(call).href)).toEqual([
     commit,
     pinned,
     overlapping,
@@ -601,7 +583,7 @@ it("refuses anonymous GitHub code search before making a request", async () => {
   expect(result.body).toMatchObject({ authenticated: false, status: 401 });
   expect(result.body).toHaveProperty(
     "message",
-    expect.stringContaining("needs a GitHub token")
+    expect.stringContaining("Search public repositories or issues")
   );
 });
 
@@ -757,57 +739,23 @@ it.each([
 );
 
 // @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
-it("uses the token only on the GitHub API, refuses redirect targets, and redacts echoed credentials", async () => {
-  const fetcher = fixture((url) => {
-    switch (url.pathname) {
-      case "/repos/a/b": {
-        return Response.json({ private: false, visibility: "public" });
-      }
-
-      case "/repos/a/b/readme": {
-        return Response.json({
-          content: btoa(`token ${GITHUB_TOKEN}`),
-          encoding: "base64",
-          html_url: null,
-          name: "README",
-          path: "README",
-          type: "file",
-        });
-      }
-
-      case "/search/repositories": {
-        return new Response(null, {
-          headers: { Location: `${PUBLIC}/credentials` },
-          status: 302,
-        });
-      }
-
-      default: {
-        throw new Error(`Unexpected fixture URL: ${url.href}`);
-      }
-    }
-  });
-
-  const { github_read: read, github_search: search } = toolsFor(
-    fetcher,
-    GITHUB_TOKEN
+it("refuses GitHub API redirects rather than asking the proxy for their destination", async () => {
+  const fetcher = fixture(
+    () =>
+      new Response(null, {
+        headers: { Location: `${PUBLIC}/credentials` },
+        status: 302,
+      })
   );
 
-  const file = await read({ repo: "a/b" }, signal());
-  const redirect = await search({ kind: "repos", query: "effect" }, signal());
-  expect(file.body).toMatchObject({
-    authenticated: true,
-    text: "token [redacted]",
-  });
+  const redirect = await toolsFor(fetcher).github_search(
+    { kind: "repos", query: "effect" },
+    signal()
+  );
+
   expect(redirect).toHaveProperty("body._tag", "GitHubError");
-  expect(redirect).toMatchObject({
-    body: { status: 302 },
-    isError: true,
-  });
-  expect(fetcher).toHaveBeenCalledTimes(3);
-  expect(
-    new Headers(fetcher.mock.calls[1]?.[1]?.headers).has("authorization")
-  ).toBe(true);
+  expect(redirect).toMatchObject({ body: { status: 302 }, isError: true });
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
 const DeepSeekRequest = Schema.fromJsonString(
@@ -915,7 +863,7 @@ it.effect(
               web: {
                 results: [
                   {
-                    description: `Brave snippet with ${BRAVE_KEY} and\nAuthorization: Bearer ${BRAVE_KEY}`,
+                    description: "Brave snippet with [redacted]",
                     title: "source",
                     url: PUBLIC,
                   },

@@ -69,7 +69,7 @@ interface RecordedResult {
   isError: boolean;
 }
 
-const ResearchDoc = defineDoc<{ keys: string[] }>({
+const ResearchDoc = defineDoc<{ keys: string[]; calls?: number }>({
   checkpointWhen: () => false,
   fork: "initial",
   history: "latest",
@@ -101,6 +101,20 @@ const toolError = (_tag: string, message: string): RecordedResult => ({
   text: JSON.stringify({ _tag, message }),
 });
 
+const BudgetExhausted = Schema.TaggedStruct("BudgetExhausted", {
+  message: Schema.String,
+});
+
+const budgetExhausted: RecordedResult = {
+  isError: false,
+  text: JSON.stringify(
+    BudgetExhausted.make({
+      message:
+        "This step used all 20 research calls. Stop calling tools and finish with the sources already collected.",
+    })
+  ),
+};
+
 const registration = <K extends ResearchTool>(
   name: K,
   input: Schema.Codec<Parameters<ResearchHandlers[K]>[0], unknown>,
@@ -121,31 +135,28 @@ const registration = <K extends ResearchTool>(
     execute: async (args, api, context) => {
       const decoded = decode(args);
 
-      if (Option.isNone(decoded)) {
-        return toolOutput(
-          toolError(
-            "InvalidInput",
-            `Invalid ${name} arguments. Send only the fields in the tool schema and retry.`
-          )
-        );
-      }
-
-      const key = `${name}:${JSON.stringify(decoded.value, Object.keys(decoded.value).toSorted())}`;
-
       // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable tool tasks and commits use Promise callbacks.
       const admission = await api.commit(async (tx) => {
         const state = await tx.doc(ResearchDoc, api.conversationId);
+        const calls = state.calls ?? state.keys.length;
 
+        if (calls >= MAX_CALLS) {
+          return budgetExhausted;
+        }
+
+        state.calls = calls + 1;
+
+        if (Option.isNone(decoded)) {
+          return toolError(
+            "InvalidInput",
+            `Invalid ${name} arguments. Send only the fields in the tool schema and retry.`
+          );
+        }
+
+        const key = `${name}:${JSON.stringify(decoded.value, Object.keys(decoded.value).toSorted())}`;
         const existing = state.keys.indexOf(key);
 
         if (existing === -1) {
-          if (state.keys.length >= MAX_CALLS) {
-            return toolError(
-              "CallLimit",
-              "This step used all 20 research requests. Finish with the sources already collected."
-            );
-          }
-
           state.keys.push(key);
 
           return { slot: state.keys.length - 1 };
@@ -174,13 +185,8 @@ const registration = <K extends ResearchTool>(
 
       const resultDoc = resultDocs[admission.slot];
 
-      if (resultDoc === undefined) {
-        return toolOutput(
-          toolError(
-            "CallLimit",
-            "No research call slot remains. Finish with the sources already collected."
-          )
-        );
+      if (resultDoc === undefined || Option.isNone(decoded)) {
+        return toolOutput(budgetExhausted);
       }
 
       const deadline = AbortSignal.timeout(10_000);

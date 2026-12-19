@@ -382,6 +382,25 @@ it("uses raw anonymous reads and REST for directory and README discovery", async
 });
 
 // @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
+it("refuses anonymous GitHub code search before making a request", async () => {
+  const fetcher = fixture(() => new Response(null, { status: 401 }));
+
+  const result = await toolsFor(fetcher).github_search(
+    { kind: "code", query: "effect" },
+    signal()
+  );
+
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(result.isError).toBe(true);
+  expect(result.body).toHaveProperty("_tag", "GitHubError");
+  expect(result.body).toMatchObject({ authenticated: false, status: 401 });
+  expect(result.body).toHaveProperty(
+    "message",
+    expect.stringContaining("needs a GitHub token")
+  );
+});
+
+// @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
 it("searches anonymously and reports throttling without echoing a provider body", async () => {
   const fetcher = fixture((url) => {
     expect(url.origin).toBe("https://api.github.com");

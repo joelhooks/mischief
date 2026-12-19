@@ -81,6 +81,16 @@ const GitHubError = Schema.TaggedStruct("GitHubError", {
   status: Schema.Int,
 });
 
+const needsToken = (): ResearchResponse => ({
+  body: GitHubError.make({
+    authenticated: false,
+    message:
+      "GitHub code search needs a GitHub token. Search public repositories or issues, or ask the operator to bind MISCHIEF_GITHUB_READ_TOKEN.",
+    status: 401,
+  }),
+  isError: true,
+});
+
 const resetTimeOf = (reset: string | null, retry: string | null) => {
   if (reset !== null && /^\d{1,12}$/u.test(reset)) {
     return DateTime.make(Number(reset) * 1000);
@@ -146,9 +156,7 @@ const githubError = (
     body: GitHubError.make({
       authenticated,
       message:
-        response.status === 401 && !authenticated
-          ? "GitHub requires authentication for this request (including code search). Search public repositories or issues, or ask the operator to bind MISCHIEF_GITHUB_READ_TOKEN."
-          : "GitHub did not return public data. Check the owner/repo, path, ref or search syntax and retry without private repositories.",
+        "GitHub did not return public data. Check the owner/repo, path, ref or search syntax and retry without private repositories.",
       status: response.status,
     }),
     isError: true,
@@ -339,6 +347,10 @@ export const githubResearch = (
     },
     // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
     github_search: async ({ kind, query }, signal) => {
+      if (kind === "code" && !authenticated) {
+        return needsToken();
+      }
+
       const url = new URL(
         `/search/${kind === "repos" ? "repositories" : kind}`,
         API

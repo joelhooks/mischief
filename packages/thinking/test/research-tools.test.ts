@@ -224,15 +224,93 @@ it.effect(
     }).pipe(TestClock.withLive)
 );
 
+const promptOf = (context: TranscriptContext) =>
+  context.messages.flatMap((message) => {
+    if (message.role !== "system" && message.role !== "user") {
+      return [];
+    }
+
+    return [
+      {
+        role: message.role,
+        content: message.content,
+        sections: message.role === "system" ? message.sections : undefined,
+      },
+    ];
+  });
+
 it.effect(
-  "caps new requests at twenty and still returns recorded results at the cap",
+  "keeps the ordinary no-grant model prompt identical with the flag on",
+  () =>
+    Effect.gen(function* promptParity() {
+      const prompts: unknown[] = [];
+
+      const capture: FauxResponseStep = (context) => {
+        prompts.push(promptOf(context));
+        expect(list(context)).toEqual([]);
+
+        return fauxAssistantMessage("ordinary result");
+      };
+
+      const input = { ...call, agent: { model: "deepseek", tools: [] } };
+
+      yield* ask(optionsFor(new MemoryStorage(), [capture]), input);
+      yield* ask(
+        optionsFor(new MemoryStorage(), [capture], handlersFor([])),
+        input
+      );
+
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]).toEqual(prompts[0]);
+    }).pipe(TestClock.withLive)
+);
+
+const webAlternativesReply: FauxResponseStep = (context) => {
+  expect(list(context)).toEqual(["web_search"]);
+
+  return fauxAssistantMessage("public alternatives");
+};
+
+it.effect(
+  "does not mistake alternatives to GitHub for a request to search GitHub",
+  () =>
+    Effect.gen(function* webAlternatives() {
+      const prompt = "Search the web for alternatives to GitHub";
+      const handlers = handlersFor([]);
+
+      const options = optionsFor(
+        new MemoryStorage(),
+        [webAlternativesReply],
+        handlers
+      );
+
+      expect(
+        (yield* ask(options, {
+          ...call,
+          prompt,
+          agent: { model: "deepseek", tools: ["web_search"] },
+        })).output
+      ).toBe("public alternatives");
+
+      const missing = yield* ask(
+        optionsFor(new MemoryStorage(), [], handlers),
+        { ...call, prompt, agent: { model: "deepseek", tools: [] } }
+      ).pipe(Effect.flip);
+
+      expect(missing._tag).toBe("NeedsTool");
+      expect(missing).toMatchObject({ tool: "web_search" });
+    }).pipe(TestClock.withLive)
+);
+
+it.effect(
+  "counts cached calls toward the budget and returns a successful stop signal",
   () =>
     Effect.gen(function* limitedRound() {
       const calls: string[] = [];
       const storage = new MemoryStorage();
 
-      const round = Array.from({ length: 21 }, (_, at) =>
-        fauxToolCall("web_search", { query: `source ${at}` })
+      const round = Array.from({ length: 21 }, () =>
+        fauxToolCall("web_search", { query: "source 0" })
       );
 
       const options = optionsFor(
@@ -240,18 +318,18 @@ it.effect(
         [
           () => fauxAssistantMessage(round, { stopReason: "toolUse" }),
           (context) => {
-            expect(results(context)).toHaveLength(21);
-            expect(results(context).at(-1)).toContain("CallLimit");
-
-            return fauxAssistantMessage(
-              [fauxToolCall("web_search", { query: "source 0" })],
-              { stopReason: "toolUse" }
-            );
-          },
-          (context) => {
             const recorded = results(context);
-            expect(recorded).toHaveLength(22);
-            expect(recorded.at(-1)).toBe('{"source":"web_search"}');
+            expect(recorded).toHaveLength(21);
+            expect(recorded.slice(0, 20)).toEqual(
+              Array.from({ length: 20 }, () => '{"source":"web_search"}')
+            );
+            expect(recorded.at(-1)).toContain("BudgetExhausted");
+
+            const final = context.messages.findLast(
+              (message) => message.role === "toolResult"
+            );
+
+            expect(final?.isError).toBe(false);
 
             return fauxAssistantMessage("enough sources");
           },
@@ -260,7 +338,7 @@ it.effect(
       );
 
       expect((yield* ask(options)).output).toBe("enough sources");
-      expect(calls).toHaveLength(20);
+      expect(calls).toHaveLength(1);
     }).pipe(TestClock.withLive)
 );
 

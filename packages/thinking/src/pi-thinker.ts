@@ -62,7 +62,7 @@ import type { ProviderVerdict } from "./provider-status.js";
 import { receiptOf, requestedOf } from "./receipt.js";
 import type { ThinkDefaults } from "./receipt.js";
 import {
-  missingResearchTool,
+  explicitLiveResearch,
   refusedTool,
   researchInstructions,
 } from "./research-brief.js";
@@ -432,7 +432,9 @@ const thinkerOf = (options: PiThinkerOptions) => {
 
       yield* pi(call, "configure", async () => {
         const active =
-          useResearch && requested.agent.workspace === undefined
+          useResearch &&
+          requested.agent.workspace === undefined &&
+          requested.agent.tools?.some(isResearchTool) === true
             ? research
             : undefined;
 
@@ -889,10 +891,13 @@ const thinkerOf = (options: PiThinkerOptions) => {
           }
 
           const grants = (call.agent.tools ?? []).filter(isResearchTool);
-          const missing = missingResearchTool(call.prompt, grants);
 
-          if (missing !== null) {
-            return Effect.fail(new NeedsTool({ key: call.key, tool: missing }));
+          if (grants.length === 0) {
+            const tool = explicitLiveResearch(call.prompt);
+
+            return tool === undefined
+              ? askModel
+              : Effect.fail(new NeedsTool({ key: call.key, tool }));
           }
 
           return askModel.pipe(

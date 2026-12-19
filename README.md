@@ -12,6 +12,12 @@ Mischief started from the [rat-stack](https://github.com/joelhooks/rat-stack) te
 
 Early, and dogfooded daily. Today a run executes from the CLI with a file store: plans validate and compile, steps journal before their effects, and a run survives kills mid-step without redoing finished work. Agent turns run on Pi Durable against a real model, judges gate work (including inside parallel branches), and mail goes out and comes back over Rat King, exactly once across crashes. Next: replaying a revised plan from its journal, forking agent sessions, and the `PlanRun` Durable Object on celld and Cloudflare.
 
+## Worker research tools
+
+Recorded, non-workspace thinks can use public research tools when the Worker has `MISCHIEF_PEON_TOOLS=on` and the plan grants each tool in both `AgentConfig.tools` and `Envelope.tools`. The flag defaults off. Without grants, ordinary thinks get the same prompt as before.
+
+Public-edge deployment is the primary network fence for `web_fetch`: the Worker has no route to the fleet's private networks. Hostname checks and public DNS checks before each request and redirect add another layer. They do not pin the platform's connection to the checked DNS answer. Rebinding can change the address the platform sees, but cannot add a route from the Worker to a network it could not otherwise reach. Do not enable these tools on a host with private network egress.
+
 ## Durable watches
 
 In v1, the watch ID and observed cursor determine the logical firing ID. Rat King assigns a separate wire message ID per recipient. Before sending, the worker saves each signed envelope with its wire ID. After a restart, it retries with the exact same signed bytes rather than sealing a new envelope. The envelope has no `expiresAt`; the watch deadline and retry cap govern when the worker stops sending.

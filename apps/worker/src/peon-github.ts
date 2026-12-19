@@ -36,6 +36,10 @@ const GitHubRepo = Schema.Struct({
   visibility: Schema.Literal("public"),
 });
 
+const GitHubCommit = Schema.Struct({
+  sha: Schema.String.check(Schema.isPattern(/^[\da-f]{40}$/iu)),
+});
+
 const SearchResults = Schema.Struct({ items: Schema.Array(Schema.Unknown) });
 
 const SearchItem = Schema.Struct({
@@ -244,11 +248,47 @@ export const githubResearch = (
     };
   };
 
+  // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
+  const pinRawRef = async (
+    repo: string,
+    ref: string | undefined,
+    signal: AbortSignal
+  ): Promise<
+    { resolved: string | undefined } | { error: ResearchResponse }
+  > => {
+    if (authenticated || ref?.includes("/") !== true) {
+      return { resolved: ref };
+    }
+
+    pathOf(ref);
+
+    const commit = await apiGet(
+      new URL(`/repos/${pathOf(repo)}/commits/${encodeURIComponent(ref)}`, API),
+      signal,
+      false
+    );
+
+    if (!commit.ok) {
+      return { error: githubError(commit, false) };
+    }
+
+    const { sha } = await decodeJson(GitHubCommit, commit);
+
+    return { resolved: sha };
+  };
+
   return {
     // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
     github_read: async ({ path, ref, repo }, signal) => {
       const isReadme = path === undefined || path === "";
       const endpoint = isReadme ? "readme" : `contents/${pathOf(path)}`;
+      const pinned = await pinRawRef(repo, ref, signal);
+
+      if ("error" in pinned) {
+        return pinned.error;
+      }
+
+      const { resolved } = pinned;
 
       if (authenticated) {
         const problem = await publicRepo(repo, signal);
@@ -260,7 +300,7 @@ export const githubResearch = (
         const raw = await readRaw(
           repo,
           isReadme ? "README.md" : path,
-          ref,
+          resolved,
           signal
         );
 
@@ -271,9 +311,9 @@ export const githubResearch = (
 
       const url = new URL(`/repos/${pathOf(repo)}/${endpoint}`, API);
 
-      if (ref !== undefined) {
-        pathOf(ref);
-        url.searchParams.set("ref", ref);
+      if (resolved !== undefined) {
+        pathOf(resolved);
+        url.searchParams.set("ref", resolved);
       }
 
       const response = await apiGet(url, signal);
@@ -303,7 +343,7 @@ export const githubResearch = (
 
       if (!authenticated) {
         return (
-          (await readRaw(repo, content.path, ref, signal)) ?? {
+          (await readRaw(repo, content.path, resolved, signal)) ?? {
             body: GitHubError.make({
               authenticated,
               message:

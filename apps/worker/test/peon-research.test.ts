@@ -4,7 +4,8 @@ import { Thinker } from "@mischief/core";
 import { gatewayThinkerOptions, piThinker } from "@mischief/thinking";
 import type { GatewayConfig } from "@mischief/thinking";
 import { nodeSqliteStorageFor } from "@mischief/thinking/node";
-import { Effect, FileSystem, Redacted, Schema } from "effect";
+import { Effect, FileSystem, Layer, Logger, Redacted, Schema } from "effect";
+import { constVoid } from "effect/Function";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 
@@ -167,49 +168,147 @@ it.each([
   expect(fetcher).not.toHaveBeenCalled();
 });
 
-it.each([
-  "10.0.0.1",
-  "172.16.0.1",
-  "192.168.0.1",
-  "169.254.2.2",
-  "100.64.0.1",
-  "100.127.255.254",
-])(
-  "checks a redirected hostname's DNS before fetching its origin (%s)",
+const privateTargets = [
+  { range: "loopback 127.0.0.0/8", data: "127.1.2.3", type: 1 },
+  { range: "loopback ::1", data: "::1", type: 28 },
+  { range: "RFC 1918 10.0.0.0/8", data: "10.0.0.1", type: 1 },
+  { range: "RFC 1918 172.16.0.0/12", data: "172.31.0.1", type: 1 },
+  { range: "RFC 1918 192.168.0.0/16", data: "192.168.0.1", type: 1 },
+  {
+    range: "CGNAT and tailnet 100.64.0.0/10 start",
+    data: "100.64.0.1",
+    type: 1,
+  },
+  {
+    range: "CGNAT and tailnet 100.64.0.0/10 end",
+    data: "100.127.255.254",
+    type: 1,
+  },
+  { range: "link-local 169.254.0.0/16", data: "169.254.2.2", type: 1 },
+  { range: "metadata 169.254.169.254", data: "169.254.169.254", type: 1 },
+  { range: "IPv6 ULA fc00::/7", data: "fc00::1", type: 28 },
+  { range: "IPv6 ULA fd00:: within fc00::/7", data: "fd00::1", type: 28 },
+  { range: "IPv6 link-local fe80::/10", data: "febf::1", type: 28 },
+  { range: "mapped IPv4 loopback", data: "::ffff:127.1.2.3", type: 28 },
+  { range: "mapped IPv4 RFC 1918 10/8", data: "::ffff:10.0.0.1", type: 28 },
+  {
+    range: "mapped IPv4 RFC 1918 172.16/12",
+    data: "::ffff:172.16.0.1",
+    type: 28,
+  },
+  {
+    range: "mapped IPv4 RFC 1918 192.168/16",
+    data: "::ffff:192.168.0.1",
+    type: 28,
+  },
+  { range: "mapped IPv4 CGNAT", data: "::ffff:100.64.0.1", type: 28 },
+  {
+    range: "mapped IPv4 link-local metadata",
+    data: "::ffff:a9fe:a9fe",
+    type: 28,
+  },
+  { range: "tailnet *.ts.net", data: "a.ts.net.", type: 5 },
+  { range: "localhost", data: "localhost.", type: 5 },
+  { range: ".internal", data: "a.internal.", type: 5 },
+  { range: ".local", data: "a.local.", type: 5 },
+];
+
+const dnsOrigin = "https://cloudflare-dns.com";
+
+const redirectOrigin = "https://redirect.example.org";
+
+const privateOrigin = "https://private.example.org";
+
+const privateDns = (url: URL, target: (typeof privateTargets)[number]) => {
+  const a = url.searchParams.get("type") === "A";
+
+  const answer: { data: string; type: number }[] = a
+    ? [{ data: "93.184.216.34", type: 1 }]
+    : [];
+
+  if (a === (target.type !== 28)) {
+    answer.push({ data: target.data, type: target.type });
+  }
+
+  return Response.json({ Status: 0, Answer: answer });
+};
+
+it.each(privateTargets)(
+  "rejects DNS answers for $range before contacting the origin",
   // @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
-  async (address) => {
+  async (target) => {
+    const fetcher = fixture((url) => privateDns(url, target));
+
+    const result = await toolsFor(fetcher).web_fetch(
+      { url: privateOrigin },
+      signal()
+    );
+
+    const calls = fetcher.mock.calls.map(([url]) => new URL(inputUrl(url)));
+
+    expect(result).toHaveProperty("body._tag", "ResearchRefused");
+    expect(calls.map((url) => url.origin)).toEqual([dnsOrigin, dnsOrigin]);
+    expect(calls.map((url) => url.searchParams.get("type"))).toEqual([
+      "A",
+      "AAAA",
+    ]);
+  }
+);
+
+it.each(privateTargets)(
+  "rejects $range on a later redirect hop before contacting that origin",
+  // @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
+  async (target) => {
     const fetcher = fixture((url) => {
-      if (url.origin === PUBLIC) {
+      if (url.origin === PUBLIC || url.origin === redirectOrigin) {
         return new Response(null, {
-          headers: { Location: "https://redirect.example.org/private" },
+          headers: {
+            Location: url.origin === PUBLIC ? redirectOrigin : privateOrigin,
+          },
           status: 302,
         });
       }
 
-      return dns(
-        url,
-        url.searchParams.get("name") === "redirect.example.org"
-          ? address
-          : undefined
-      );
+      return url.searchParams.get("name") === "private.example.org"
+        ? privateDns(url, target)
+        : dns(url);
     });
 
     const result = await toolsFor(fetcher).web_fetch({ url: PUBLIC }, signal());
-
-    const origins = fetcher.mock.calls.map(
-      ([url]) => new URL(inputUrl(url)).origin
-    );
+    const calls = fetcher.mock.calls.map(([url]) => new URL(inputUrl(url)));
 
     expect(result).toHaveProperty("body._tag", "ResearchRefused");
-    expect(result.isError).toBe(true);
+    expect(calls.map((url) => url.origin)).toEqual([
+      dnsOrigin,
+      dnsOrigin,
+      PUBLIC,
+      dnsOrigin,
+      dnsOrigin,
+      redirectOrigin,
+      dnsOrigin,
+      dnsOrigin,
+    ]);
     expect(
-      origins.filter((origin) => origin !== "https://cloudflare-dns.com")
-    ).toEqual([PUBLIC]);
+      calls
+        .filter((url) => url.origin === dnsOrigin)
+        .map((url) => url.searchParams.get("name"))
+    ).toEqual([
+      "example.com",
+      "example.com",
+      "redirect.example.org",
+      "redirect.example.org",
+      "private.example.org",
+      "private.example.org",
+    ]);
   }
 );
 
 it.each([
   ["https://100.64.0.1", 1],
+  ["https://a.ts.net", 1],
+  ["https://localhost", 1],
+  ["https://a.internal", 1],
+  ["https://a.local", 1],
   ["/next", 6],
 ])(
   "checks redirect target %s before its next fetch",
@@ -245,7 +344,7 @@ it("follows a public redirect without credentials and extracts only text", async
 
     if (url.href === `${PUBLIC}/ok`) {
       return new Response(
-        `<p>${DOC} &amp; text</p><script>not data</script><style>not data</style>`,
+        `<p title="1 > 0">${DOC} &amp; text</p><script data-test=">">hiddenScript()</script><style data-test='>'>hiddenStyle</style><noscript>hiddenFallback</noscript><template><template>hiddenNested</template>hiddenOuter</template>`,
         { headers: { "content-type": "text/html" } }
       );
     }
@@ -379,6 +478,59 @@ it("uses raw anonymous reads and REST for directory and README discovery", async
   for (const [, init] of fetcher.mock.calls) {
     expect(new Headers(init?.headers).has("authorization")).toBe(false);
   }
+});
+
+// @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
+it("pins a slash ref to a commit instead of reading an ambiguous raw path", async () => {
+  const sha = "a".repeat(40);
+  const commit = "https://api.github.com/repos/a/b/commits/topic%2Fguide";
+  const pinned = `https://raw.githubusercontent.com/a/b/${sha}/docs/index.md`;
+
+  const overlapping =
+    "https://raw.githubusercontent.com/a/b/topic/guide/docs/index.md";
+
+  const fetcher = fixture((url) => {
+    if (url.href === commit) {
+      return Response.json({ sha });
+    }
+
+    return new Response(
+      url.href === pinned ? "slash branch file" : "nested path file"
+    );
+  });
+
+  const read = toolsFor(fetcher).github_read;
+
+  const slash = await read(
+    { repo: "a/b", ref: "topic/guide", path: "docs/index.md" },
+    signal()
+  );
+
+  const nested = await read(
+    { repo: "a/b", ref: "topic", path: "guide/docs/index.md" },
+    signal()
+  );
+
+  expect(slash.body).toMatchObject({
+    authenticated: false,
+    text: "slash branch file",
+    url: pinned,
+  });
+  expect(nested.body).toMatchObject({
+    authenticated: false,
+    text: "nested path file",
+    url: overlapping,
+  });
+  expect(fetcher.mock.calls.map(([url]) => inputUrl(url))).toEqual([
+    commit,
+    pinned,
+    overlapping,
+  ]);
+  expect(
+    fetcher.mock.calls.every(
+      ([, init]) => !new Headers(init?.headers).has("authorization")
+    )
+  ).toBe(true);
 });
 
 // @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
@@ -538,10 +690,13 @@ const researchCalls = [
   { name: "github_search", args: { kind: "repos", query: "durable" } },
   { name: "web_fetch", args: { url: PUBLIC } },
   { name: "web_search", args: { query: "workflows" } },
+  { name: "web_search", args: { query: "write rejected with echoed headers" } },
 ];
 
+const researchGrants = [...new Set(researchCalls.map(({ name }) => name))];
+
 it.effect(
-  "a DeepSeek tool turn consumes all four Worker fetch fixtures and recorded replay makes no requests",
+  "DeepSeek uses all four tools, replay makes no requests, and neither a Brave result nor an echoed provider error leaks its key",
   () =>
     Effect.gen(function* deepSeekResearchTurn() {
       const fs = yield* FileSystem.FileSystem;
@@ -549,6 +704,22 @@ it.effect(
       const dir = yield* fs.makeTempDirectoryScoped({
         prefix: "worker-research-",
       });
+
+      const logs: string[] = [];
+
+      const consoleLogs = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          (["debug", "error", "info", "log", "warn"] as const).map((name) =>
+            vi.spyOn(console, name).mockImplementation(constVoid)
+          )
+        ),
+        (spies) =>
+          Effect.sync(() => {
+            for (const spy of spies) {
+              spy.mockRestore();
+            }
+          })
+      );
 
       const fetcher = fixture((url) => {
         switch (url.origin) {
@@ -569,11 +740,23 @@ it.effect(
           }
 
           case "https://api.search.brave.com": {
+            if (
+              url.searchParams.get("q") === "write rejected with echoed headers"
+            ) {
+              return new Response(
+                `X-Subscription-Token: ${BRAVE_KEY}\nAuthorization: Bearer ${BRAVE_KEY}`,
+                {
+                  headers: { "X-Subscription-Token": BRAVE_KEY },
+                  status: 403,
+                }
+              );
+            }
+
             return Response.json({
               web: {
                 results: [
                   {
-                    description: "Brave snippet",
+                    description: `Brave snippet with ${BRAVE_KEY} and\nAuthorization: Bearer ${BRAVE_KEY}`,
                     title: "source",
                     url: PUBLIC,
                   },
@@ -600,7 +783,8 @@ it.effect(
         const sent = Schema.decodeUnknownSync(DeepSeekRequest)(init?.body);
         expect(
           sent.tools.map(({ function: tool }) => tool.name).toSorted()
-        ).toEqual(researchCalls.map(({ name }) => name));
+        ).toEqual(researchGrants);
+        expect(JSON.stringify(sent)).not.toContain(BRAVE_KEY);
 
         const toolResults = sent.messages
           .filter(({ role }) => role === "tool")
@@ -622,11 +806,15 @@ it.effect(
           );
         }
 
-        expect(toolResults).toHaveLength(4);
+        expect(toolResults).toHaveLength(5);
         expect(JSON.stringify(toolResults)).toContain("README from raw");
         expect(JSON.stringify(toolResults)).toContain("https://github.com/a/b");
         expect(JSON.stringify(toolResults)).toContain("public web text");
-        expect(JSON.stringify(toolResults)).toContain("Brave snippet");
+        expect(JSON.stringify(toolResults)).toContain(
+          "Brave snippet with [redacted]"
+        );
+        expect(JSON.stringify(toolResults)).toContain("BraveError");
+        expect(JSON.stringify(toolResults)).not.toContain(BRAVE_KEY);
 
         return await Promise.resolve(
           turn({ content: "four verified sources" }, "stop")
@@ -646,7 +834,7 @@ it.effect(
       const call = {
         agent: {
           model: "deepseek",
-          tools: researchCalls.map(({ name }) => name),
+          tools: researchGrants,
         },
         ceiling: "high",
         epoch: 0,
@@ -659,17 +847,34 @@ it.effect(
       const ask = () =>
         Thinker.use(({ think }) => think(call)).pipe(
           Effect.provide(
-            piThinker({
-              ...gatewayThinkerOptions(nodeSqliteStorageFor(dir), config),
-              research: toolsFor(fetcher),
-            })
+            Layer.merge(
+              piThinker({
+                ...gatewayThinkerOptions(nodeSqliteStorageFor(dir), config),
+                research: toolsFor(fetcher),
+              }),
+              Logger.layer([
+                Logger.formatSimple.pipe(Logger.map((line) => logs.push(line))),
+              ])
+            )
           )
         );
 
       expect((yield* ask()).output).toBe("four verified sources");
       expect((yield* ask()).output).toBe("four verified sources");
       expect(config.deepseekGo.fetch).toHaveBeenCalledTimes(2);
-      expect(fetcher).toHaveBeenCalledTimes(6);
+      expect(fetcher).toHaveBeenCalledTimes(7);
+
+      const recorded = new TextDecoder().decode(
+        yield* fs.readFile(`${dir}/research.sqlite`)
+      );
+
+      expect(recorded).toContain("Brave snippet with [redacted]");
+      expect(recorded).toContain("BraveError");
+      expect(recorded).not.toContain(BRAVE_KEY);
+      expect(JSON.stringify(logs)).not.toContain(BRAVE_KEY);
+      expect(
+        JSON.stringify(consoleLogs.map((spy) => spy.mock.calls))
+      ).not.toContain(BRAVE_KEY);
     }).pipe(
       Effect.scoped,
       Effect.provide(NodeServices.layer),

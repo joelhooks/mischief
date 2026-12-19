@@ -266,7 +266,7 @@ const promptOf = (context: TranscriptContext) =>
   });
 
 it.effect(
-  "keeps the ordinary no-grant model prompt identical with the flag on",
+  "advertises no research tools when unconfigured and keeps the no-grant prompt unchanged",
   () =>
     Effect.gen(function* promptParity() {
       const prompts: unknown[] = [];
@@ -290,8 +290,14 @@ it.effect(
         input
       );
 
-      expect(prompts).toHaveLength(2);
+      yield* ask(optionsFor(new MemoryStorage(), [capture]), {
+        ...input,
+        agent: { model: "deepseek", tools: ["web_search"] },
+      });
+
+      expect(prompts).toHaveLength(3);
       expect(prompts[1]).toEqual(prompts[0]);
+      expect(prompts[2]).toEqual(prompts[0]);
     }).pipe(TestClock.withLive)
 );
 
@@ -362,7 +368,69 @@ it.effect(
     }).pipe(TestClock.withLive)
 );
 
-it.effect("aborts a pending research call at its own ten-second deadline", () =>
+const refusalBudgetRound = () =>
+  fauxAssistantMessage(
+    [
+      ...Array.from({ length: 19 }, () =>
+        fauxToolCall("needs_tool", {
+          tool: "web_fetch",
+          why: "This tool is already granted.",
+        })
+      ),
+      fauxToolCall("web_fetch", { url: "https://example.com" }),
+      fauxToolCall("needs_tool", { tool: "github_search" }),
+      fauxToolCall("web_fetch", { url: "https://example.org" }),
+    ],
+    { stopReason: "toolUse" }
+  );
+
+const refuseAtLimit: FauxResponseStep = (context) => {
+  const replies = results(context);
+  expect(replies).toHaveLength(22);
+  expect(
+    replies
+      .slice(0, 19)
+      .every((text) => text.includes("Choose an ungranted research tool"))
+  ).toBe(true);
+  expect(replies[19]).toBe('{"source":"web_fetch"}');
+  expect(replies[20]).toContain("BudgetExhausted");
+  expect(replies[21]).toContain("BudgetExhausted");
+
+  return fauxAssistantMessage(
+    [
+      fauxToolCall("needs_tool", {
+        tool: "github_search",
+        why: "The step needs live repository search.",
+      }),
+    ],
+    { stopReason: "toolUse" }
+  );
+};
+
+it.effect(
+  "charges invalid needs_tool calls and still accepts a valid refusal at the cap",
+  () =>
+    Effect.gen(function* refusalBudget() {
+      const called: string[] = [];
+
+      const options = optionsFor(
+        new MemoryStorage(),
+        [refusalBudgetRound, refuseAtLimit],
+        handlersFor(called)
+      );
+
+      const refused = yield* ask(options, {
+        ...call,
+        agent: { model: "deepseek", tools: ["web_fetch"] },
+      }).pipe(Effect.flip);
+
+      expect(refused._tag, refused.message).toBe("NeedsTool");
+      expect(refused).toMatchObject({ tool: "github_search" });
+      expect(called).toEqual(["web_fetch"]);
+    }).pipe(TestClock.withLive)
+);
+
+it.effect("aborts a pending web fetch at its own ten-second deadline", () =>
   Effect.gen(function* deadline() {
     const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
 
@@ -381,7 +449,7 @@ it.effect("aborts a pending research call at its own ten-second deadline", () =>
     const handlers: ResearchHandlers = {
       ...handlersFor([]),
       // @effect-diagnostics-next-line asyncFunction:off -- Wait for an AbortSignal like a pending provider request.
-      web_search: async (_input, signal) => {
+      web_fetch: async (_input, signal) => {
         const body = new ReadableStream<Uint8Array>({
           start(controller) {
             const abort = () => {
@@ -405,7 +473,7 @@ it.effect("aborts a pending research call at its own ten-second deadline", () =>
       [
         () =>
           fauxAssistantMessage(
-            [fauxToolCall("web_search", { query: "slow response" })],
+            [fauxToolCall("web_fetch", { url: "https://example.com/slow" })],
             { stopReason: "toolUse" }
           ),
         (context) => {

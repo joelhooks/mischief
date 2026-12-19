@@ -7,6 +7,12 @@ import { ResearchToolName } from "@mischief/core";
 import type { ResearchTool } from "@mischief/core";
 import { Option, Schema } from "effect";
 
+import {
+  budgetExhausted,
+  ResearchDoc,
+  spendRefusalCall,
+} from "./research-budget.js";
+
 const NEEDS_TOOL = "needs_tool";
 
 export const ResearchRefusal = defineDoc<{ tool?: ResearchTool }>({
@@ -22,12 +28,17 @@ export const ResearchRefusal = defineDoc<{ tool?: ResearchTool }>({
 const refusalExtension = (missing: readonly ResearchTool[]) => {
   const input = Schema.Struct({
     tool: Schema.Literals(missing),
-    why: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)),
+    why: Schema.String.check(Schema.isMaxLength(1024)),
   });
 
   const decode = Schema.decodeUnknownOption(input, {
     onExcessProperty: "error",
   });
+
+  const invalidInput = {
+    tool: Option.getOrThrow(Option.fromNullishOr(missing[0])),
+    why: "",
+  };
 
   const tool = defineTool({
     callers: ["model"],
@@ -36,25 +47,36 @@ const refusalExtension = (missing: readonly ResearchTool[]) => {
     executionMode: "sequential",
     // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable tool tasks and commits use Promise callbacks.
     execute: async (args, api, context) => {
-      const value = decode(args);
+      const value = decode(args).pipe(
+        Option.filter(({ why }) => why.trim() !== "")
+      );
+
+      // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable tool tasks and commits use Promise callbacks.
+      const admitted = await api.commit(async (tx) => {
+        const state = await tx.doc(ResearchDoc, api.conversationId);
+        const spent = spendRefusalCall(state, api.taskId);
+
+        if (Option.isSome(value)) {
+          const refusal = await tx.doc(ResearchRefusal, api.conversationId);
+          refusal.tool ??= value.value.tool;
+        }
+
+        return spent;
+      }, context);
 
       if (Option.isNone(value)) {
         return {
-          isError: true,
+          isError: admitted,
           output: [
             {
               type: "text",
-              text: "Choose an ungranted research tool and give a reason up to 1024 characters.",
+              text: admitted
+                ? "Choose an ungranted research tool and give a nonempty reason up to 1024 characters."
+                : budgetExhausted.text,
             },
           ],
         };
       }
-
-      // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable tool tasks and commits use Promise callbacks.
-      await api.commit(async (tx) => {
-        const refusal = await tx.doc(ResearchRefusal, api.conversationId);
-        refusal.tool ??= value.value.tool;
-      }, context);
 
       return {
         control: {
@@ -69,6 +91,8 @@ const refusalExtension = (missing: readonly ResearchTool[]) => {
       ...Schema.toJsonSchemaDocument(input).schema,
       additionalProperties: false,
     },
+    prepareArguments: (args) =>
+      Option.getOrElse(decode(args), () => invalidInput),
     replay: "safe",
   });
 

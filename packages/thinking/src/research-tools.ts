@@ -9,6 +9,12 @@ import type { ResearchTool } from "@mischief/core";
 import { Option, Schema } from "effect";
 
 import { ResearchRefusal } from "./research-brief.js";
+import {
+  budgetExhausted,
+  MAX_CALLS,
+  ResearchDoc,
+  spendResearchCall,
+} from "./research-budget.js";
 
 const Query = Schema.String.check(
   Schema.isMinLength(1),
@@ -63,29 +69,12 @@ export type ResearchHandlers = {
   ) => Promise<ResearchResponse>;
 };
 
-const MAX_CALLS = 20;
-
 const MAX_RESPONSE_BYTES = 144 * 1024;
 
 interface RecordedResult {
   text: string;
   isError: boolean;
 }
-
-const ResearchDoc = defineDoc<{
-  keys: string[];
-  calls?: number;
-  admitted?: string[];
-  redrive?: { attempt: number; remaining: string[] };
-}>({
-  checkpointWhen: () => false,
-  fork: "initial",
-  history: "latest",
-  initial: () => ({ keys: [] }),
-  kind: "mischief.research",
-  scope: "conversation",
-  version: 1,
-});
 
 // oxlint-disable-next-line typescript/promise-function-async -- This delegates to the Pi Durable commit Promise.
 export const prepareResearchRedrive = (
@@ -129,20 +118,6 @@ const toolError = (_tag: string, message: string): RecordedResult => ({
   isError: true,
   text: JSON.stringify({ _tag, message }),
 });
-
-const BudgetExhausted = Schema.TaggedStruct("BudgetExhausted", {
-  message: Schema.String,
-});
-
-const budgetExhausted: RecordedResult = {
-  isError: false,
-  text: JSON.stringify(
-    BudgetExhausted.make({
-      message:
-        "This step used all 20 research calls. Stop calling tools and finish with the sources already collected.",
-    })
-  ),
-};
 
 const registration = <K extends ResearchTool>(
   name: K,
@@ -208,13 +183,9 @@ const registration = <K extends ResearchTool>(
           return result;
         }
 
-        const calls = state.calls ?? state.keys.length;
-
-        if (calls >= MAX_CALLS) {
+        if (!spendResearchCall(state)) {
           return budgetExhausted;
         }
-
-        state.calls = calls + 1;
 
         if (key === undefined) {
           return toolError(

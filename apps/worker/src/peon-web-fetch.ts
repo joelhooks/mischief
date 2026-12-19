@@ -167,20 +167,89 @@ const decodeEntity = (whole: string, entity: string) => {
   return point > 0 && point <= 0x10_ff_ff ? String.fromCodePoint(point) : "�";
 };
 
-const htmlText = (html: string) =>
-  html
-    .replaceAll(/<!--[\s\S]*?(?:-->|$)/gu, " ")
-    .replaceAll(
-      /<(?<ignored>script|style|template|noscript|head|svg)\b[^>]*>[\s\S]*?(?:<\/\k<ignored>\s*>|$)/giu,
-      " "
-    )
-    .replaceAll(/<\/?[a-z!][^<>]*>/giu, " ")
+const rawTextElements = new Set(["script", "style", "noscript"]);
+
+const hiddenContainers = new Set(["head", "svg", "template"]);
+
+const tagEnd = (html: string, start: number) => {
+  const remainder = /(?:[^>"']|"[^"]*"|'[^']*')*>/uy;
+  remainder.lastIndex = start;
+
+  return remainder.test(html) ? remainder.lastIndex : html.length;
+};
+
+const rawTextEnd = (html: string, name: string, start: number) => {
+  const closing = new RegExp(`</${name}(?=[\\s/>])`, "giu");
+  closing.lastIndex = start;
+
+  return closing.test(html) ? tagEnd(html, closing.lastIndex) : html.length;
+};
+
+const htmlText = (html: string) => {
+  const tag = /<(?<close>\/?)(?<name>[a-z][\w:-]*)(?=[\s/>])/iuy;
+  const hidden: string[] = [];
+  const output: string[] = [];
+  let offset = 0;
+
+  while (offset < html.length) {
+    const next = html.indexOf("<", offset);
+    const end = next === -1 ? html.length : next;
+
+    if (hidden.length === 0) {
+      output.push(html.slice(offset, end));
+    }
+
+    if (next === -1) {
+      break;
+    }
+
+    if (html.startsWith("<!--", next)) {
+      const closing = html.indexOf("-->", next + 4);
+      offset = closing === -1 ? html.length : closing + 3;
+      output.push(" ");
+      continue;
+    }
+
+    tag.lastIndex = next;
+    const match = tag.exec(html);
+    const name = match?.groups?.name?.toLowerCase();
+
+    if (name === undefined) {
+      offset = html.startsWith("<!", next) ? tagEnd(html, next + 2) : next + 1;
+
+      if (offset === next + 1 && hidden.length === 0) {
+        output.push("<");
+      }
+
+      continue;
+    }
+
+    offset = tagEnd(html, tag.lastIndex);
+
+    if (match?.groups?.close === "/") {
+      const index = hidden.lastIndexOf(name);
+
+      if (index !== -1) {
+        hidden.length = index;
+      }
+    } else if (rawTextElements.has(name)) {
+      offset = rawTextEnd(html, name, offset);
+    } else if (hiddenContainers.has(name)) {
+      hidden.push(name);
+    }
+
+    output.push(" ");
+  }
+
+  return output
+    .join("")
     .replaceAll(
       /&(?<entity>amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[\da-f]{1,6});/giu,
       decodeEntity
     )
     .replaceAll(/\s+/gu, " ")
     .trim();
+};
 
 interface FetchedPage {
   readonly status: number;

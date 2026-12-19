@@ -3,9 +3,12 @@ import {
   defineExtension,
   defineTool,
 } from "@earendil-works/pi-durable";
+import type { Conversation } from "@earendil-works/pi-durable";
 import { ResearchToolName } from "@mischief/core";
 import type { ResearchTool } from "@mischief/core";
 import { Option, Schema } from "effect";
+
+import { ResearchRefusal } from "./research-brief.js";
 
 const Query = Schema.String.check(
   Schema.isMinLength(1),
@@ -69,7 +72,12 @@ interface RecordedResult {
   isError: boolean;
 }
 
-const ResearchDoc = defineDoc<{ keys: string[]; calls?: number }>({
+const ResearchDoc = defineDoc<{
+  keys: string[];
+  calls?: number;
+  admitted?: string[];
+  redrive?: { attempt: number; remaining: string[] };
+}>({
   checkpointWhen: () => false,
   fork: "initial",
   history: "latest",
@@ -78,6 +86,27 @@ const ResearchDoc = defineDoc<{ keys: string[]; calls?: number }>({
   scope: "conversation",
   version: 1,
 });
+
+// oxlint-disable-next-line typescript/promise-function-async -- This delegates to the Pi Durable commit Promise.
+export const prepareResearchRedrive = (
+  conversation: Conversation,
+  attempt: number,
+  context: Parameters<Conversation["commit"]>[1]
+) =>
+  conversation.commit(
+    // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable commits use Promise callbacks.
+    async (tx) => {
+      const state = await tx.doc(ResearchDoc, conversation.id);
+
+      if (state.redrive?.attempt !== attempt) {
+        state.redrive = {
+          attempt,
+          remaining: [...(state.admitted ?? state.keys)],
+        };
+      }
+    },
+    context
+  );
 
 const resultDocs = Array.from({ length: MAX_CALLS }, (_, slot) =>
   defineDoc<{ result: { text: string; isError: boolean } | null }>({
@@ -137,7 +166,48 @@ const registration = <K extends ResearchTool>(
 
       // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable tool tasks and commits use Promise callbacks.
       const admission = await api.commit(async (tx) => {
+        const refusal = await tx.doc(ResearchRefusal, api.conversationId);
+
+        if (refusal.tool !== undefined) {
+          return toolError(
+            "ResearchStopped",
+            "The think already recorded an ungranted tool it needs."
+          );
+        }
+
         const state = await tx.doc(ResearchDoc, api.conversationId);
+
+        const key = Option.isNone(decoded)
+          ? undefined
+          : `${name}:${JSON.stringify(decoded.value, Object.keys(decoded.value).toSorted())}`;
+
+        const existing = key === undefined ? -1 : state.keys.indexOf(key);
+        const resultDoc = resultDocs[existing];
+
+        const saved =
+          resultDoc === undefined
+            ? null
+            : await tx.doc(resultDoc, api.conversationId);
+
+        const recorded = saved?.result;
+
+        const result =
+          recorded === null || recorded === undefined
+            ? toolError(
+                "Interrupted",
+                "The earlier attempt ended before recording a result. Use another public source."
+              )
+            : { isError: recorded.isError, text: recorded.text };
+
+        const remaining = state.redrive?.remaining;
+        const replay = key === undefined ? -1 : (remaining?.indexOf(key) ?? -1);
+
+        if (remaining !== undefined && replay !== -1 && existing !== -1) {
+          remaining.splice(replay, 1);
+
+          return result;
+        }
+
         const calls = state.calls ?? state.keys.length;
 
         if (calls >= MAX_CALLS) {
@@ -146,37 +216,23 @@ const registration = <K extends ResearchTool>(
 
         state.calls = calls + 1;
 
-        if (Option.isNone(decoded)) {
+        if (key === undefined) {
           return toolError(
             "InvalidInput",
             `Invalid ${name} arguments. Send only the fields in the tool schema and retry.`
           );
         }
 
-        const key = `${name}:${JSON.stringify(decoded.value, Object.keys(decoded.value).toSorted())}`;
-        const existing = state.keys.indexOf(key);
+        state.admitted ??= [...state.keys];
+        state.admitted.push(key);
 
-        if (existing === -1) {
-          state.keys.push(key);
-
-          return { slot: state.keys.length - 1 };
+        if (existing !== -1) {
+          return result;
         }
 
-        const resultDoc = resultDocs[existing];
+        state.keys.push(key);
 
-        const saved =
-          resultDoc === undefined
-            ? null
-            : await tx.doc(resultDoc, api.conversationId);
-
-        const result = saved?.result;
-
-        return result === null || result === undefined
-          ? toolError(
-              "Interrupted",
-              "The earlier attempt ended before recording a result. Use another public source."
-            )
-          : { isError: result.isError, text: result.text };
+        return { slot: state.keys.length - 1 };
       }, context);
 
       if (!("slot" in admission)) {

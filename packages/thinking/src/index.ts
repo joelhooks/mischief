@@ -30,4 +30,6 @@ export type { PiThinkerOptions } from "./pi-thinker.js";
 
 export type { ThinkDefaults } from "./receipt.js";
 
+export { DEFAULT_WEB_SEARCH_COUNT } from "./research-tools.js";
+
 export type { ResearchHandlers, ResearchResponse } from "./research-tools.js";

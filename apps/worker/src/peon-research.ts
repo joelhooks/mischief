@@ -1,3 +1,4 @@
+import { DEFAULT_WEB_SEARCH_COUNT } from "@mischief/thinking";
 import type { ResearchHandlers, ResearchResponse } from "@mischief/thinking";
 import { Schema } from "effect";
 
@@ -82,49 +83,51 @@ export const peonResearch = (
     web_fetch: guarded(async ({ url }, signal) => ({
       body: { ...(await webFetch(fetcher, url, signal, clean)) },
     })),
-    // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
-    web_search: guarded(async ({ count = 5, query }, signal) => {
-      if (brave === "") {
-        throw new ResearchFaultError(
-          "web_search has no Brave key. Ask the host operator to bind MISCHIEF_BRAVE_KEY, or use another granted tool."
-        );
-      }
+    web_search: guarded(
+      // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
+      async ({ count = DEFAULT_WEB_SEARCH_COUNT, query }, signal) => {
+        if (brave === "") {
+          throw new ResearchFaultError(
+            "web_search has no Brave key. Ask the host operator to bind MISCHIEF_BRAVE_KEY, or use another granted tool."
+          );
+        }
 
-      const url = new URL(BRAVE);
-      url.searchParams.set("q", query);
-      url.searchParams.set("count", String(Math.min(count, 10)));
+        const url = new URL(BRAVE);
+        url.searchParams.set("q", query);
+        url.searchParams.set("count", String(Math.min(count, 10)));
 
-      const response = await get(fetcher, url, signal, {
-        Accept: "application/json",
-        "X-Subscription-Token": brave,
-      });
+        const response = await get(fetcher, url, signal, {
+          Accept: "application/json",
+          "X-Subscription-Token": brave,
+        });
 
-      if (!response.ok) {
-        discard(response);
+        if (!response.ok) {
+          discard(response);
+
+          return {
+            body: BraveError.make({
+              message:
+                "Brave did not return search results. Check the key or quota, or try another public source.",
+              status: response.status,
+            }),
+            isError: true,
+          };
+        }
+
+        const { web } = await decodeJson(BraveResult, response);
 
         return {
-          body: BraveError.make({
-            message:
-              "Brave did not return search results. Check the key or quota, or try another public source.",
-            status: response.status,
-          }),
-          isError: true,
+          body: {
+            results: (web?.results ?? [])
+              .slice(0, count)
+              .map(({ description, title, url: resultUrl }) => ({
+                snippet: display(description),
+                title: display(title),
+                url: display(resultUrl),
+              })),
+          },
         };
       }
-
-      const { web } = await decodeJson(BraveResult, response);
-
-      return {
-        body: {
-          results: (web?.results ?? [])
-            .slice(0, count)
-            .map(({ description, title, url: resultUrl }) => ({
-              snippet: display(description),
-              title: display(title),
-              url: display(resultUrl),
-            })),
-        },
-      };
-    }),
+    ),
   };
 };

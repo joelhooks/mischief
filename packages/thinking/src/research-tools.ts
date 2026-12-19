@@ -7,6 +7,7 @@ import type { Conversation } from "@earendil-works/pi-durable";
 import { ResearchToolName } from "@mischief/core";
 import type { ResearchTool } from "@mischief/core";
 import { Option, Schema } from "effect";
+import { identity } from "effect/Function";
 
 import { ResearchRefusal } from "./research-brief.js";
 import {
@@ -15,6 +16,8 @@ import {
   ResearchDoc,
   spendResearchCall,
 } from "./research-budget.js";
+
+export const DEFAULT_WEB_SEARCH_COUNT = 5;
 
 const Query = Schema.String.check(
   Schema.isMinLength(1),
@@ -53,8 +56,7 @@ const descriptions = {
   github_search:
     "Search public GitHub repositories, code or issues using GitHub search syntax.",
   web_fetch: "Read a public HTTPS page as text without running scripts.",
-  web_search:
-    "Search the public web for current sources. Returns titles, URLs and snippets. Count defaults to 5 and is at most 10.",
+  web_search: `Search the public web for current sources. Returns titles, URLs and snippets. Count defaults to ${DEFAULT_WEB_SEARCH_COUNT} and is at most 10.`,
 };
 
 export interface ResearchResponse {
@@ -125,7 +127,10 @@ const registration = <K extends ResearchTool>(
   execute: (
     args: Parameters<ResearchHandlers[K]>[0],
     signal: AbortSignal
-  ) => Promise<ResearchResponse>
+  ) => Promise<ResearchResponse>,
+  normalize: (
+    args: Parameters<ResearchHandlers[K]>[0]
+  ) => Parameters<ResearchHandlers[K]>[0] = identity
 ) => {
   const decode = Schema.decodeUnknownOption(input, {
     onExcessProperty: "error",
@@ -137,7 +142,7 @@ const registration = <K extends ResearchTool>(
     executionMode: "sequential",
     // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable tool tasks and commits use Promise callbacks.
     execute: async (args, api, context) => {
-      const decoded = decode(args);
+      const decoded = Option.map(decode(args), normalize);
 
       // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable tool tasks and commits use Promise callbacks.
       const admission = await api.commit(async (tx) => {
@@ -262,7 +267,15 @@ export const researchExtension = (handlers: ResearchHandlers) =>
   defineExtension({
     name: "mischief.research",
     tools: [
-      registration("web_search", inputs.web_search, handlers.web_search),
+      registration(
+        "web_search",
+        inputs.web_search,
+        handlers.web_search,
+        ({ count, query }) =>
+          count === undefined || count === DEFAULT_WEB_SEARCH_COUNT
+            ? { query }
+            : { count, query }
+      ),
       registration("web_fetch", inputs.web_fetch, handlers.web_fetch),
       registration(
         "github_search",

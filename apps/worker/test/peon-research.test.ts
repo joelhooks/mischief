@@ -116,7 +116,7 @@ it("bounds Brave results and only returns sanitized source fields", async () => 
     return Response.json({
       web: {
         results: Array.from({ length: 12 }, () => ({
-          description: `${BRAVE_KEY} ghp_fixture123\nAuthorization: fixture-echo`,
+          description: `${BRAVE_KEY.replaceAll(/./gu, "$&\u0007")} ghp_fixture123\nAuthorization: fixture-echo`,
           title: "Public result",
           url: PUBLIC,
         })),
@@ -395,6 +395,32 @@ it.each([
 );
 
 // @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
+it("redacts a compact token in a 2 MiB text fixture while preserving ordinary undotted prefixes", async () => {
+  const source =
+    "Signed: eyJfixture.c2FtcGxl.c2ln. Another prefix eyJexample has no token.\n".padEnd(
+      BODY_LIMIT,
+      "Public notes mention eyJexample as an ordinary word.\n"
+    );
+
+  const fetcher = fixture((url) =>
+    url.origin === PUBLIC ? new Response(source) : dns(url)
+  );
+
+  const started = performance.now();
+  const result = await toolsFor(fetcher).web_fetch({ url: PUBLIC }, signal());
+
+  expect(performance.now() - started).toBeLessThan(1000);
+  expect(result).toHaveProperty("body.truncated", true);
+  expect(result).toHaveProperty(
+    "body.text",
+    expect.stringContaining(
+      "Signed: [redacted]. Another prefix eyJexample has no token."
+    )
+  );
+  expect(JSON.stringify(result.body)).not.toContain("c2FtcGxl.c2ln");
+});
+
+// @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
 it("caps source bytes before extraction and caps returned UTF-8 with a marker", async () => {
   const encoder = new TextEncoder();
   const source = `<script>${"x".repeat(BODY_LIMIT)}</script>must not read`;
@@ -670,6 +696,59 @@ it.each([
     expect(result.body).not.toHaveProperty("resetAt");
     expect(result.body).not.toHaveProperty("retryAfterSeconds");
     expect(JSON.stringify(result.body)).not.toContain(GITHUB_TOKEN);
+  }
+);
+
+it.each([
+  { retry: "42", timing: { retryAfterSeconds: 42 } },
+  {
+    retry: "Wed, 21 Oct 2026 07:28:00 GMT",
+    timing: { resetAt: "2026-10-21T07:28:00.000Z" },
+  },
+])(
+  "searches public GitHub issues anonymously and honors Retry-After $retry",
+  // @effect-diagnostics-next-line asyncFunction:off -- This fixture exercises the Worker fetch and streams Promise boundary.
+  async ({ retry, timing }) => {
+    const issueUrl = "https://github.com/a/b/issues/42";
+
+    const fetcher = fixture((url) => {
+      expect(url.origin + url.pathname).toBe(
+        "https://api.github.com/search/issues"
+      );
+
+      if (url.searchParams.get("q") === "rotation is:public") {
+        return Response.json({
+          items: [{ html_url: issueUrl, title: "Rotate deprecated examples" }],
+        });
+      }
+
+      return new Response(null, {
+        headers: { "Retry-After": retry },
+        status: 429,
+      });
+    });
+
+    const { github_search: search } = toolsFor(fetcher);
+    const found = await search({ kind: "issues", query: "rotation" }, signal());
+    const limited = await search({ kind: "issues", query: "later" }, signal());
+
+    expect(found.body).toEqual({
+      authenticated: false,
+      kind: "issues",
+      results: [
+        { snippet: "", title: "Rotate deprecated examples", url: issueUrl },
+      ],
+    });
+    expect(limited).toHaveProperty("body._tag", "RateLimited");
+    expect(limited).toMatchObject({
+      body: { authenticated: false, ...timing },
+      isError: true,
+    });
+    expect(
+      fetcher.mock.calls.every(
+        ([, init]) => !new Headers(init?.headers).has("authorization")
+      )
+    ).toBe(true);
   }
 );
 

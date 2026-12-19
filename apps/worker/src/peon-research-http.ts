@@ -125,12 +125,17 @@ export const cappedText = (
   };
 };
 
+const withoutControls = (text: string) =>
+  text.replaceAll(/[^\P{Cc}\r\n\t]/gu, "");
+
 export const publicText = (text: string, secrets: readonly string[]) => {
-  let clean = text;
+  let clean = withoutControls(text);
 
   for (const secret of secrets) {
-    if (secret !== "") {
-      clean = clean.replaceAll(secret, "[redacted]");
+    const printable = withoutControls(secret);
+
+    if (printable !== "") {
+      clean = clean.replaceAll(printable, "[redacted]");
     }
   }
 
@@ -140,8 +145,10 @@ export const publicText = (text: string, secrets: readonly string[]) => {
       "[redacted]"
     )
     .replaceAll(
-      /\b(?:bearer\s+[\w.~+/=-]+|gh[pousr]_[\da-z_]+|github_pat_[\da-z_]+|sk-[\da-z_-]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/giu,
+      /\b(?:bearer\s+[\w.~+/=-]+|gh[pousr]_[\da-z_]+|github_pat_[\da-z_]+|sk-[\da-z_-]{12,})/giu,
       "[redacted]"
     )
-    .replaceAll(/[^\P{Cc}\r\n\t]/gu, "");
+    .replaceAll(/\beyJ[\w-]*(?:\.[\w-]+\.[\w-]*)?/giu, (candidate) =>
+      candidate.includes(".") ? "[redacted]" : candidate
+    );
 };

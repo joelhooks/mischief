@@ -92,6 +92,61 @@ const handlersFor = (called: string[]): ResearchHandlers => {
   };
 };
 
+it.effect(
+  "redrive reuses the recorded search when the next call spells out the default count",
+  () =>
+    Effect.gen(function* defaultCountRedrive() {
+      const storage = new MemoryStorage();
+      const storageFor = nodeSqliteStorageFor(temporaryWorld());
+      const called: string[] = [];
+      const handlers = handlersFor(called);
+      const query = "durable workflows";
+
+      const first = optionsFor(
+        storage,
+        [
+          () =>
+            fauxAssistantMessage([fauxToolCall("web_search", { query })], {
+              stopReason: "toolUse",
+            }),
+          () =>
+            fauxAssistantMessage("", {
+              errorMessage: "429 Too Many Requests; retry-after: 120",
+              stopReason: "error",
+            }),
+        ],
+        handlers
+      );
+
+      const failure = yield* ask({ ...first, storageFor }).pipe(Effect.flip);
+
+      expect(failure._tag, failure.message).toBe("ProviderUnavailable");
+      expect(called).toEqual(["web_search"]);
+
+      const redrive = optionsFor(
+        storage,
+        [
+          () =>
+            fauxAssistantMessage(
+              [fauxToolCall("web_search", { query, count: 5 })],
+              { stopReason: "toolUse" }
+            ),
+          (context) => {
+            expect(results(context)).toEqual(['{"source":"web_search"}']);
+
+            return fauxAssistantMessage("used the recorded source");
+          },
+        ],
+        handlers
+      );
+
+      expect((yield* ask({ ...redrive, storageFor })).output).toBe(
+        "used the recorded source"
+      );
+      expect(called).toEqual(["web_search"]);
+    }).pipe(TestClock.withLive)
+);
+
 const toolRound = () =>
   fauxAssistantMessage(
     Array.from({ length: 5 }, () => [

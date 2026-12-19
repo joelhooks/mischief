@@ -9,6 +9,7 @@ import { Option, Schema } from "effect";
 
 import {
   budgetExhausted,
+  creditResearchCall,
   ResearchDoc,
   spendRefusalCall,
 } from "./research-budget.js";
@@ -58,7 +59,14 @@ const refusalExtension = (missing: readonly ResearchTool[]) => {
 
         if (Option.isSome(value)) {
           const refusal = await tx.doc(ResearchRefusal, api.conversationId);
-          refusal.tool ??= value.value.tool;
+
+          if (refusal.tool === undefined) {
+            refusal.tool = value.value.tool;
+
+            if (!spent) {
+              creditResearchCall(state);
+            }
+          }
         }
 
         return spent;

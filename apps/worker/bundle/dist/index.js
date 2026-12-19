@@ -4655,11 +4655,11 @@ function waitForRefresh(attempt, signal) {
     }
   };
 }
-function isX509WorkloadIdentity(identity2) {
-  if (!identity2 || typeof identity2 !== "object") {
+function isX509WorkloadIdentity(identity) {
+  if (!identity || typeof identity !== "object") {
     return false;
   }
-  let providerOwner = identity2;
+  let providerOwner = identity;
   while (providerOwner !== null && providerOwner !== Object.prototype) {
     const provider2 = Object.getOwnPropertyDescriptor(providerOwner, "provider");
     if (provider2) {
@@ -4670,7 +4670,7 @@ function isX509WorkloadIdentity(identity2) {
     }
     providerOwner = Object.getPrototypeOf(providerOwner);
   }
-  let current = identity2;
+  let current = identity;
   while (current !== null && current !== Object.prototype) {
     const discriminator = Object.getOwnPropertyDescriptor(current, "type");
     if (discriminator) {
@@ -4732,7 +4732,7 @@ var init_x509_workload_identity_auth = __esm({
     };
     X509WorkloadIdentityAuth = class {
       /** Captures one registered, immutable certificate identity and its enrolled selectors. */
-      constructor(identity2, transport, organization, project) {
+      constructor(identity, transport, organization, project) {
         _X509WorkloadIdentityAuth_instances.add(this);
         _X509WorkloadIdentityAuth_identityProviderId.set(this, void 0);
         _X509WorkloadIdentityAuth_serviceAccountId.set(this, void 0);
@@ -4746,10 +4746,10 @@ var init_x509_workload_identity_auth = __esm({
         _X509WorkloadIdentityAuth_refresh.set(this, void 0);
         _X509WorkloadIdentityAuth_tokenGeneration.set(this, 0);
         __classPrivateFieldSet(this, _X509WorkloadIdentityAuth_transport, resolveX509Transport(transport), "f");
-        __classPrivateFieldSet(this, _X509WorkloadIdentityAuth_identityProviderId, identity2.identityProviderId, "f");
-        __classPrivateFieldSet(this, _X509WorkloadIdentityAuth_serviceAccountId, identity2.serviceAccountId, "f");
-        __classPrivateFieldSet(this, _X509WorkloadIdentityAuth_configuredRefreshBufferMs, identity2.refreshBufferMs, "f");
-        __classPrivateFieldSet(this, _X509WorkloadIdentityAuth_configuredRefreshBufferSeconds, identity2.refreshBufferSeconds, "f");
+        __classPrivateFieldSet(this, _X509WorkloadIdentityAuth_identityProviderId, identity.identityProviderId, "f");
+        __classPrivateFieldSet(this, _X509WorkloadIdentityAuth_serviceAccountId, identity.serviceAccountId, "f");
+        __classPrivateFieldSet(this, _X509WorkloadIdentityAuth_configuredRefreshBufferMs, identity.refreshBufferMs, "f");
+        __classPrivateFieldSet(this, _X509WorkloadIdentityAuth_configuredRefreshBufferSeconds, identity.refreshBufferSeconds, "f");
         __classPrivateFieldSet(this, _X509WorkloadIdentityAuth_organization, organization, "f");
         __classPrivateFieldSet(this, _X509WorkloadIdentityAuth_project, project, "f");
         if (__classPrivateFieldGet2(this, _X509WorkloadIdentityAuth_configuredRefreshBufferMs, "f") !== void 0 && __classPrivateFieldGet2(this, _X509WorkloadIdentityAuth_configuredRefreshBufferSeconds, "f") !== void 0) {
@@ -6517,17 +6517,17 @@ function inspectBufferedEventGraph(value, remainingBytes) {
     }
     return bytes3 <= remainingBytes;
   };
-  const addIdentity = (identity2) => {
+  const addIdentity = (identity) => {
     if (activeNode) {
-      activeNode.edges.add(identity2);
+      activeNode.edges.add(identity);
     } else {
-      roots.add(identity2);
+      roots.add(identity);
     }
   };
-  const retainIdentity = (identity2, inspect) => {
-    addIdentity(identity2);
+  const retainIdentity = (identity, inspect) => {
+    addIdentity(identity);
     const node = { bytes: 0, edges: /* @__PURE__ */ new Set() };
-    nodes.set(identity2, node);
+    nodes.set(identity, node);
     const previous2 = activeNode;
     activeNode = node;
     try {
@@ -6623,8 +6623,8 @@ function areBufferedRetainedEdgesEqual(first, second) {
   if (first.size !== second.size) {
     return false;
   }
-  for (const identity2 of first) {
-    if (!second.has(identity2)) {
+  for (const identity of first) {
+    if (!second.has(identity)) {
       return false;
     }
   }
@@ -6644,51 +6644,51 @@ function collectBufferedLedgerIdentities(roots, candidate, records, work) {
     if (work.remaining < 0) {
       return void 0;
     }
-    const identity2 = pending.pop();
-    if (identities2.has(identity2)) {
+    const identity = pending.pop();
+    if (identities2.has(identity)) {
       continue;
     }
-    const node = candidate.get(identity2) ?? records.get(identity2);
+    const node = candidate.get(identity) ?? records.get(identity);
     if (!node) {
       return void 0;
     }
-    identities2.add(identity2);
+    identities2.add(identity);
     for (const edge of node.edges) {
       pending.push(edge);
     }
   }
   return identities2;
 }
-function getBufferedLedgerChange(identity2, graph, records, changes, node) {
-  const existing = changes.get(identity2);
+function getBufferedLedgerChange(identity, graph, records, changes, node) {
+  const existing = changes.get(identity);
   if (existing) {
     if (node) {
       existing.node = node;
     }
     return existing;
   }
-  const current = node ?? graph.nodes.get(identity2) ?? records.get(identity2);
+  const current = node ?? graph.nodes.get(identity) ?? records.get(identity);
   if (!current) {
     return void 0;
   }
   const update = { node: current, ownerDelta: 0 };
-  changes.set(identity2, update);
+  changes.set(identity, update);
   return update;
 }
 function findBufferedLedgerAffectedOwners(entry3, graph, records, changes, work) {
   const affected = /* @__PURE__ */ new Set([entry3]);
-  for (const [identity2, node] of graph.nodes) {
+  for (const [identity, node] of graph.nodes) {
     work.remaining -= 1;
     if (work.remaining < 0) {
       return void 0;
     }
-    const previous2 = records.get(identity2);
+    const previous2 = records.get(identity);
     if (!previous2) {
       continue;
     }
     const changedEdges = !areBufferedRetainedEdgesEqual(previous2.edges, node.edges);
     if (previous2.bytes !== node.bytes || changedEdges) {
-      getBufferedLedgerChange(identity2, graph, records, changes, node);
+      getBufferedLedgerChange(identity, graph, records, changes, node);
     }
     if (!changedEdges) {
       continue;
@@ -6704,26 +6704,26 @@ function findBufferedLedgerAffectedOwners(entry3, graph, records, changes, work)
   return affected;
 }
 function updateBufferedLedgerMembershipChanges(owner, next, graph, records, changes, work) {
-  for (const identity2 of owner.identities) {
+  for (const identity of owner.identities) {
     work.remaining -= 1;
     if (work.remaining < 0) {
       return false;
     }
-    if (!next.has(identity2)) {
-      const update = getBufferedLedgerChange(identity2, graph, records, changes);
+    if (!next.has(identity)) {
+      const update = getBufferedLedgerChange(identity, graph, records, changes);
       if (!update) {
         return false;
       }
       update.ownerDelta -= 1;
     }
   }
-  for (const identity2 of next) {
+  for (const identity of next) {
     work.remaining -= 1;
     if (work.remaining < 0) {
       return false;
     }
-    if (!owner.identities.has(identity2)) {
-      const update = getBufferedLedgerChange(identity2, graph, records, changes);
+    if (!owner.identities.has(identity)) {
+      const update = getBufferedLedgerChange(identity, graph, records, changes);
       if (!update) {
         return false;
       }
@@ -6746,8 +6746,8 @@ function collectBufferedLedgerMemberships(entry3, graph, affected, records, chan
 }
 function projectBufferedLedgerBytes(currentBytes, entry3, graph, isNew, changes, records) {
   let projected = currentBytes - (isNew ? 0 : getBufferedLedgerEntryBytes(entry3)) + getBufferedLedgerEntryBytes(graph);
-  for (const [identity2, update] of changes) {
-    const previous2 = records.get(identity2);
+  for (const [identity, update] of changes) {
+    const previous2 = records.get(identity);
     const owners = (previous2?.owners.size ?? 0) + update.ownerDelta;
     if (owners < 0) {
       return void 0;
@@ -6762,8 +6762,8 @@ function projectBufferedLedgerBytes(currentBytes, entry3, graph, isNew, changes,
   return Number.isSafeInteger(projected) && projected >= 0 && projected <= MAX_BUFFERED_ITERATOR_BYTES ? projected : void 0;
 }
 function applyBufferedLedgerChanges(records, changes, memberships) {
-  for (const [identity2, update] of changes) {
-    const previous2 = records.get(identity2);
+  for (const [identity, update] of changes) {
+    const previous2 = records.get(identity);
     const owners = (previous2?.owners.size ?? 0) + update.ownerDelta;
     if (!owners) {
       continue;
@@ -6772,7 +6772,7 @@ function applyBufferedLedgerChanges(records, changes, memberships) {
       previous2.bytes = update.node.bytes;
       previous2.edges = update.node.edges;
     } else {
-      records.set(identity2, {
+      records.set(identity, {
         bytes: update.node.bytes,
         edges: update.node.edges,
         owners: /* @__PURE__ */ new Set()
@@ -6780,21 +6780,21 @@ function applyBufferedLedgerChanges(records, changes, memberships) {
     }
   }
   for (const [owner, next] of memberships) {
-    for (const identity2 of owner.identities) {
-      if (!next.has(identity2)) {
-        records.get(identity2)?.owners.delete(owner);
+    for (const identity of owner.identities) {
+      if (!next.has(identity)) {
+        records.get(identity)?.owners.delete(owner);
       }
     }
-    for (const identity2 of next) {
-      if (!owner.identities.has(identity2)) {
-        records.get(identity2).owners.add(owner);
+    for (const identity of next) {
+      if (!owner.identities.has(identity)) {
+        records.get(identity).owners.add(owner);
       }
     }
     owner.identities = next;
   }
-  for (const identity2 of changes.keys()) {
-    if (records.get(identity2)?.owners.size === 0) {
-      records.delete(identity2);
+  for (const identity of changes.keys()) {
+    if (records.get(identity)?.owners.size === 0) {
+      records.delete(identity);
     }
   }
 }
@@ -6824,15 +6824,15 @@ function createBufferedEventLedger() {
   };
   const release = (entry3) => {
     bytes3 -= getBufferedLedgerEntryBytes(entry3);
-    for (const identity2 of entry3.identities) {
-      const record = records.get(identity2);
+    for (const identity of entry3.identities) {
+      const record = records.get(identity);
       if (!record?.owners.delete(entry3)) {
         continue;
       }
       bytes3 -= BUFFERED_LEDGER_OWNER_BYTES;
       if (record.owners.size === 0) {
         bytes3 -= getBufferedLedgerNodeBytes(record, 0);
-        records.delete(identity2);
+        records.delete(identity);
       }
     }
     entry3.identities.clear();
@@ -8504,9 +8504,9 @@ function ownFunctionToolIdentity(toolCall) {
   }
   return { type: "function", name: name.value };
 }
-function assertBoundToolCallIdentity(toolCall, identity2) {
+function assertBoundToolCallIdentity(toolCall, identity) {
   const current = ownFunctionToolIdentity(toolCall);
-  if (!current || current.name !== identity2.name || current.type !== identity2.type) {
+  if (!current || current.name !== identity.name || current.type !== identity.type) {
     throw new OpenAIError("Chat completion stream contains a changed tool call identity");
   }
 }
@@ -9016,10 +9016,10 @@ function finalizeChatCompletion(snapshot, params2, audioDoneChoiceIndexes, valid
             tool_calls: mapCapturedSnapshotArray(tool_calls, MAX_STREAM_TOOL_CALLS, "tool-call", (tool_call, i) => {
               const captured = validated.toolCalls.get(i);
               if (!captured) {
-                const identity2 = ownFunctionToolIdentity(tool_call);
-                if (identity2 && shouldParseToolCall(params2, {
-                  type: identity2.type,
-                  function: { name: identity2.name }
+                const identity = ownFunctionToolIdentity(tool_call);
+                if (identity && shouldParseToolCall(params2, {
+                  type: identity.type,
+                  function: { name: identity.name }
                 })) {
                   throw new OpenAIError("Chat completion stream contains an unsafe structured JSON snapshot");
                 }
@@ -9492,12 +9492,12 @@ var init_ChatCompletionStream = __esm({
           if (parseableContent && !refusal3 && typeof content === "string") {
             validateStructuredJSONSnapshot(content, finalJSONBudget, __classPrivateFieldGet2(this, _ChatCompletionStream_partialJSONParseBudget, "f"));
           }
-          for (const [index3, identity2] of state3?.tool_call_identities ?? []) {
+          for (const [index3, identity] of state3?.tool_call_identities ?? []) {
             const toolCall = toolCalls && captureSnapshotArrayItem(toolCalls, index3);
             if (!toolCall) {
               throw new OpenAIError("Chat completion stream contains a changed tool call identity");
             }
-            assertBoundToolCallIdentity(toolCall, identity2);
+            assertBoundToolCallIdentity(toolCall, identity);
           }
           if (!__classPrivateFieldGet2(this, _ChatCompletionStream_hasAutoParseableTool, "f")) {
             continue;
@@ -9507,8 +9507,8 @@ var init_ChatCompletionStream = __esm({
             if (!toolCall) {
               continue;
             }
-            const identity2 = ownFunctionToolIdentity(toolCall);
-            if (!identity2) {
+            const identity = ownFunctionToolIdentity(toolCall);
+            if (!identity) {
               const type = Object.getOwnPropertyDescriptor(toolCall, "type");
               if (type && !("value" in type)) {
                 throw new OpenAIError("Chat completion stream contains an unsafe structured JSON snapshot");
@@ -9529,8 +9529,8 @@ var init_ChatCompletionStream = __esm({
               continue;
             }
             if (!shouldParseToolCall(__classPrivateFieldGet2(this, _ChatCompletionStream_params, "f"), {
-              type: identity2.type,
-              function: { name: identity2.name }
+              type: identity.type,
+              function: { name: identity.name }
             })) {
               continue;
             }
@@ -9547,8 +9547,8 @@ var init_ChatCompletionStream = __esm({
             validatedTools.set(toolCallIndex, Object.freeze({
               tool: toolCall,
               function: fn,
-              type: identity2.type,
-              name: identity2.name,
+              type: identity.type,
+              name: identity.name,
               arguments: argumentsSnapshot
             }));
           }
@@ -9740,14 +9740,14 @@ var init_ChatCompletionStream = __esm({
                   functionSnapshot.name = functionName;
                 }
                 if (eventState && !boundIdentity) {
-                  const identity2 = ownFunctionToolIdentity(tool_call);
-                  const configuredTool = identity2 && __classPrivateFieldGet2(this, _ChatCompletionStream_params, "f")?.tools?.find((tool) => isChatCompletionFunctionTool(tool) && tool.function.name === identity2.name);
-                  if (identity2) {
+                  const identity = ownFunctionToolIdentity(tool_call);
+                  const configuredTool = identity && __classPrivateFieldGet2(this, _ChatCompletionStream_params, "f")?.tools?.find((tool) => isChatCompletionFunctionTool(tool) && tool.function.name === identity.name);
+                  if (identity) {
                     boundIdentity = {
-                      ...identity2,
+                      ...identity,
                       parseable: configuredTool !== void 0 && shouldParseToolCall(__classPrivateFieldGet2(this, _ChatCompletionStream_params, "f"), {
-                        type: identity2.type,
-                        function: { name: identity2.name }
+                        type: identity.type,
+                        function: { name: identity.name }
                       })
                     };
                     eventState.tool_call_identities.set(index4, boundIdentity);
@@ -20847,8 +20847,8 @@ var init_client = __esm({
             throw new OpenAIError(`The \`provider\` option cannot be used with ${conflictingOptions.map((key) => `\`${key}\``).join(", ")}. Configure authentication and the base URL through the provider instead.`);
           }
         }
-        const identity2 = isX509WorkloadIdentity(workloadIdentity) ? { x509: workloadIdentity, legacy: void 0 } : { x509: void 0, legacy: workloadIdentity };
-        const x509Identity = identity2.x509;
+        const identity = isX509WorkloadIdentity(workloadIdentity) ? { x509: workloadIdentity, legacy: void 0 } : { x509: void 0, legacy: workloadIdentity };
+        const x509Identity = identity.x509;
         const usesX509Identity = x509Identity !== void 0;
         const providerRuntime = provider2 ? configureProvider(provider2) : void 0;
         const options2 = {
@@ -20920,8 +20920,8 @@ var init_client = __esm({
           __classPrivateFieldSet(this, _OpenAI_x509Fetch, authentication.fetch(), "f");
           this.fetch = __classPrivateFieldGet2(this, _OpenAI_x509Fetch, "f");
           markApprovedX509Client2(this);
-        } else if (identity2.legacy) {
-          this._workloadIdentityAuth = new WorkloadIdentityAuth(identity2.legacy, this.fetch);
+        } else if (identity.legacy) {
+          this._workloadIdentityAuth = new WorkloadIdentityAuth(identity.legacy, this.fetch);
         }
         this.apiKey = typeof apiKey === "string" ? apiKey : null;
         this.adminAPIKey = adminAPIKey;
@@ -29513,12 +29513,12 @@ var require_createActor_25900f76_cjs = __commonJS({
       return `${executionIdPrefix}:${(nextExecutionId++).toString(36)}`;
     }
     var ambientExecutionIdentity;
-    function withExecutionIdentity(identity2, fn) {
-      if (!identity2) {
+    function withExecutionIdentity(identity, fn) {
+      if (!identity) {
         return fn();
       }
       const previous2 = ambientExecutionIdentity;
-      ambientExecutionIdentity = identity2;
+      ambientExecutionIdentity = identity;
       try {
         return fn();
       } finally {
@@ -48324,13 +48324,13 @@ async function collectCopies(storage, scope, at, policy, childConversationId, co
       if (source.scope.kind !== "conversation" || source.fork !== policy)
         continue;
       const id = await storage.mintId();
-      const identity2 = {
+      const identity = {
         id,
         kind: source.kind,
         ...source.key === void 0 ? {} : { key: source.key },
         scope: { kind: "conversation", conversationId: childConversationId }
       };
-      const record = source.history === "latest" ? { ...identity2, history: "latest", fork: source.fork } : { ...identity2, history: "rewindable", fork: source.fork };
+      const record = source.history === "latest" ? { ...identity, history: "latest", fork: source.fork } : { ...identity, history: "rewindable", fork: source.fork };
       const copyAddress = addressId(record);
       if (copiedAddresses.has(copyAddress)) {
         const member = record.key === void 0 ? record.kind : `${record.kind}/${record.key}`;
@@ -53547,6 +53547,9 @@ function defineExtension(extension) {
 }
 function defineTool(tool) {
   return tool;
+}
+function hook(task, handlers) {
+  return { task: task.definition.name, handlers };
 }
 
 // ../../node_modules/.pnpm/@earendil-works+pi-durable@file+vendor+pi-main-73f8de8+earendil-works-pi-durable-1.3.1-_49edf60ac987c597814df4f16fa94c8c/node_modules/@earendil-works/pi-durable/dist/harness/view.js
@@ -60608,10 +60611,17 @@ var NeedsTool = class extends Schema23.TaggedError()("NeedsTool", {
 };
 
 // ../../packages/core/dist/steps/step-failed.js
+var BudgetExhaustedRefusal = Schema24.TaggedStruct("BudgetExhausted", {
+  limit: Schema24.Int.check(Schema24.isGreaterThan(0))
+});
+var StepRefusal = Schema24.Union([
+  NeedsToolRefusal,
+  BudgetExhaustedRefusal
+]);
 var StepFailed = class extends Schema24.TaggedError()("StepFailed", {
   key: Schema24.String,
   reason: Schema24.String,
-  refusal: Schema24.optionalKey(NeedsToolRefusal)
+  refusal: Schema24.optionalKey(StepRefusal)
 }) {
   get message() {
     return `Step ${this.key} failed: ${this.reason}. The run recorded failed:${this.key} in its docs; inspectRun shows where it went next.`;
@@ -61869,7 +61879,7 @@ var QuestionSchema = Schema36.Struct({
 var FailureSchema = Schema36.Struct({
   key: Schema36.String,
   reason: Schema36.String,
-  refusal: Schema36.optionalKey(NeedsToolRefusal)
+  refusal: Schema36.optionalKey(StepRefusal)
 });
 var RunThinkingSchema = Schema36.Struct({
   ...ThinkTotalsSchema.fields,
@@ -62880,7 +62890,7 @@ var statusAfter = (machine) => {
 var decodeFailure = Schema56.decodeUnknownOption(Schema56.Struct({
   error: Schema56.String,
   reason: Schema56.optionalKey(Schema56.String),
-  refusal: Schema56.optionalKey(NeedsToolRefusal)
+  refusal: Schema56.optionalKey(StepRefusal)
 }));
 var reasonOf2 = (failure6) => failure6.reason ?? failure6.error;
 var isStepFailed = Schema56.is(StepFailed);
@@ -62914,8 +62924,8 @@ var migrateTo = (persisted, plan) => {
     onNone: () => plan.machine.id,
     onSome: ({ machine }) => machine.id
   });
-  const identity2 = { machine: { id, version }, version };
-  const migrated = { ...persisted, ...identity2 };
+  const identity = { machine: { id, version }, version };
+  const migrated = { ...persisted, ...identity };
   return migrated;
 };
 var reportOf = (runId2, plan, state3) => Effect31.gen(function* buildReport() {
@@ -65459,6 +65469,7 @@ import { Option as Option24, Schema as Schema71 } from "effect";
 // ../../packages/thinking/dist/research-budget.js
 import { Schema as Schema70 } from "effect";
 var MAX_CALLS = 20;
+var MAX_GRACE_CALLS = 2;
 var ResearchDoc = defineDoc({
   checkpointWhen: () => false,
   fork: "initial",
@@ -65468,12 +65479,16 @@ var ResearchDoc = defineDoc({
   scope: "conversation",
   version: 1
 });
+var creditResearchCall = (state3) => {
+  state3.credited = (state3.credited ?? 0) + 1;
+};
 var spendResearchCall = (state3) => {
   const calls = state3.calls ?? state3.keys.length;
   if (calls >= MAX_CALLS) {
     return false;
   }
   state3.calls = calls + 1;
+  creditResearchCall(state3);
   return true;
 };
 var spendRefusalCall = (state3, task) => {
@@ -65487,6 +65502,39 @@ var spendRefusalCall = (state3, task) => {
   state3.refusalCalls.push(task);
   return true;
 };
+var researchBudgetStopped = (state3) => (state3?.overrun ?? 0) > MAX_GRACE_CALLS;
+var settleRound = (state3, assistant, results) => {
+  if (state3.lastRound !== assistant) {
+    const uncredited = Math.max(0, results - (state3.credited ?? 0));
+    const charged = (state3.calls ?? state3.keys.length) + uncredited;
+    const overrun = Math.max(0, charged - MAX_CALLS);
+    state3.calls = Math.min(MAX_CALLS, charged);
+    state3.overrun = Math.min(MAX_GRACE_CALLS + 1, (state3.overrun ?? 0) + overrun);
+    state3.lastRound = assistant;
+    state3.credited = 0;
+  }
+  return researchBudgetStopped(state3);
+};
+var researchBudgetBoundary = (current) => (
+  // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable generation hooks use Promise callbacks.
+  async (assistant, results, api, context) => {
+    const conversation = await current()?.conversation(api.conversationId, context);
+    if (conversation === void 0) {
+      throw new Error("Cannot apply the research budget without the running Pi Durable conversation.");
+    }
+    const stop2 = await conversation.commit(async (tx) => {
+      const state3 = await tx.doc(ResearchDoc, conversation.id);
+      return settleRound(state3, assistant, results.length);
+    }, context);
+    if (stop2) {
+      await conversation.submit({
+        entry: { head: "self", kind: ResetEntry.kind },
+        requestId: "mischief.research-budget-stop",
+        type: "write"
+      }, context);
+    }
+  }
+);
 var BudgetExhausted = Schema70.TaggedStruct("BudgetExhausted", {
   message: Schema70.String
 });
@@ -65532,7 +65580,12 @@ var refusalExtension = (missing) => {
         const spent = spendRefusalCall(state3, api.taskId);
         if (Option24.isSome(value)) {
           const refusal3 = await tx.doc(ResearchRefusal, api.conversationId);
-          refusal3.tool ??= value.value.tool;
+          if (refusal3.tool === void 0) {
+            refusal3.tool = value.value.tool;
+            if (!spent) {
+              creditResearchCall(state3);
+            }
+          }
         }
         return spent;
       }, context);
@@ -65582,7 +65635,6 @@ var researchInstructions = "Use the granted read-only research tools when the br
 
 // ../../packages/thinking/dist/research-tools.js
 import { Option as Option25, Schema as Schema72 } from "effect";
-import { identity } from "effect/Function";
 var DEFAULT_WEB_SEARCH_COUNT = 5;
 var Query = Schema72.String.check(Schema72.isMinLength(1), Schema72.isMaxLength(512));
 var Repo = Schema72.String.check(Schema72.isMaxLength(200), Schema72.isPattern(/^[\da-z-]+\/(?!(?:\.|\.\.)$)[\da-z_.-]+$/iu));
@@ -65604,10 +65656,31 @@ var inputs = {
   })
 };
 var descriptions = {
-  github_read: "Read the README, text file or directory of a public GitHub repository. repo is owner/repo; omit path for the README and ref for HEAD.",
+  github_read: "Read the README, text file or directory of a public GitHub repository. repo is owner/repo; omit path (or use README or README.md) for the root README and omit ref for HEAD.",
   github_search: "Search public GitHub repositories, code or issues using GitHub search syntax.",
   web_fetch: "Read a public HTTPS page as text without running scripts.",
   web_search: `Search the public web for current sources. Returns titles, URLs and snippets. Count defaults to ${DEFAULT_WEB_SEARCH_COUNT} and is at most 10.`
+};
+var decodeArguments = Schema72.decodeUnknownSync(Schema72.JsonObject);
+var isArgumentText = Schema72.is(Schema72.String);
+var canonicalArguments = (name, args) => {
+  const normalized = Object.fromEntries(Object.entries(args).map(([key, value]) => [
+    key,
+    isArgumentText(value) ? value.trim() : value
+  ]));
+  if (name === "web_search" && normalized.count === DEFAULT_WEB_SEARCH_COUNT) {
+    delete normalized.count;
+  }
+  if (name === "github_read") {
+    const { path: path2, ref } = normalized;
+    if (path2 === "" || path2 === "README" || path2 === "README.md") {
+      delete normalized.path;
+    }
+    if (ref === "" || ref === "HEAD") {
+      delete normalized.ref;
+    }
+  }
+  return normalized;
 };
 var MAX_RESPONSE_BYTES = 144 * 1024;
 var prepareResearchRedrive = (conversation, attempt, context) => conversation.commit(
@@ -65640,7 +65713,7 @@ var toolError = (_tag, message) => ({
   isError: true,
   text: JSON.stringify({ _tag, message })
 });
-var registration = (name, input, execute, normalize = identity) => {
+var registration = (name, input, execute) => {
   const decode15 = Schema72.decodeUnknownOption(input, {
     onExcessProperty: "error"
   });
@@ -65650,7 +65723,7 @@ var registration = (name, input, execute, normalize = identity) => {
     executionMode: "sequential",
     // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable tool tasks and commits use Promise callbacks.
     execute: async (args, api, context) => {
-      const decoded = Option25.map(decode15(args), normalize);
+      const decoded = decode15(args);
       const admission = await api.commit(async (tx) => {
         const refusal3 = await tx.doc(ResearchRefusal, api.conversationId);
         if (refusal3.tool !== void 0) {
@@ -65667,6 +65740,7 @@ var registration = (name, input, execute, normalize = identity) => {
         const replay = key === void 0 ? -1 : remaining3?.indexOf(key) ?? -1;
         if (remaining3 !== void 0 && replay !== -1 && existing !== -1) {
           remaining3.splice(replay, 1);
+          creditResearchCall(state3);
           return result2;
         }
         if (!spendResearchCall(state3)) {
@@ -65708,13 +65782,15 @@ var registration = (name, input, execute, normalize = identity) => {
       ...Schema72.toJsonSchemaDocument(input).schema,
       additionalProperties: false
     },
+    prepareArguments: (args) => canonicalArguments(name, decodeArguments(args)),
     replay: "unsafe"
   });
 };
-var researchExtension = (handlers) => defineExtension({
+var researchExtension = (handlers, afterTools) => defineExtension({
+  hooks: [hook(GenerationTask, { afterTools })],
   name: "mischief.research",
   tools: [
-    registration("web_search", inputs.web_search, handlers.web_search, ({ count, query }) => count === void 0 || count === DEFAULT_WEB_SEARCH_COUNT ? { query } : { count, query }),
+    registration("web_search", inputs.web_search, handlers.web_search),
     registration("web_fetch", inputs.web_fetch, handlers.web_fetch),
     registration("github_search", inputs.github_search, handlers.github_search),
     registration("github_read", inputs.github_read, handlers.github_read)
@@ -65751,6 +65827,18 @@ var pi = (call, operation, run2) => Effect39.tryPromise({
     reason: `pi-durable ${operation} failed: ${cause instanceof Error ? cause.message : String(cause)}. The run can be resumed; a resume reopens the same conversation and submission`
   }),
   try: run2
+});
+var checkResearchStop = (call, conversation, harness) => Effect39.gen(function* checkResearch() {
+  const state3 = yield* pi(call, "read research budget", async () => await harness.snapshot(ResearchDoc, conversation.id, BACKGROUND_CONTEXT));
+  if (researchBudgetStopped(state3)) {
+    return yield* new StepFailed({
+      key: call.key,
+      reason: `the model kept calling tools after using all ${MAX_CALLS} research calls. Inspect the run, then resubmit with a narrower research brief`,
+      refusal: BudgetExhaustedRefusal.make({ limit: MAX_CALLS })
+    });
+  }
+  const refusal3 = yield* pi(call, "read research refusal", async () => await harness.snapshot(ResearchRefusal, conversation.id, BACKGROUND_CONTEXT));
+  return yield* refusal3?.tool === void 0 ? Effect39.void : new NeedsTool({ key: call.key, tool: refusal3.tool });
 });
 var addressOf = (call) => call.epoch === 0 ? `${call.key}#${call.visit}` : `${call.key}#${call.visit}@v${call.epoch}`;
 var attemptId = (call, attempt) => attempt === 1 ? addressOf(call) : `${addressOf(call)}~${attempt}`;
@@ -65803,8 +65891,7 @@ var failedMessagesOf = (call, conversation, { entry: entry3 }) => entry3 === voi
   return page3.items.flatMap((item) => (item.model ?? []).flatMap((message) => message.role === "assistant" ? [message] : []));
 });
 var thinkerOf = (options2) => {
-  const research = options2.research === void 0 ? void 0 : researchExtension(options2.research);
-  const registry = (() => {
+  const registryFor = (research) => {
     if (research === void 0) {
       return options2.registry;
     }
@@ -65817,7 +65904,7 @@ var thinkerOf = (options2) => {
       configured.install(extension);
     }
     return configured;
-  })();
+  };
   const sentThinkingOf = (ref, level) => {
     const served = options2.models.getModel(ref.provider, ref.modelId);
     return served === void 0 ? level : clampThinkingLevel(served, level);
@@ -65850,7 +65937,7 @@ var thinkerOf = (options2) => {
       onSome: Effect39.succeed
     });
   };
-  const conversationFor = (call, harness, requested, useResearch) => Effect39.gen(function* restore() {
+  const conversationFor = (call, harness, requested, research) => Effect39.gen(function* restore() {
     const model2 = yield* modelOf(call, requested);
     const root = yield* pi(call, "root", async () => await harness.root(BACKGROUND_CONTEXT));
     const address = addressOf(call);
@@ -65876,7 +65963,7 @@ var thinkerOf = (options2) => {
       reason: `conversation ${found.id} for ${address} is missing from the run's thinking store. The store was replaced or pruned; abort the run or restore the store`
     })) : Effect39.succeed(value)));
     const grants = requested.agent.tools ?? [];
-    const active = useResearch && requested.agent.workspace === void 0 && grants.some(isResearchTool) ? research : void 0;
+    const active = requested.agent.workspace === void 0 && grants.some(isResearchTool) ? research : void 0;
     yield* pi(call, "configure", async () => {
       const refusal3 = active === void 0 ? void 0 : refusalFor(grants);
       const extensions2 = active === void 0 ? [] : [active];
@@ -65905,7 +65992,7 @@ var thinkerOf = (options2) => {
     yield* Effect39.addFinalizer(() => Ref3.get(open3).pipe(Effect39.flatMap((harnesses) => Effect39.forEach(harnesses.values(), ({ harness }) => Effect39.promise(async () => {
       await harness.close(BACKGROUND_CONTEXT);
     }), { discard: true }))));
-    const settingsFor = (runId2, parked) => ({
+    const settingsFor = (runId2, parked, registry) => ({
       models: options2.models,
       onReport: (_error, info2) => {
         if (info2.type === "task_parked") {
@@ -65920,8 +66007,12 @@ var thinkerOf = (options2) => {
     });
     const openHarness = (call, operation, storage) => Effect39.gen(function* openingHarness() {
       const parked = /* @__PURE__ */ new Map();
+      let activeHarness;
+      const research = options2.research === void 0 ? void 0 : researchExtension(options2.research, researchBudgetBoundary(() => activeHarness));
+      const registry = registryFor(research);
       const harness = yield* pi(call, operation, async () => {
-        const opened = await Harness.open(storage, settingsFor(call.runId, parked), BACKGROUND_CONTEXT);
+        const opened = await Harness.open(storage, settingsFor(call.runId, parked, registry), BACKGROUND_CONTEXT);
+        activeHarness = opened;
         const inspection = await opened.inspect(BACKGROUND_CONTEXT);
         for (const { record, state: state3 } of inspection.tasks) {
           if (state3.kind === "blocked" && state3.reason === "restart_limit") {
@@ -65934,7 +66025,7 @@ var thinkerOf = (options2) => {
         }
         return opened;
       });
-      return { fresh: true, harness, parked };
+      return { fresh: true, harness, parked, research };
     });
     const unrecordedHarness = (call) => Effect39.acquireRelease(openHarness(call, "open in memory", new MemoryStorage()), ({ harness }) => Effect39.promise(async () => {
       await harness.close(BACKGROUND_CONTEXT);
@@ -65951,8 +66042,8 @@ var thinkerOf = (options2) => {
     }).pipe(Effect39.withSpan("spawn.activate")));
     const settle4 = (call, conversation, model2, attempt, content, seen, retried) => Effect39.gen(function* submitted() {
       const harness = attempt.research;
-      const requireGrant = harness === void 0 ? Effect39.void : pi(call, "read research refusal", async () => await harness.snapshot(ResearchRefusal, conversation.id, BACKGROUND_CONTEXT)).pipe(Effect39.flatMap((refusal3) => refusal3?.tool === void 0 ? Effect39.void : Effect39.fail(new NeedsTool({ key: call.key, tool: refusal3.tool }))));
-      yield* requireGrant;
+      const checkStop = harness === void 0 ? Effect39.void : checkResearchStop(call, conversation, harness);
+      yield* checkStop;
       if (attempt.fresh && attempt.n > 1) {
         if (harness !== void 0) {
           yield* pi(call, "prepare research redrive", async () => {
@@ -65970,7 +66061,7 @@ var thinkerOf = (options2) => {
       }, BACKGROUND_CONTEXT));
       yield* Effect39.raceFirst(Deferred3.await(seen).pipe(Effect39.withSpan("first_token")), pi(call, "wait for first token", async () => await submission2.wait(BACKGROUND_CONTEXT)));
       const settled2 = yield* pi(call, "wait", async () => await submission2.wait(BACKGROUND_CONTEXT));
-      yield* requireGrant;
+      yield* checkStop;
       if (settled2.status === "done" && settled2.type === "input") {
         return settled2.answer;
       }
@@ -66000,8 +66091,8 @@ var thinkerOf = (options2) => {
       return yield* outcomes[verdictOf2(failure6.status, failure6.transient)]();
     });
     const answer2 = (call, requested, content, opened, useResearch = false) => Effect39.gen(function* firstTurn() {
-      const { fresh, harness, parked } = yield* opened;
-      const { conversation, created, researchEnabled } = yield* conversationFor(call, harness, requested, useResearch);
+      const { fresh, harness, parked, research } = yield* opened;
+      const { conversation, created, researchEnabled } = yield* conversationFor(call, harness, requested, useResearch ? research : void 0);
       const model2 = yield* modelOf(call, requested);
       const watching = yield* firstToken(call, harness, conversation);
       const latest = yield* latestOf(call, conversation);
@@ -66071,8 +66162,8 @@ Answer with one JSON object and nothing else: {"choice": <one of ${JSON.stringif
         key: call.key,
         reason: "elaborate is not wired on the pi-durable Thinker yet. Use think and judge steps, or run this plan on a host that wires elaborate"
       })),
-      think: (call) => answer2(call, requestedOf(call.agent, options2.defaults, call.ceiling), call.prompt, harnessFor(call), research !== void 0).pipe(thought),
-      thinkUnrecorded: (call) => research !== void 0 && call.agent.tools?.some(isResearchTool) === true ? Effect39.fail(new StepFailed({
+      think: (call) => answer2(call, requestedOf(call.agent, options2.defaults, call.ceiling), call.prompt, harnessFor(call), options2.research !== void 0).pipe(thought),
+      thinkUnrecorded: (call) => options2.research !== void 0 && call.agent.tools?.some(isResearchTool) === true ? Effect39.fail(new StepFailed({
         key: call.key,
         reason: "Research tools require a recorded think so redrive can reuse tool results. Remove research grants from this unrecorded step, or move the public research into a separate recorded step."
       })) : answer2(call, requestedOf(call.agent, options2.defaults, call.ceiling), call.prompt, unrecordedHarness(call)).pipe(thought, Effect39.catchTag("NeedsTool", unexpectedResearchRefusal), Effect39.scoped)
@@ -81422,7 +81513,7 @@ var makeMemoryNonceBinding = (now = Clock7.currentTimeMillis.pipe(Effect122.map(
   const bindings = /* @__PURE__ */ new Map();
   return NonceBinding.of({
     bind: Effect122.fn("NonceBinding.bind")(
-      function* bindNonce(deskDid, nonce, identity2, until) {
+      function* bindNonce(deskDid, nonce, identity, until) {
         const current = yield* now;
         if (!Number.isFinite(current) || !Number.isFinite(until) || until < current) {
           return yield* refusal2(
@@ -81433,11 +81524,11 @@ var makeMemoryNonceBinding = (now = Clock7.currentTimeMillis.pipe(Effect122.map(
         }
         const key = JSON.stringify([deskDid, nonce]);
         const prior = bindings.get(key);
-        if (prior !== void 0 && prior.until >= current && (prior.identity.run !== identity2.run || prior.identity.workerThumbprint !== identity2.workerThumbprint)) {
+        if (prior !== void 0 && prior.until >= current && (prior.identity.run !== identity.run || prior.identity.workerThumbprint !== identity.workerThumbprint)) {
           return "conflict";
         }
         bindings.set(key, {
-          identity: { ...identity2 },
+          identity: { ...identity },
           until: Math.max(until, prior?.until ?? until)
         });
         return prior !== void 0 && prior.until >= current ? "match" : "new";
@@ -81785,8 +81876,8 @@ var whoami = Effect152.fn("Trust.whoami")(function* inspectIdentity(credential, 
   if (credential === void 0) {
     return stranger;
   }
-  const { identity: identity2 } = credential;
-  const { record } = identity2;
+  const { identity } = credential;
+  const { record } = identity;
   yield* lifetime(record.createdAt, record.expiresAt, now);
   if ((yield* epoch(record.expiresAt)) - (yield* epoch(record.createdAt)) > 3e5) {
     return yield* new TrustFailure({
@@ -81796,14 +81887,14 @@ var whoami = Effect152.fn("Trust.whoami")(function* inspectIdentity(credential, 
   const crypto2 = yield* Signatures;
   if (!(yield* crypto2.verify(
     record.publicKey,
-    signingBytes2(record, identity2.keyId),
-    identity2.signature
+    signingBytes2(record, identity.keyId),
+    identity.signature
   ))) {
     return yield* new TrustFailure({ reason: "Invalid identity signature" });
   }
   const fingerprint = yield* crypto2.digest(fingerprintBytes(record.publicKey));
   const authority = yield* TrustAuthority;
-  const attestation = yield* authority.identity(identity2.keyId);
+  const attestation = yield* authority.identity(identity.keyId);
   const attested = attestation !== void 0 && attestation.subject === record.subject && attestation.handle === record.handle && attestation.atprotoHandle === record.atprotoHandle && attestation.fingerprint === fingerprint;
   const invite = credential.invite === void 0 ? null : yield* verifyInvite(
     credential.invite,
@@ -82128,29 +82219,29 @@ var Identity2 = Schema362.Struct({
   did: Schema362.String.check(Schema362.isPattern(/^did:web:/u)),
   signing: PrivateJwk
 });
-var importSigning = (identity2) => cryptoOperation(
+var importSigning = (identity) => cryptoOperation(
   () => crypto.subtle.importKey(
     "jwk",
-    identity2.signing,
+    identity.signing,
     { name: "ECDSA", namedCurve: "P-256" },
     false,
     ["sign"]
   )
 );
-var importAgreement = (identity2) => cryptoOperation(
+var importAgreement = (identity) => cryptoOperation(
   () => crypto.subtle.importKey(
     "jwk",
-    identity2.agreement,
+    identity.agreement,
     { name: "ECDH", namedCurve: "P-256" },
     true,
     ["deriveBits"]
   )
 );
 var attentionBytes = (did2, nsid2, value) => canonical2({ did: did2, nsid: nsid2, value });
-var attentionClient = (client, identity2) => ({
+var attentionClient = (client, identity) => ({
   getPreferences: Effect182.fn("AttentionClient.getPreferences")(
     () => Schema372.decodeUnknownEffect(Params3)({
-      did: identity2.did
+      did: identity.did
     }).pipe(
       Effect182.flatMap(client.getPreferences),
       Effect182.map((output) => output.prefs),
@@ -82158,7 +82249,7 @@ var attentionClient = (client, identity2) => ({
     )
   ),
   getStatus: Effect182.fn("AttentionClient.getStatus")(
-    (did2 = identity2.did) => Schema372.decodeUnknownEffect(Params4)({ did: did2 }).pipe(
+    (did2 = identity.did) => Schema372.decodeUnknownEffect(Params4)({ did: did2 }).pipe(
       Effect182.flatMap(client.getStatus),
       Effect182.map((output) => output.status),
       Effect182.mapError(clientError)
@@ -82167,16 +82258,16 @@ var attentionClient = (client, identity2) => ({
   putPreferences: Effect182.fn("AttentionClient.putPreferences")(
     function* putPreferences(prefs) {
       const validated = yield* Schema372.decodeUnknownEffect(Main2)(prefs);
-      const key = yield* importSigning(identity2);
+      const key = yield* importSigning(identity);
       const signature3 = yield* sign(
         key,
-        attentionBytes(identity2.did, Method4.nsid, validated)
+        attentionBytes(identity.did, Method4.nsid, validated)
       );
       const input = yield* Schema372.decodeUnknownEffect(
         Schema372.toType(Input4)
       )({
-        did: identity2.did,
-        keyId: `${identity2.did}#atproto`,
+        did: identity.did,
+        keyId: `${identity.did}#atproto`,
         prefs: validated,
         signature: signature3
       });
@@ -82186,16 +82277,16 @@ var attentionClient = (client, identity2) => ({
   ),
   putStatus: Effect182.fn("AttentionClient.putStatus")(function* putStatus(status) {
     const validated = yield* Schema372.decodeUnknownEffect(Main3)(status);
-    const key = yield* importSigning(identity2);
+    const key = yield* importSigning(identity);
     const signature3 = yield* sign(
       key,
-      attentionBytes(identity2.did, Method5.nsid, validated)
+      attentionBytes(identity.did, Method5.nsid, validated)
     );
     const input = yield* Schema372.decodeUnknownEffect(
       Schema372.toType(Input5)
     )({
-      did: identity2.did,
-      keyId: `${identity2.did}#atproto`,
+      did: identity.did,
+      keyId: `${identity.did}#atproto`,
       signature: signature3,
       status: validated
     });
@@ -82562,7 +82653,7 @@ var randomTid = (millis) => {
   const words = crypto.getRandomValues(new Uint16Array(2));
   return tid2(millis, words[0] ?? 0, words[1] ?? 0);
 };
-var transportLayer = (endpoint, audience, identity2) => Layer42.effect(
+var transportLayer = (endpoint, audience, identity) => Layer42.effect(
   Transport,
   Effect252.gen(function* makeTransport() {
     const http4 = yield* HttpClient2.HttpClient;
@@ -82578,11 +82669,11 @@ var transportLayer = (endpoint, audience, identity2) => Layer42.effect(
               aud: audience,
               exp: now + 60,
               iat: now,
-              iss: identity2.did,
+              iss: identity.did,
               jti: nonce,
               lxm: request2.nsid
             },
-            yield* importSigning(identity2)
+            yield* importSigning(identity)
           );
           const url = new URL(
             request2.nsid.startsWith("/") ? request2.nsid : `/xrpc/${request2.nsid}`,
@@ -82925,9 +83016,9 @@ var openPass = Effect282.fn("RatKingMailbox.openPass")(function* openPass2(envel
   return payload2;
 });
 var openReceived = Effect282.fn("RatKingMailbox.openReceived")(
-  function* openReceived2(envelope, receipt, identity2, resolver) {
+  function* openReceived2(envelope, receipt, identity, resolver) {
     if (receipt?.via !== void 0) {
-      return yield* openPass(envelope, receipt, identity2.did, resolver);
+      return yield* openPass(envelope, receipt, identity.did, resolver);
     }
     const resolveSigningKey = (did2, keyId2) => resolver.resolve(did2, keyId2, "authentication").pipe(
       Effect282.mapError(
@@ -82938,15 +83029,15 @@ var openReceived = Effect282.fn("RatKingMailbox.openReceived")(
       return yield* openDelegated(
         envelope,
         receipt,
-        identity2.did,
+        identity.did,
         resolveSigningKey
       );
     }
     return yield* open({
       envelope,
-      recipientDid: identity2.did,
-      recipientKey: yield* importAgreement(identity2),
-      recipientKeyId: `${identity2.did}#encryption`,
+      recipientDid: identity.did,
+      recipientKey: yield* importAgreement(identity),
+      recipientKeyId: `${identity.did}#encryption`,
       resolveSigningKey
     });
   }
@@ -82969,11 +83060,11 @@ var layer = (config, resolverLayer = staticResolver(config.documents)) => Layer5
     const client = yield* MailboxClient;
     const transport = yield* Transport;
     const resolver = yield* DidResolver;
-    const { identity: identity2 } = config;
+    const { identity } = config;
     const list = Effect282.fn("RatKingMailbox.list")(
       (params2) => Schema472.decodeUnknownEffect(Schema472.toType(Params9))({
         ...params2,
-        recipientDid: identity2.did
+        recipientDid: identity.did
       }).pipe(Effect282.flatMap(client.list), Effect282.mapError(clientError))
     );
     const poll = Effect282.fn("RatKingMailbox.poll")(
@@ -83017,17 +83108,17 @@ var layer = (config, resolverLayer = staticResolver(config.documents)) => Layer5
       )
     );
     return RatKingMailbox.of({
-      ...attentionClient(client, identity2),
+      ...attentionClient(client, identity),
       ack: Effect282.fn("RatKingMailbox.ack")(
         (input) => Schema472.decodeUnknownEffect(Schema472.toType(Input6))({
           ...input,
-          recipientDid: identity2.did
+          recipientDid: identity.did
         }).pipe(Effect282.flatMap(client.ack), Effect282.mapError(clientError))
       ),
       deliver: Effect282.fn("RatKingMailbox.deliver")(
         (input) => Schema472.decodeUnknownEffect(Schema472.toType(Input7))({
           ...input,
-          recipientDid: identity2.did
+          recipientDid: identity.did
         }).pipe(Effect282.flatMap(client.deliver), Effect282.mapError(clientError))
       ),
       lease: {
@@ -83073,7 +83164,7 @@ var layer = (config, resolverLayer = staticResolver(config.documents)) => Layer5
         const payload2 = yield* openReceived(
           envelope,
           receipt,
-          identity2,
+          identity,
           resolver
         );
         const body = yield* decodeBody(payload2.body);
@@ -83152,7 +83243,7 @@ var layer = (config, resolverLayer = staticResolver(config.documents)) => Layer5
               return yield* new MailboxClientError({ reason });
             }
           }
-          if (opts?.fence !== void 0 && opts.fence.did !== identity2.did) {
+          if (opts?.fence !== void 0 && opts.fence.did !== identity.did) {
             return yield* new MailboxClientError({
               reason: "Send fence DID differs from sender"
             });
@@ -83163,7 +83254,7 @@ var layer = (config, resolverLayer = staticResolver(config.documents)) => Layer5
             messageId,
             recipientDid: to,
             recipientKeyId: `${to}#encryption`,
-            senderDid: identity2.did
+            senderDid: identity.did
           };
           if (opts?.expiresAt !== void 0) {
             aad.expiresAt = opts.expiresAt;
@@ -83191,8 +83282,8 @@ var layer = (config, resolverLayer = staticResolver(config.documents)) => Layer5
               "keyAgreement"
             ),
             recipientKeyId: payload2.aad.recipientKeyId,
-            signingKey: yield* importSigning(identity2),
-            signingKeyId: `${identity2.did}#atproto`
+            signingKey: yield* importSigning(identity),
+            signingKeyId: `${identity.did}#atproto`
           });
           const input = {
             envelope,
@@ -84382,14 +84473,14 @@ var ownBrand = /* @__PURE__ */ Symbol("OwnIdentity");
 var identities = /* @__PURE__ */ new WeakMap();
 var ownIdentity = Effect372.fn("Mailbox.ownIdentity")(
   function* ownIdentity2(value) {
-    const identity2 = yield* Schema612.decodeUnknownEffect(Identity2)(value).pipe(
+    const identity = yield* Schema612.decodeUnknownEffect(Identity2)(value).pipe(
       Effect372.mapError(clientError)
     );
-    yield* importSigning(identity2).pipe(Effect372.mapError(clientError));
+    yield* importSigning(identity).pipe(Effect372.mapError(clientError));
     const handle2 = Object.freeze({
       [ownBrand]: true
     });
-    identities.set(handle2, identity2);
+    identities.set(handle2, identity);
     return handle2;
   }
 );
@@ -84408,8 +84499,8 @@ var failure22 = (reason) => new MailboxClientError({ reason });
 var directIntent = { wakeReason: "to", woke: true };
 var sameDocument = (a, b) => base64url22(canonical2(a)) === base64url22(canonical2(b));
 var prepare2 = Effect372.fn("Mailbox.prepare")(function* prepare22(options2) {
-  const identity2 = identities.get(options2.own);
-  if (identity2 === void 0) {
+  const identity = identities.get(options2.own);
+  if (identity === void 0) {
     return yield* failure22("Unknown own identity handle");
   }
   const peers = /* @__PURE__ */ new Map();
@@ -84431,7 +84522,7 @@ var prepare2 = Effect372.fn("Mailbox.prepare")(function* prepare22(options2) {
       Schema612.Array(Schema612.toType(DidDocument))
     )(options2.peers).pipe(Effect372.mapError(clientError)),
     endpoint: options2.endpoint,
-    identity: identity2,
+    identity,
     serviceDid: options2.serviceDid
   };
   if (options2.onRetryMetric !== void 0) {
@@ -84440,7 +84531,7 @@ var prepare2 = Effect372.fn("Mailbox.prepare")(function* prepare22(options2) {
   const authLayer = transportLayer(
     options2.endpoint,
     `${options2.serviceDid.replace(/#mailbox$/u, "")}#mailbox`,
-    identity2
+    identity
   );
   const context = yield* Layer62.build(
     clientLayer.pipe(Layer62.provide(authLayer))
@@ -84452,7 +84543,7 @@ var prepare2 = Effect372.fn("Mailbox.prepare")(function* prepare22(options2) {
   const resolver = Context122.get(resolverContext, DidResolver);
   const mailboxContext = yield* Layer62.build(layer(config, resolverLayer));
   const mailbox = Context122.get(mailboxContext, RatKingMailbox);
-  const signingKey = yield* importSigning(identity2).pipe(
+  const signingKey = yield* importSigning(identity).pipe(
     Effect372.mapError(clientError)
   );
   const payloads = /* @__PURE__ */ new WeakMap();
@@ -84474,7 +84565,7 @@ var prepare2 = Effect372.fn("Mailbox.prepare")(function* prepare22(options2) {
           messageId,
           recipientDid: to,
           recipientKeyId: `${to}#encryption`,
-          senderDid: identity2.did
+          senderDid: identity.did
         },
         body: new TextEncoder().encode(text),
         suite: opts?.encrypt === false ? plaintextSuite : suite,
@@ -84501,14 +84592,14 @@ var prepare2 = Effect372.fn("Mailbox.prepare")(function* prepare22(options2) {
         ),
         recipientKeyId: `${to}#encryption`,
         signingKey,
-        signingKeyId: `${identity2.did}#atproto`
+        signingKeyId: `${identity.did}#atproto`
       }).pipe(Effect372.mapError(clientError));
       payloads.set(envelope, payload2);
       return envelope;
     }
   );
   const submit = Effect372.fn("Mailbox.sendSealed")(function* submit2(envelope, fence, intent = directIntent) {
-    if (envelope.aad.senderDid !== identity2.did || fence !== void 0 && fence.did !== identity2.did) {
+    if (envelope.aad.senderDid !== identity.did || fence !== void 0 && fence.did !== identity.did) {
       return SendOutcomes.NotAttempted({
         reason: "Sender identity or fence mismatch"
       });
@@ -84580,14 +84671,14 @@ var prepare2 = Effect372.fn("Mailbox.prepare")(function* prepare22(options2) {
             primary: {
               messageId: envelope.aad.messageId,
               recipientDid: envelope.aad.recipientDid,
-              senderDid: identity2.did
+              senderDid: identity.did
             }
           });
           const replyTo = yield* Schema612.decodeUnknownEffect(
             Schema612.toType(MessageRef)
           )({
             messageId: envelope.aad.messageId,
-            senderDid: identity2.did
+            senderDid: identity.did
           }).pipe(Effect372.mapError(clientError));
           copy2 = yield* sealEnvelopeForPeer(did2, body, { replyTo });
           cached.set(did2, copy2);
@@ -84699,7 +84790,7 @@ var prepare2 = Effect372.fn("Mailbox.prepare")(function* prepare22(options2) {
           onRetryMetric: options2.onRetryMetric
         });
       }
-      return consume2(mailbox, identity2.did, handler, consumeOptions).pipe(
+      return consume2(mailbox, identity.did, handler, consumeOptions).pipe(
         Effect372.ensuring(
           Effect372.sync(() => {
             consuming = false;
@@ -87104,17 +87195,17 @@ ${body}`).pipe(Effect65.flatMap(({ envelope }) => mailroom.send(envelope)))
     });
   }
   open() {
-    const identity2 = Schema110.decodeUnknownOption(
+    const identity = Schema110.decodeUnknownOption(
       Schema110.fromJsonString(Identity2)
     )(this.env.MISCHIEF_IDENTITY ?? "");
     const endpoint = this.env.MISCHIEF_MAILBOX_URL ?? "";
     const serviceDid = this.env.MISCHIEF_MAILBOX_DID ?? "";
-    if (Option54.isNone(identity2) || endpoint === "" || serviceDid === "") {
+    if (Option54.isNone(identity) || endpoint === "" || serviceDid === "") {
       return Effect65.fail(new PostboxFailed({ reason: NOT_WIRED }));
     }
     return openMailroom({
       endpoint,
-      identity: identity2.value,
+      identity: identity.value,
       leases: this.leases,
       serviceDid
     }).pipe(Effect65.provide(Layer27.merge(FetchHttpClient.layer, webCrypto)));
@@ -87986,17 +88077,17 @@ var lookupOperatorConfig = (env) => {
   const issuer = Schema115.decodeUnknownOption(LookupIssuerCommit)(
     env.MISCHIEF_LOOKUP_ISSUER_COMMIT
   );
-  const identity2 = Schema115.decodeUnknownOption(IdentityJson)(
+  const identity = Schema115.decodeUnknownOption(IdentityJson)(
     env.MISCHIEF_IDENTITY
   );
-  if (operator !== LOOKUP_OPERATOR_DID || Option56.isNone(issuer) || Option56.isNone(identity2)) {
+  if (operator !== LOOKUP_OPERATOR_DID || Option56.isNone(issuer) || Option56.isNone(identity)) {
     return { error: "LookupEvidenceNotConfigured" };
   }
   return {
     issuerCommit: issuer.value,
     keyId: LOOKUP_OPERATOR_KEY,
     operatorDid: operator,
-    serviceDid: identity2.value.did
+    serviceDid: identity.value.did
   };
 };
 var lookupEvidenceConfigured = (env) => !("error" in lookupOperatorConfig(env)) && lookupOperatorDocuments(env).length === 1;
@@ -88246,12 +88337,12 @@ var classifyLookupFailure = (nsid2, status, tag) => {
   });
 };
 var signedQuery = Effect70.fn("FleetAdmission.query")(function* signedQuery2(env, nsid2, param, captureAtSend) {
-  const identity2 = Schema116.decodeUnknownOption(IdentityJson2)(
+  const identity = Schema116.decodeUnknownOption(IdentityJson2)(
     env.MISCHIEF_IDENTITY
   );
   const endpoint = env.MISCHIEF_MAILBOX_URL;
   const service2 = env.MISCHIEF_MAILBOX_DID;
-  if (Option57.isNone(identity2) || endpoint === void 0 || endpoint === "" || service2 === void 0 || service2 === "") {
+  if (Option57.isNone(identity) || endpoint === void 0 || endpoint === "" || service2 === void 0 || service2 === "") {
     return yield* fleetUnavailable(
       "Mischief's Rat King lookup identity or endpoint is not configured"
     );
@@ -88262,14 +88353,14 @@ var signedQuery = Effect70.fn("FleetAdmission.query")(function* signedQuery2(env
   });
   url.searchParams.set(...param);
   const now = Math.floor((yield* Clock15.currentTimeMillis) / 1e3);
-  const token = yield* importSigning(identity2.value).pipe(
+  const token = yield* importSigning(identity.value).pipe(
     Effect70.flatMap(
       (key) => serviceToken3(
         {
           aud: `${service2.replace(/#mailbox$/u, "")}#mailbox`,
           exp: now + 60,
           iat: now,
-          iss: identity2.value.did,
+          iss: identity.value.did,
           jti: base64url3(crypto.getRandomValues(new Uint8Array(16))),
           lxm: nsid2
         },
@@ -91686,7 +91777,7 @@ var recipientName = (recipient, did2, config, strict2) => {
   ) ?? Option67.getOrElse(nameFor(recipientDid), () => recipientDid);
 };
 var reachableMail = (objectName, config, selfOnly = () => false) => {
-  const identity2 = (key) => Option67.match(objectName(), {
+  const identity = (key) => Option67.match(objectName(), {
     onNone: () => Effect86.fail(
       new StepFailed({
         key,
@@ -91695,7 +91786,7 @@ var reachableMail = (objectName, config, selfOnly = () => false) => {
     ),
     onSome: Effect86.succeed
   });
-  const check = (key, recipient) => identity2(key).pipe(
+  const check = (key, recipient) => identity(key).pipe(
     Effect86.flatMap((name) => {
       const did2 = name.slice(0, name.lastIndexOf("/"));
       const strict2 = selfOnly();
@@ -91710,7 +91801,7 @@ var reachableMail = (objectName, config, selfOnly = () => false) => {
     Effect86.gen(function* checkedMail() {
       const mail = yield* Mail;
       return Mail.of({
-        seal: (call) => (selfOnly() ? check(call.key, { to: call.to }) : identity2(call.key)).pipe(
+        seal: (call) => (selfOnly() ? check(call.key, { to: call.to }) : identity(call.key)).pipe(
           Effect86.flatMap(
             (name) => mail.seal({ ...call, message: attributeMail(name, call.message) })
           )
@@ -92279,6 +92370,13 @@ var closeHidden = (hidden, name) => {
     hidden.length = index3;
   }
 };
+var nonTagEnd = (html, start, text) => {
+  if (html.startsWith("<!", start)) {
+    return tagEnd(html, start + 2);
+  }
+  text?.push("<");
+  return start + 1;
+};
 var htmlText = (html) => {
   const tag = /<(?<close>\/?)(?<name>[a-z][\w:-]*)(?=[\s/>])/iuy;
   const hidden = [];
@@ -92304,25 +92402,22 @@ var htmlText = (html) => {
     const match = tag.exec(html);
     const name = match?.groups?.name?.toLowerCase();
     if (name === void 0) {
-      offset = html.startsWith("<!", next) ? tagEnd(html, next + 2) : next + 1;
-      if (offset === next + 1 && hidden.length === 0) {
-        output.push("<");
-      }
+      offset = nonTagEnd(html, next, hidden.length === 0 ? output : void 0);
       continue;
     }
     offset = tagEnd(html, tag.lastIndex);
+    output.push(" ");
     if (match?.groups?.close === "/") {
       closeHidden(hidden, name);
     } else if (rawTextElements.has(name)) {
       offset = rawTextEnd(html, name, offset);
-    } else if (hiddenContainers.has(name)) {
+    } else if (hiddenContainers.has(name) && !html.endsWith("/>", offset)) {
       if (hidden.length === MAX_HIDDEN_DEPTH) {
         truncated2 = true;
         break;
       }
       hidden.push(name);
     }
-    output.push(" ");
   }
   const text = output.join("").replaceAll(
     /&(?<entity>amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[\da-f]{1,6});/giu,

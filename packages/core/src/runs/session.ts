@@ -69,7 +69,7 @@ import { Operator } from "../steps/operator.js";
 import { ProviderUnavailable } from "../steps/provider-unavailable.js";
 import { thinkLine, thinkTotals } from "../steps/receipt.js";
 import type { ThinkReceipt } from "../steps/receipt.js";
-import { StepFailed } from "../steps/step-failed.js";
+import { StepFailed, StepRefusal } from "../steps/step-failed.js";
 import type { StepCall } from "../steps/step-failed.js";
 import { ThinkConcurrency } from "../steps/think-concurrency.js";
 import { unmappedReason } from "../steps/think-model-unmapped.js";
@@ -145,7 +145,7 @@ const decodeFailure = Schema.decodeUnknownOption(
   Schema.Struct({
     error: Schema.String,
     reason: Schema.optionalKey(Schema.String),
-    refusal: Schema.optionalKey(NeedsToolRefusal),
+    refusal: Schema.optionalKey(StepRefusal),
   })
 );
 

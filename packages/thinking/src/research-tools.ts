@@ -2,16 +2,18 @@ import {
   defineDoc,
   defineExtension,
   defineTool,
+  GenerationTask,
+  hook,
 } from "@earendil-works/pi-durable";
-import type { Conversation } from "@earendil-works/pi-durable";
+import type { Conversation, GenerationHooks } from "@earendil-works/pi-durable";
 import { ResearchToolName } from "@mischief/core";
 import type { ResearchTool } from "@mischief/core";
 import { Option, Schema } from "effect";
-import { identity } from "effect/Function";
 
 import { ResearchRefusal } from "./research-brief.js";
 import {
   budgetExhausted,
+  creditResearchCall,
   MAX_CALLS,
   ResearchDoc,
   spendResearchCall,
@@ -52,7 +54,7 @@ const inputs = {
 
 const descriptions = {
   github_read:
-    "Read the README, text file or directory of a public GitHub repository. repo is owner/repo; omit path for the README and ref for HEAD.",
+    "Read the README, text file or directory of a public GitHub repository. repo is owner/repo; omit path (or use README or README.md) for the root README and omit ref for HEAD.",
   github_search:
     "Search public GitHub repositories, code or issues using GitHub search syntax.",
   web_fetch: "Read a public HTTPS page as text without running scripts.",
@@ -69,6 +71,37 @@ export type ResearchHandlers = {
     input: (typeof inputs)[K]["Type"],
     signal: AbortSignal
   ) => Promise<ResearchResponse>;
+};
+
+const decodeArguments = Schema.decodeUnknownSync(Schema.JsonObject);
+
+const isArgumentText = Schema.is(Schema.String);
+
+const canonicalArguments = (name: ResearchTool, args: Schema.JsonObject) => {
+  const normalized = Object.fromEntries(
+    Object.entries(args).map(([key, value]) => [
+      key,
+      isArgumentText(value) ? value.trim() : value,
+    ])
+  );
+
+  if (name === "web_search" && normalized.count === DEFAULT_WEB_SEARCH_COUNT) {
+    delete normalized.count;
+  }
+
+  if (name === "github_read") {
+    const { path, ref } = normalized;
+
+    if (path === "" || path === "README" || path === "README.md") {
+      delete normalized.path;
+    }
+
+    if (ref === "" || ref === "HEAD") {
+      delete normalized.ref;
+    }
+  }
+
+  return normalized;
 };
 
 const MAX_RESPONSE_BYTES = 144 * 1024;
@@ -127,10 +160,7 @@ const registration = <K extends ResearchTool>(
   execute: (
     args: Parameters<ResearchHandlers[K]>[0],
     signal: AbortSignal
-  ) => Promise<ResearchResponse>,
-  normalize: (
-    args: Parameters<ResearchHandlers[K]>[0]
-  ) => Parameters<ResearchHandlers[K]>[0] = identity
+  ) => Promise<ResearchResponse>
 ) => {
   const decode = Schema.decodeUnknownOption(input, {
     onExcessProperty: "error",
@@ -142,7 +172,7 @@ const registration = <K extends ResearchTool>(
     executionMode: "sequential",
     // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable tool tasks and commits use Promise callbacks.
     execute: async (args, api, context) => {
-      const decoded = Option.map(decode(args), normalize);
+      const decoded = decode(args);
 
       // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable tool tasks and commits use Promise callbacks.
       const admission = await api.commit(async (tx) => {
@@ -184,6 +214,7 @@ const registration = <K extends ResearchTool>(
 
         if (remaining !== undefined && replay !== -1 && existing !== -1) {
           remaining.splice(replay, 1);
+          creditResearchCall(state);
 
           return result;
         }
@@ -259,23 +290,20 @@ const registration = <K extends ResearchTool>(
       ...Schema.toJsonSchemaDocument(input).schema,
       additionalProperties: false,
     },
+    prepareArguments: (args) => canonicalArguments(name, decodeArguments(args)),
     replay: "unsafe",
   });
 };
 
-export const researchExtension = (handlers: ResearchHandlers) =>
+export const researchExtension = (
+  handlers: ResearchHandlers,
+  afterTools: GenerationHooks["afterTools"]
+) =>
   defineExtension({
+    hooks: [hook(GenerationTask, { afterTools })],
     name: "mischief.research",
     tools: [
-      registration(
-        "web_search",
-        inputs.web_search,
-        handlers.web_search,
-        ({ count, query }) =>
-          count === undefined || count === DEFAULT_WEB_SEARCH_COUNT
-            ? { query }
-            : { count, query }
-      ),
+      registration("web_search", inputs.web_search, handlers.web_search),
       registration("web_fetch", inputs.web_fetch, handlers.web_fetch),
       registration(
         "github_search",

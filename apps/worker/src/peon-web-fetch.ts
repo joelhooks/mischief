@@ -199,6 +199,16 @@ const closeHidden = (hidden: string[], name: string) => {
   }
 };
 
+const nonTagEnd = (html: string, start: number, text: string[] | undefined) => {
+  if (html.startsWith("<!", start)) {
+    return tagEnd(html, start + 2);
+  }
+
+  text?.push("<");
+
+  return start + 1;
+};
+
 const htmlText = (html: string) => {
   const tag = /<(?<close>\/?)(?<name>[a-z][\w:-]*)(?=[\s/>])/iuy;
   const hidden: string[] = [];
@@ -230,22 +240,18 @@ const htmlText = (html: string) => {
     const name = match?.groups?.name?.toLowerCase();
 
     if (name === undefined) {
-      offset = html.startsWith("<!", next) ? tagEnd(html, next + 2) : next + 1;
-
-      if (offset === next + 1 && hidden.length === 0) {
-        output.push("<");
-      }
-
+      offset = nonTagEnd(html, next, hidden.length === 0 ? output : undefined);
       continue;
     }
 
     offset = tagEnd(html, tag.lastIndex);
+    output.push(" ");
 
     if (match?.groups?.close === "/") {
       closeHidden(hidden, name);
     } else if (rawTextElements.has(name)) {
       offset = rawTextEnd(html, name, offset);
-    } else if (hiddenContainers.has(name)) {
+    } else if (hiddenContainers.has(name) && !html.endsWith("/>", offset)) {
       if (hidden.length === MAX_HIDDEN_DEPTH) {
         truncated = true;
         break;
@@ -253,8 +259,6 @@ const htmlText = (html: string) => {
 
       hidden.push(name);
     }
-
-    output.push(" ");
   }
 
   const text = output

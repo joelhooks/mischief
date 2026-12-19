@@ -12,6 +12,10 @@ import {
   ResearchToolName,
 } from "../../src/steps/needs-tool.js";
 import { Operator } from "../../src/steps/operator.js";
+import {
+  BudgetExhaustedRefusal,
+  StepFailed,
+} from "../../src/steps/step-failed.js";
 import { Thinker } from "../../src/steps/thinker.js";
 import { InlineRunHost as RunHost } from "./inline-host.js";
 
@@ -48,10 +52,14 @@ const plan = {
 };
 
 it.effect.prop(
-  "journals the missing tool instead of a sources document and exposes it through the run report",
-  { tool: ResearchToolName },
-  ({ tool }) =>
+  "journals the research refusal instead of a sources document and exposes it through the run report",
+  { tool: ResearchToolName, exhausted: Schema.Boolean },
+  ({ tool, exhausted }) =>
     Effect.gen(function* refusalReport() {
+      const refusal = exhausted
+        ? BudgetExhaustedRefusal.make({ limit: 20 })
+        : NeedsToolRefusal.make({ tool });
+
       const layer = Layer.mergeAll(
         NodeCrypto.layer,
         RunStore.memory,
@@ -63,7 +71,16 @@ it.effect.prop(
           Thinker.of({
             decide: () => Effect.die("No judge step"),
             elaborate: () => Effect.die("No elaborate step"),
-            think: ({ key }) => Effect.fail(new NeedsTool({ key, tool })),
+            think: ({ key }) =>
+              Effect.fail(
+                exhausted
+                  ? new StepFailed({
+                      key,
+                      reason: "research calls exhausted",
+                      refusal,
+                    })
+                  : new NeedsTool({ key, tool })
+              ),
           })
         )
       );
@@ -78,7 +95,7 @@ it.effect.prop(
       expect(
         encoded.failures?.[0]?.refusal,
         JSON.stringify(encoded.failures)
-      ).toEqual(NeedsToolRefusal.make({ tool }));
+      ).toEqual(refusal);
       expect(encoded.docs).not.toHaveProperty("sources");
     })
 );

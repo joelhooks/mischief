@@ -344,7 +344,7 @@ it("follows a public redirect without credentials and extracts only text", async
 
     if (url.href === `${PUBLIC}/ok`) {
       return new Response(
-        `<p title="1 > 0">${DOC} &amp; text</p><script data-test=">">hiddenScript()</script><style data-test='>'>hiddenStyle</style><noscript>hiddenFallback</noscript><template><template>hiddenNested</template>hiddenOuter</template>`,
+        `<p title="1 > 0">${DOC} &amp; text</p><script data-test=">">hiddenScript()</script><style data-test='>'>hiddenStyle</style><noscript>hiddenFallback</noscript><template><template>hiddenNested</template>hiddenOuter</template><svg/><br><p>visible after SVG</p>`,
         { headers: { "content-type": "text/html" } }
       );
     }
@@ -359,7 +359,7 @@ it("follows a public redirect without credentials and extracts only text", async
 
   expect(result.body).toEqual({
     status: 200,
-    text: `${DOC} & text`,
+    text: `${DOC} & text visible after SVG`,
     truncated: false,
     url: `${PUBLIC}/ok`,
   });

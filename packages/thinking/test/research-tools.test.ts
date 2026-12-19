@@ -8,8 +8,8 @@ import {
 import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, MemoryStorage } from "@earendil-works/pi-durable";
 import { expect, it } from "@effect/vitest";
-import { Thinker } from "@mischief/core";
-import { Effect } from "effect";
+import { BudgetExhaustedRefusal, Thinker } from "@mischief/core";
+import { Effect, Predicate } from "effect";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 
@@ -144,6 +144,65 @@ it.effect(
         "used the recorded source"
       );
       expect(called).toEqual(["web_search"]);
+    }).pipe(TestClock.withLive)
+);
+
+const readGitHub =
+  (args: { repo: string; path?: string; ref?: string }) => () =>
+    fauxAssistantMessage([fauxToolCall("github_read", args)], {
+      stopReason: "toolUse",
+    });
+
+it.effect(
+  "redrive reuses the recorded root README across omitted, blank and named paths",
+  () =>
+    Effect.gen(function* readmeRedrive() {
+      const storage = new MemoryStorage();
+      const storageFor = nodeSqliteStorageFor(temporaryWorld());
+      const called: string[] = [];
+      const handlers = handlersFor(called);
+      const repo = "effect-ts/effect";
+
+      const first = optionsFor(
+        storage,
+        [
+          readGitHub({ repo }),
+          readGitHub({ repo, path: "", ref: "" }),
+          () =>
+            fauxAssistantMessage("", {
+              errorMessage: "429 Too Many Requests; retry-after: 120",
+              stopReason: "error",
+            }),
+        ],
+        handlers
+      );
+
+      const failure = yield* ask({ ...first, storageFor }).pipe(Effect.flip);
+
+      expect(failure._tag, failure.message).toBe("ProviderUnavailable");
+      expect(called).toEqual(["github_read"]);
+
+      const redrive = optionsFor(
+        storage,
+        [
+          readGitHub({ repo: ` ${repo} `, path: " README ", ref: "HEAD" }),
+          readGitHub({ repo, path: "README.md" }),
+          (context) => {
+            expect(results(context)).toEqual([
+              '{"source":"github_read"}',
+              '{"source":"github_read"}',
+            ]);
+
+            return fauxAssistantMessage("used the recorded README");
+          },
+        ],
+        handlers
+      );
+
+      expect((yield* ask({ ...redrive, storageFor })).output).toBe(
+        "used the recorded README"
+      );
+      expect(called).toEqual(["github_read"]);
     }).pipe(TestClock.withLive)
 );
 
@@ -482,6 +541,55 @@ it.effect(
       expect(refused._tag, refused.message).toBe("NeedsTool");
       expect(refused).toMatchObject({ tool: "github_search" });
       expect(called).toEqual(["web_fetch"]);
+    }).pipe(TestClock.withLive)
+);
+
+it.effect.each(["web_fetch", "not_offered"])(
+  "stops repeated %s calls at the budget boundary and does not redrive the model",
+  (tool) =>
+    Effect.gen(function* budgetStop() {
+      const storageFor = nodeSqliteStorageFor(temporaryWorld());
+      const called: string[] = [];
+      const turns: number[] = [];
+
+      const repeat: FauxResponseStep = () => {
+        turns.push(1);
+
+        return fauxAssistantMessage(
+          [fauxToolCall(tool, { url: "https://example.org" })],
+          { stopReason: "toolUse" }
+        );
+      };
+
+      const options = {
+        ...optionsFor(
+          new MemoryStorage(),
+          [toolRound, ...Array.from({ length: 8 }, () => repeat)],
+          handlersFor(called)
+        ),
+        storageFor,
+      };
+
+      const failure = yield* ask(options).pipe(Effect.flip);
+
+      const initialSources = [
+        "github_read",
+        "github_search",
+        "web_fetch",
+        "web_search",
+      ];
+
+      expect(
+        Predicate.isTagged(failure, "StepFailed") && failure.refusal
+      ).toEqual(BudgetExhaustedRefusal.make({ limit: 20 }));
+      expect(turns).toHaveLength(3);
+      expect(called).toEqual(initialSources);
+
+      const redriven = yield* ask(options).pipe(Effect.flip);
+
+      expect(redriven).toEqual(failure);
+      expect(turns).toHaveLength(3);
+      expect(called).toEqual(initialSources);
     }).pipe(TestClock.withLive)
 );
 

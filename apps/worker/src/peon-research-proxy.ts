@@ -1,4 +1,7 @@
-import { ResearchFaultError } from "./peon-research-http.js";
+import {
+  checkResearchUrlSize,
+  ResearchFaultError,
+} from "./peon-research-http.js";
 
 export const RESEARCH_PROXY_URL = "http://127.0.0.1:31890/research";
 
@@ -12,8 +15,12 @@ export const researchProxyFetch =
       );
     }
 
+    const target = input.href;
+
+    checkResearchUrlSize(target);
+
     const accept = new Headers(init.headers).get("accept");
-    const headers = new Headers({ "x-mischief-research-target": input.href });
+    const headers = new Headers({ "x-mischief-research-target": target });
 
     if (accept !== null) {
       headers.set("accept", accept);

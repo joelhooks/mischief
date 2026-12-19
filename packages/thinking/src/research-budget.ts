@@ -1,5 +1,10 @@
-import { defineDoc, ResetEntry } from "@earendil-works/pi-durable";
-import type { GenerationHooks, Harness } from "@earendil-works/pi-durable";
+import { defineDoc, LiveDoc, ResetEntry } from "@earendil-works/pi-durable";
+import type {
+  GenerationHooks,
+  Harness,
+  LiveState,
+  TaskId,
+} from "@earendil-works/pi-durable";
 import { Schema } from "effect";
 
 export const MAX_CALLS = 20;
@@ -11,9 +16,7 @@ export const ResearchDoc = defineDoc<{
   calls?: number;
   admitted?: string[];
   redrive?: { attempt: number; remaining: string[] };
-  refusalCalls?: number[];
-  credited?: number;
-  lastRound?: number;
+  round?: { generation: number; next: number };
   overrun?: number;
 }>({
   checkpointWhen: () => false,
@@ -25,68 +28,94 @@ export const ResearchDoc = defineDoc<{
   version: 1,
 });
 
-type ResearchState = ReturnType<typeof ResearchDoc.definition.initial>;
-
-export const creditResearchCall = (state: ResearchState) => {
-  state.credited = (state.credited ?? 0) + 1;
-};
-
-export const spendResearchCall = (state: ResearchState) => {
-  const calls = state.calls ?? state.keys.length;
-
-  if (calls >= MAX_CALLS) {
-    return false;
-  }
-
-  state.calls = calls + 1;
-  creditResearchCall(state);
-
-  return true;
-};
-
-export const spendRefusalCall = (state: ResearchState, task: number) => {
-  if (state.refusalCalls?.includes(task) === true) {
-    return true;
-  }
-
-  if (!spendResearchCall(state)) {
-    return false;
-  }
-
-  state.refusalCalls ??= [];
-  state.refusalCalls.push(task);
-
-  return true;
-};
+export type ResearchState = ReturnType<typeof ResearchDoc.definition.initial>;
 
 export const researchBudgetStopped = (state: ResearchState | undefined) =>
   (state?.overrun ?? 0) > MAX_GRACE_CALLS;
 
-const settleRound = (
+export const spendResearchCall = (
   state: ResearchState,
-  assistant: number,
-  results: number
+  terminalRefusal = false
 ) => {
-  if (state.lastRound !== assistant) {
-    const uncredited = Math.max(0, results - (state.credited ?? 0));
-    const charged = (state.calls ?? state.keys.length) + uncredited;
-    const overrun = Math.max(0, charged - MAX_CALLS);
-    state.calls = Math.min(MAX_CALLS, charged);
-    state.overrun = Math.min(
-      MAX_GRACE_CALLS + 1,
-      (state.overrun ?? 0) + overrun
-    );
-    state.lastRound = assistant;
-    state.credited = 0;
+  const calls = state.calls ?? state.keys.length;
+
+  if (calls < MAX_CALLS) {
+    state.calls = calls + 1;
+
+    return true;
   }
 
-  return researchBudgetStopped(state);
+  if (!terminalRefusal && !researchBudgetStopped(state)) {
+    state.overrun = (state.overrun ?? 0) + 1;
+  }
+
+  return false;
+};
+
+export const takeResearchReplay = (
+  state: ResearchState,
+  key: string | undefined
+) => {
+  const remaining = state.redrive?.remaining;
+  const index = key === undefined ? -1 : (remaining?.indexOf(key) ?? -1);
+
+  if (remaining === undefined || index === -1) {
+    return false;
+  }
+
+  remaining.splice(index, 1);
+
+  if ((state.overrun ?? 0) > 0) {
+    spendResearchCall(state);
+  }
+
+  return true;
+};
+
+const advance = (state: ResearchState, generation: TaskId, before: number) => {
+  if (state.round?.generation !== generation) {
+    state.round = { generation, next: 0 };
+  }
+
+  while (state.round.next < before && !researchBudgetStopped(state)) {
+    spendResearchCall(state);
+    state.round.next += 1;
+  }
+
+  return state.round;
+};
+
+export const admitResearchSlot = (
+  state: ResearchState,
+  live: LiveState,
+  task: TaskId
+) => {
+  const generation = live.run?.taskId;
+  const index = live.tools?.findIndex((slot) => slot.taskId === task) ?? -1;
+
+  if (generation === undefined || index === -1) {
+    throw new Error("The research call has no live ordered tool slot.");
+  }
+
+  const round = advance(state, generation, index);
+
+  if (round.next > index) {
+    return "recorded";
+  }
+
+  if (researchBudgetStopped(state)) {
+    return "stopped";
+  }
+
+  round.next += 1;
+
+  return "fresh";
 };
 
 export const researchBudgetBoundary =
   (current: () => Harness | undefined): GenerationHooks["afterTools"] =>
   // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable generation hooks use Promise callbacks.
-  async (assistant, results, api, context) => {
+  async (_assistant, _results, api, context) => {
     const conversation = await current()?.conversation(
       api.conversationId,
       context
@@ -101,8 +130,11 @@ export const researchBudgetBoundary =
     // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable commits use Promise callbacks.
     const stop = await conversation.commit(async (tx) => {
       const state = await tx.doc(ResearchDoc, conversation.id);
+      const live = await tx.doc(LiveDoc, conversation.id);
 
-      return settleRound(state, assistant, results.length);
+      advance(state, api.taskId, live.tools?.length ?? 0);
+
+      return researchBudgetStopped(state);
     }, context);
 
     if (stop) {

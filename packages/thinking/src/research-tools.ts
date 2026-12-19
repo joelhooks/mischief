@@ -1,9 +1,11 @@
 import {
+  AgentDoc,
   defineDoc,
   defineExtension,
   defineTool,
   GenerationTask,
   hook,
+  LiveDoc,
 } from "@earendil-works/pi-durable";
 import type { Conversation, GenerationHooks } from "@earendil-works/pi-durable";
 import { ResearchToolName } from "@mischief/core";
@@ -12,11 +14,13 @@ import { Option, Schema } from "effect";
 
 import { ResearchRefusal } from "./research-brief.js";
 import {
+  admitResearchSlot,
   budgetExhausted,
-  creditResearchCall,
   MAX_CALLS,
   ResearchDoc,
+  researchBudgetStopped,
   spendResearchCall,
+  takeResearchReplay,
 } from "./research-budget.js";
 
 export const DEFAULT_WEB_SEARCH_COUNT = 5;
@@ -104,6 +108,71 @@ const canonicalArguments = (name: ResearchTool, args: Schema.JsonObject) => {
   return normalized;
 };
 
+const resultKey = (name: ResearchTool, args: Schema.JsonObject) =>
+  `${name}:${JSON.stringify(args, Object.keys(args).toSorted())}`;
+
+const previewKey = (
+  name: string,
+  args: Schema.JsonObject,
+  tools: ReadonlySet<string>
+) => {
+  if (!isResearchTool(name) || !tools.has(name)) {
+    return Option.none();
+  }
+
+  const normalized = canonicalArguments(name, args);
+
+  const decoded = Schema.decodeUnknownOption(inputs[name], {
+    onExcessProperty: "error",
+  })(normalized);
+
+  return Option.isSome(decoded)
+    ? Option.some(resultKey(name, decoded.value))
+    : Option.none();
+};
+
+const limitResponse: GenerationHooks["afterResponse"] =
+  // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable generation hooks use Promise callbacks.
+  async (message, api, context) => {
+    if (message.stopReason !== "toolUse") {
+      return;
+    }
+
+    const saved = await api.snapshot(ResearchDoc, api.conversationId, context);
+    const agent = await api.snapshot(AgentDoc, api.conversationId, context);
+    const tools = new Set(Array.isArray(agent?.tools) ? agent.tools : []);
+
+    const state = { ...(saved ?? ResearchDoc.definition.initial()) };
+
+    if (state.redrive !== undefined) {
+      state.redrive = {
+        ...state.redrive,
+        remaining: [...state.redrive.remaining],
+      };
+    }
+
+    message.content = message.content.filter((block) => {
+      if (block.type !== "toolCall") {
+        return true;
+      }
+
+      if (researchBudgetStopped(state)) {
+        return false;
+      }
+
+      if (
+        !takeResearchReplay(
+          state,
+          Option.getOrUndefined(previewKey(block.name, block.arguments, tools))
+        )
+      ) {
+        spendResearchCall(state);
+      }
+
+      return true;
+    });
+  };
+
 const MAX_RESPONSE_BYTES = 144 * 1024;
 
 interface RecordedResult {
@@ -176,6 +245,13 @@ const registration = <K extends ResearchTool>(
 
       // @effect-diagnostics-next-line asyncFunction:off -- Pi Durable tool tasks and commits use Promise callbacks.
       const admission = await api.commit(async (tx) => {
+        const state = await tx.doc(ResearchDoc, api.conversationId);
+        const live = await tx.doc(LiveDoc, api.conversationId);
+
+        if (admitResearchSlot(state, live, api.taskId) !== "fresh") {
+          return budgetExhausted;
+        }
+
         const refusal = await tx.doc(ResearchRefusal, api.conversationId);
 
         if (refusal.tool !== undefined) {
@@ -185,11 +261,9 @@ const registration = <K extends ResearchTool>(
           );
         }
 
-        const state = await tx.doc(ResearchDoc, api.conversationId);
-
-        const key = Option.isNone(decoded)
-          ? undefined
-          : `${name}:${JSON.stringify(decoded.value, Object.keys(decoded.value).toSorted())}`;
+        const key = Option.isSome(decoded)
+          ? resultKey(name, decoded.value)
+          : undefined;
 
         const existing = key === undefined ? -1 : state.keys.indexOf(key);
         const resultDoc = resultDocs[existing];
@@ -209,13 +283,7 @@ const registration = <K extends ResearchTool>(
               )
             : { isError: recorded.isError, text: recorded.text };
 
-        const remaining = state.redrive?.remaining;
-        const replay = key === undefined ? -1 : (remaining?.indexOf(key) ?? -1);
-
-        if (remaining !== undefined && replay !== -1 && existing !== -1) {
-          remaining.splice(replay, 1);
-          creditResearchCall(state);
-
+        if (existing !== -1 && takeResearchReplay(state, key)) {
           return result;
         }
 
@@ -290,7 +358,14 @@ const registration = <K extends ResearchTool>(
       ...Schema.toJsonSchemaDocument(input).schema,
       additionalProperties: false,
     },
-    prepareArguments: (args) => canonicalArguments(name, decodeArguments(args)),
+    prepareArguments: (args) =>
+      Option.getOrThrowWith(
+        decode(canonicalArguments(name, decodeArguments(args))),
+        () =>
+          new Error(
+            `Invalid ${name} arguments. Send only the fields in the tool schema and retry.`
+          )
+      ),
     replay: "unsafe",
   });
 };
@@ -300,7 +375,7 @@ export const researchExtension = (
   afterTools: GenerationHooks["afterTools"]
 ) =>
   defineExtension({
-    hooks: [hook(GenerationTask, { afterTools })],
+    hooks: [hook(GenerationTask, { afterResponse: limitResponse, afterTools })],
     name: "mischief.research",
     tools: [
       registration("web_search", inputs.web_search, handlers.web_search),

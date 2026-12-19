@@ -18,18 +18,23 @@ from urllib.parse import parse_qs, urlsplit
 
 LISTEN = ('127.0.0.1', 31890)
 ENTRY = '/research'
+PROVIDER_HEADER = 'x-mischief-research-provider'
 RESOLVER = '/run/systemd/resolve/io.systemd.Resolve'
 DEADLINE = 10
 BODY_LIMIT = 2 * 1024 * 1024
 DNS_LIMIT = 32 * 1024
+URL_LIMIT = 2048
 BRAVE = 'api.search.brave.com'
 BRAVE_PATH = '/res/v1/web/search'
 HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
 PRIVATE_SUFFIXES = ('.localhost', '.local', '.internal', '.lan', '.ts.net', '.home.arpa', '.onion')
 SPECIAL_USE = tuple(map(ipaddress.ip_network, (
-    '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '198.51.100.0/24', '203.0.113.0/24',
-    '64:ff9b::/96', '64:ff9b:1::/48', '100::/64', '100:0:0:1::/64', '2001::/23', '2001:db8::/32',
-    '2002::/16', '3fff::/20', '5f00::/16', 'fec0::/10',
+    '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12',
+    '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16', '198.18.0.0/15',
+    '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4',
+    '::/128', '::1/128', '::ffff:0:0/96', '64:ff9b::/96', '64:ff9b:1::/48', '100::/64', '100:0:0:1::/64',
+    '2001::/23', '2001:db8::/32', '2002::/16', '3fff::/20', '5f00::/16', 'fc00::/7', 'fe80::/10', 'fec0::/10',
+    'ff00::/8',
 )))
 ACCEPT = {'application/json', 'application/dns-json', 'application/vnd.github+json'}
 RESPONSE_HEADERS = ('content-type', 'location', 'retry-after', 'x-ratelimit-remaining', 'x-ratelimit-reset')
@@ -41,7 +46,7 @@ class Refused(Exception):
 
 
 def destination(raw):
-    if not raw or len(raw) > 8192 or not raw.isascii() or re.search(r'[\x00-\x20\x7f\\]', raw):
+    if not raw or len(raw) > URL_LIMIT or not raw.isascii() or re.search(r'[\x00-\x20\x7f\\]', raw):
         raise Refused()
     url = urlsplit(raw)
     host = url.hostname or ''
@@ -53,7 +58,6 @@ def destination(raw):
 
 def public(address):
     return (address.is_global and not address.is_multicast and not address.is_reserved
-            and not (address.version == 6 and address.ipv4_mapped is not None)
             and not any(address in prefix for prefix in SPECIAL_USE))
 
 
@@ -122,19 +126,21 @@ def clean_brave(body, key):
     return json.dumps({'web': {'results': clean}}, ensure_ascii=False).encode('utf-8')
 
 
-def fetch(raw, accept, provider, resolver=resolve, connect=PinnedHTTPS):
-    url = destination(raw)
+def fetch(url, accept, provider, resolver=resolve, connect=PinnedHTTPS):
+    if provider == 'brave':
+        brave_request(url)
+    elif provider is not None:
+        raise Refused()
+    addresses = resolver(url.hostname)
+    if not addresses or not all(map(public, addresses)):
+        raise Refused()
     headers = {'User-Agent': 'Mischief-Research', 'Accept-Encoding': 'identity'}
     if accept in ACCEPT:
         headers['Accept'] = accept
     if provider == 'brave':
-        brave_request(url)
         key = read_key()
         headers['X-Subscription-Token'] = key
-    elif provider or url.hostname == BRAVE:
-        raise Refused()
-    addresses = resolver(url.hostname)
-    if not addresses or not all(map(public, addresses)):
+    elif url.hostname == BRAVE:
         raise Refused()
     path = url.path or '/'
     if url.query:
@@ -179,16 +185,36 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def handle_one_request(self):
+        self.raw_requestline = b''
+        self.audit_host = '-'
+        self.audit_brave = False
+        self.audit_result = None
         signal.signal(signal.SIGALRM, expire)
         signal.alarm(DEADLINE)
         try:
             super().handle_one_request()
         except DeadlineExpired:
             self.close_connection = True
+            if self.audit_result is None:
+                self.audit_result = (408, 0)
         finally:
             signal.alarm(0)
+            if self.raw_requestline or self.audit_result is not None:
+                status, size = self.audit_result or (500, 0)
+                print(json.dumps({'host': self.audit_host, 'status': status, 'bytes': size,
+                                  'brave': self.audit_brave}, separators=(',', ':')), flush=True)
+
+    def parse_request(self):
+        if super().parse_request() and self.request_version != 'HTTP/0.9':
+            self.audit_brave = 'brave' in self.headers.get_all(PROVIDER_HEADER, [])
+            return True
+        if self.audit_result is None:
+            self.request_version = ''
+            self.send_error(400)
+        return False
 
     def respond(self, status, headers, body):
+        self.audit_result = (status, len(body))
         self.close_connection = True
         self.send_response_only(status)
         for name, value in headers.items():
@@ -206,13 +232,15 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(400, {'x-mischief-research-error': '1'}, b'')
             return
         targets = self.headers.get_all('x-mischief-research-target', [])
-        providers = self.headers.get_all('x-mischief-research-provider', [])
+        providers = self.headers.get_all(PROVIDER_HEADER, [])
         if len(targets) != 1 or len(providers) > 1:
             self.respond(400, {'x-mischief-research-error': '1'}, b'')
             return
+        provider = providers[0] if providers else None
         try:
-            status, headers, body = fetch(targets[0], self.headers.get('accept'),
-                                          providers[0] if providers else None)
+            url = destination(targets[0])
+            self.audit_host = url.hostname
+            status, headers, body = fetch(url, self.headers.get('accept'), provider)
         except (Refused, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, http.client.HTTPException):
             self.respond(502, {'x-mischief-research-error': '1'}, b'')
             return

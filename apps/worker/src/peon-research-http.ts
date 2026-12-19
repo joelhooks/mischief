@@ -1,15 +1,25 @@
 import { Schema } from "effect";
 import { constVoid } from "effect/Function";
 
+export class ResearchFaultError extends Error {
+  override readonly name = "ResearchFaultError";
+}
+
+export const RESEARCH_URL_LIMIT = 2048;
+
+export const checkResearchUrlSize = (target: string) => {
+  if (new TextEncoder().encode(target).length > RESEARCH_URL_LIMIT) {
+    throw new ResearchFaultError(
+      "Research target URLs must fit in 2048 bytes after encoding. Shorten the URL or query and retry."
+    );
+  }
+};
+
 export const BODY_LIMIT = 2 * 1024 * 1024;
 
 export const TEXT_LIMIT = 64 * 1024;
 
 const TRUNCATED = "\n[truncated]";
-
-export class ResearchFaultError extends Error {
-  override readonly name = "ResearchFaultError";
-}
 
 const decodeChunk = Schema.decodeUnknownSync(Schema.Uint8Array);
 

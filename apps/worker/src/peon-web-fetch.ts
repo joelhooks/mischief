@@ -2,6 +2,7 @@ import { Schema } from "effect";
 
 import {
   cappedText,
+  checkResearchUrlSize,
   decodeJson,
   discard,
   get,
@@ -41,7 +42,9 @@ const publicHost = (host: string) => {
 };
 
 const publicUrl = (input: string, base?: URL) => {
-  if (input.length <= 2048 && URL.canParse(input, base?.href)) {
+  checkResearchUrlSize(input);
+
+  if (URL.canParse(input, base?.href)) {
     const url = new URL(input, base?.href);
 
     if (
@@ -52,6 +55,7 @@ const publicUrl = (input: string, base?: URL) => {
       publicHost(url.hostname)
     ) {
       url.hash = "";
+      checkResearchUrlSize(url.href);
 
       return url;
     }
@@ -180,12 +184,44 @@ const tagEnd = (html: string, start: number) => {
   return remainder.test(html) ? remainder.lastIndex : html.length;
 };
 
+const selfCloses = (html: string, start: number, end: number) => {
+  if (!html.endsWith("/>", end)) {
+    return false;
+  }
+
+  const attribute =
+    /\s+|\/(?!>)|[^\s/>=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?|=/uy;
+
+  attribute.lastIndex = start;
+
+  const slash = end - 2;
+
+  while (attribute.lastIndex < slash) {
+    if (!attribute.test(html)) {
+      return false;
+    }
+  }
+
+  return attribute.lastIndex === slash;
+};
+
 const rawTextEnd = (html: string, name: string, start: number) => {
   const closing = new RegExp(`</${name}(?=[\\s/>])`, "giu");
   closing.lastIndex = start;
 
   return closing.test(html) ? tagEnd(html, closing.lastIndex) : html.length;
 };
+
+const skipRawText = (
+  html: string,
+  name: string,
+  start: number,
+  end: number,
+  hidden: readonly string[]
+) =>
+  hidden.includes("svg") && selfCloses(html, start, end)
+    ? end
+    : rawTextEnd(html, name, end);
 
 const closeHidden = (hidden: string[], name: string) => {
   if (!hiddenContainers.has(name)) {
@@ -250,8 +286,11 @@ const htmlText = (html: string) => {
     if (match?.groups?.close === "/") {
       closeHidden(hidden, name);
     } else if (rawTextElements.has(name)) {
-      offset = rawTextEnd(html, name, offset);
-    } else if (hiddenContainers.has(name) && !html.endsWith("/>", offset)) {
+      offset = skipRawText(html, name, tag.lastIndex, offset, hidden);
+    } else if (
+      hiddenContainers.has(name) &&
+      !selfCloses(html, tag.lastIndex, offset)
+    ) {
       if (hidden.length === MAX_HIDDEN_DEPTH) {
         truncated = true;
         break;

@@ -14,9 +14,9 @@ Early, and dogfooded daily. Today a run executes from the CLI with a file store:
 
 ## Worker research tools
 
-Recorded, non-workspace thinks can use public research tools when the Worker has `MISCHIEF_PEON_TOOLS=on` and the plan grants each tool in both `AgentConfig.tools` and `Envelope.tools`. The flag defaults off. Steps with no research grants get the same prompt and tool list as before. When a research grant is missing from a partial tool set, the model can call `needs_tool` to stop the step with a structured refusal. Prompt and answer text are not scanned for refusals.
+Recorded, non-workspace thinks can use public research tools when the Worker has `MISCHIEF_PEON_TOOLS=on` and the plan grants each tool in both `AgentConfig.tools` and `Envelope.tools`. The flag defaults off. If any documents were attached at submission, Mischief withholds all research tools and `needs_tool` from every step, even if a step never reads an attachment. It records `researchWithheld: "attached-docs"` in the step's run journal. The model gets the same prompt and tool list as a run with no research grants. When a research grant is missing from a partial tool set, the model can call `needs_tool` to stop the step with a structured refusal. Prompt and answer text are not scanned for refusals.
 
-A recorded step has a 20-call research budget. On redrive, calls with equivalent arguments reuse their recorded results. Beyond the cap no new fetches run. If the model keeps calling tools, the third over-budget attempt ends the step with a recorded `BudgetExhausted` refusal before another model turn.
+A recorded step has a 20-call research budget. On redrive, calls with equivalent arguments reuse their recorded results. Calls count in model order, including unavailable calls in the same batch. Beyond the cap no new fetches run. The step records `BudgetExhausted` on the third over-budget attempt, drops any later calls from the batch, and stops before another model turn.
 
 Each research call has a 10-second network deadline. Text extraction and serialization run locally after the fetch on bounded data. The Worker reads at most 2 MiB before extraction and caps returned page text at 64 KiB. If HTML nests more than 256 hidden elements, extraction stops there and marks the text as truncated.
 

@@ -1,3 +1,4 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
@@ -6,12 +7,16 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
-import { createRegistry, MemoryStorage } from "@earendil-works/pi-durable";
+import {
+  createRegistry,
+  MemoryStorage,
+  ROOT_CONVERSATION_ID,
+} from "@earendil-works/pi-durable";
 import { expect, it } from "@effect/vitest";
 import { BudgetExhaustedRefusal, Thinker } from "@mischief/core";
 import { Effect, Predicate } from "effect";
 import { TestClock } from "effect/testing";
-import { vi } from "vitest";
+import { assert, vi } from "vitest";
 
 import { piThinker } from "../dist/index.js";
 import type { PiThinkerOptions, ResearchHandlers } from "../dist/index.js";
@@ -541,6 +546,149 @@ it.effect(
       expect(refused._tag, refused.message).toBe("NeedsTool");
       expect(refused).toMatchObject({ tool: "github_search" });
       expect(called).toEqual(["web_fetch"]);
+    }).pipe(TestClock.withLive)
+);
+
+const nineteenFetches: FauxResponseStep = () =>
+  fauxAssistantMessage(
+    Array.from({ length: 19 }, () =>
+      fauxToolCall("web_fetch", { url: "https://example.com" })
+    ),
+    { stopReason: "toolUse" }
+  );
+
+it.effect(
+  "charges an unavailable call before the next offered call in the same batch",
+  () =>
+    Effect.gen(function* budgetOrder() {
+      const called: string[] = [];
+
+      const options = optionsFor(
+        new MemoryStorage(),
+        [
+          nineteenFetches,
+          () =>
+            fauxAssistantMessage(
+              [
+                fauxToolCall("not_offered", {}),
+                fauxToolCall("web_fetch", { url: "https://example.org" }),
+              ],
+              { stopReason: "toolUse" }
+            ),
+          (context) => {
+            const tail = results(context).slice(19);
+
+            expect(tail).toHaveLength(2);
+            expect(tail[0]).toContain("Tool not_offered is not available");
+            expect(tail[1]).toContain("BudgetExhausted");
+
+            return fauxAssistantMessage("finished with the first source");
+          },
+        ],
+        handlersFor(called)
+      );
+
+      expect((yield* ask(options)).output).toBe(
+        "finished with the first source"
+      );
+      expect(called).toEqual(["web_fetch"]);
+    }).pipe(TestClock.withLive)
+);
+
+const excessRound =
+  (mode: "fresh" | "redrive"): FauxResponseStep =>
+  () =>
+    fauxAssistantMessage(
+      Array.from({ length: 8 }, (_, index) => {
+        if (mode === "redrive" && index > 0) {
+          return fauxToolCall("github_read", { repo: "effect-ts/effect" });
+        }
+
+        return fauxToolCall(index % 2 === 0 ? "web_fetch" : "not_offered", {
+          url: `https://example.org/${index}`,
+        });
+      }),
+      { stopReason: "toolUse" }
+    );
+
+it.effect.each(["fresh", "redrive"] as const)(
+  "keeps only the first refusal and two grace calls in one %s response",
+  (mode) =>
+    Effect.gen(function* batchBudget() {
+      const storageFor = nodeSqliteStorageFor(temporaryWorld());
+      const called: string[] = [];
+
+      const handlers = handlersFor(called);
+
+      if (mode === "redrive") {
+        const outage = optionsFor(
+          new MemoryStorage(),
+          [
+            toolRound,
+            () =>
+              fauxAssistantMessage("", {
+                errorMessage: "429 Too Many Requests; retry-after: 120",
+                stopReason: "error",
+              }),
+          ],
+          handlers
+        );
+
+        const failure = yield* ask({ ...outage, storageFor }).pipe(Effect.flip);
+        expect(failure._tag, failure.message).toBe("ProviderUnavailable");
+      }
+
+      const responses =
+        mode === "redrive"
+          ? [excessRound(mode)]
+          : [toolRound, excessRound(mode)];
+
+      const options = optionsFor(new MemoryStorage(), responses, handlers);
+
+      const failure = yield* ask({ ...options, storageFor }).pipe(Effect.flip);
+
+      expect(
+        Predicate.isTagged(failure, "StepFailed") && failure.refusal
+      ).toEqual(BudgetExhaustedRefusal.make({ limit: 20 }));
+      expect(called).toEqual(tools);
+
+      const storage = yield* Effect.acquireRelease(
+        storageFor(call.runId),
+        (opened) =>
+          Effect.promise(opened.close.bind(opened, BACKGROUND_CONTEXT))
+      );
+
+      const conversations = yield* Effect.promise(
+        storage.scanConversations.bind(
+          storage,
+          {},
+          10,
+          undefined,
+          BACKGROUND_CONTEXT
+        )
+      );
+
+      const conversation = conversations.items.find(
+        ({ id }) => id !== ROOT_CONVERSATION_ID
+      );
+
+      assert.isDefined(conversation);
+
+      const entries = yield* Effect.promise(
+        storage.scanEntries.bind(
+          storage,
+          { conversationId: conversation.id },
+          100,
+          undefined,
+          BACKGROUND_CONTEXT
+        )
+      );
+
+      const toolResults = entries.items
+        .flatMap((entry) => entry.model ?? [])
+        .filter((message) => message.role === "toolResult");
+
+      expect(toolResults).toHaveLength(23);
     }).pipe(TestClock.withLive)
 );
 

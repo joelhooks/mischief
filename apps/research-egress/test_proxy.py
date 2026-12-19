@@ -31,6 +31,25 @@ def fixture(status=200, body=b'public', headers=None):
     return Mock(return_value=connection), connection
 
 
+def fetch(raw, *args):
+    return proxy.fetch(proxy.destination(raw), *args)
+
+
+def request(target=None, provider=None, start='GET /research HTTP/1.0'):
+    headers = [start]
+    if target is not None:
+        headers.append(f'X-Mischief-Research-Target: {target}')
+    if provider is not None:
+        headers.append(f'X-Mischief-Research-Provider: {provider}')
+    client = Mock()
+    client.makefile.return_value = io.BytesIO(('\r\n'.join(headers) + '\r\n\r\n').encode())
+    logs = io.StringIO()
+    with contextlib.redirect_stdout(logs):
+        proxy.Handler(client, ('127.0.0.1', 0), Mock())
+    reply = b''.join(call.args[0] for call in client.sendall.call_args_list)
+    return reply, logs.getvalue()
+
+
 class ProxyTest(unittest.TestCase):
     def test_brave_credential_stays_on_exact_endpoint_and_is_never_echoed(self):
         encoded = [quote(KEY, safe=''), ''.join(f'%{ord(c):02x}' for c in KEY),
@@ -43,7 +62,7 @@ class ProxyTest(unittest.TestCase):
         connect, upstream = fixture(body=escaped, headers={'location': f'https://example.com/{KEY}'})
         target = f'https://{proxy.BRAVE}{proxy.BRAVE_PATH}?q=fixture&count=1'
         with patch.object(proxy, 'read_key', return_value=KEY) as read:
-            _, headers, body = proxy.fetch(target, 'application/json', 'brave', lambda _: [PUBLIC], connect)
+            _, headers, body = fetch(target, 'application/json', 'brave', lambda _: [PUBLIC], connect)
             read.assert_called_once_with()
         self.assertEqual(upstream.request.call_args.kwargs['headers']['X-Subscription-Token'], KEY)
         self.assertEqual(headers, {'content-type': 'application/json'})
@@ -59,10 +78,10 @@ class ProxyTest(unittest.TestCase):
                 with self.subTest(destination=destination):
                     unexpected = Mock()
                     with self.assertRaises(proxy.Refused):
-                        proxy.fetch(destination, None, 'brave', lambda _: [PUBLIC], unexpected)
+                        fetch(destination, None, 'brave', lambda _: [PUBLIC], unexpected)
                     unexpected.assert_not_called()
             connect, upstream = fixture()
-            proxy.fetch('https://example.com/', None, None, lambda _: [PUBLIC], connect)
+            fetch('https://example.com/', None, None, lambda _: [PUBLIC], connect)
             read.assert_not_called()
             self.assertNotIn('X-Subscription-Token', upstream.request.call_args.kwargs['headers'])
             connect.assert_called_once_with('example.com', PUBLIC)
@@ -75,7 +94,7 @@ class ProxyTest(unittest.TestCase):
         connect, _ = fixture(body=source)
         target = f'https://{proxy.BRAVE}{proxy.BRAVE_PATH}?q=fixture&count=1'
         with patch.object(proxy, 'read_key', return_value=KEY):
-            _, _, body = proxy.fetch(target, 'application/json', 'brave', lambda _: [PUBLIC], connect)
+            _, _, body = fetch(target, 'application/json', 'brave', lambda _: [PUBLIC], connect)
         snippet = json.loads(body)['web']['results'][0]['description']
         self.assertEqual(snippet, 'Public word\nAuthorization: Bearer fixture-echo\r\nX-Subscription-Token: [redacted]')
 
@@ -87,7 +106,7 @@ class ProxyTest(unittest.TestCase):
                 for key in (KEY, KEY + '2'):
                     path.write_text(key + '\n', encoding='ascii')
                     connect, upstream = fixture(status=403)
-                    self.assertEqual(proxy.fetch(target, None, 'brave', lambda _: [PUBLIC], connect), (403, {}, b''))
+                    self.assertEqual(fetch(target, None, 'brave', lambda _: [PUBLIC], connect), (403, {}, b''))
                     self.assertEqual(upstream.request.call_args.kwargs['headers']['X-Subscription-Token'], key)
 
                 digest = hashlib.sha256((KEY + '2').encode()).hexdigest()[:12]
@@ -99,19 +118,89 @@ class ProxyTest(unittest.TestCase):
                 path.unlink()
                 connect, _ = fixture()
                 with self.assertRaises(FileNotFoundError):
-                    proxy.fetch(target, None, 'brave', lambda _: [PUBLIC], connect)
+                    fetch(target, None, 'brave', lambda _: [PUBLIC], connect)
                 connect.assert_not_called()
 
     def test_redirect_is_not_followed_and_destination_is_rechecked_when_requested(self):
         location = 'https://private.example/fixture'
         connect, _ = fixture(status=302, headers={'location': location, 'set-cookie': 'unexpected'})
-        result = proxy.fetch('https://public.example/start', None, None, lambda _: [PUBLIC], connect)
+        result = fetch('https://public.example/start', None, None, lambda _: [PUBLIC], connect)
         self.assertEqual(result[:2], (302, {'location': location}))
         connect.assert_called_once()
         connect.reset_mock()
         with self.assertRaises(proxy.Refused):
-            proxy.fetch(location, None, None, lambda _: [PUBLIC, ipaddress.ip_address('100.64.0.1')], connect)
+            fetch(location, None, None, lambda _: [PUBLIC, ipaddress.ip_address('100.64.0.1')], connect)
         connect.assert_not_called()
+
+    def test_redirect_to_brave_rechecks_addresses_without_reading_or_sending_key(self):
+        location = f'https://{proxy.BRAVE}{proxy.BRAVE_PATH}?q=fixture&count=1'
+        private = ipaddress.ip_address('10.0.0.1')
+        resolve = Mock(side_effect=[[PUBLIC], [private], [PUBLIC]])
+        connect, upstream = fixture(status=302, headers={'location': location})
+        with patch.object(proxy, 'read_key', side_effect=AssertionError('unmarked Brave request read the key')) as read, \
+                patch.object(proxy, 'public', wraps=proxy.public) as address_check:
+            status, headers, _ = fetch('https://public.example/start', None, None, resolve, connect)
+            self.assertEqual((status, headers), (302, {'location': location}))
+            for _ in range(2):
+                with self.assertRaises(proxy.Refused):
+                    fetch(headers['location'], None, None, resolve, connect)
+            read.assert_not_called()
+        self.assertEqual([call.args[0] for call in resolve.call_args_list],
+                         ['public.example', proxy.BRAVE, proxy.BRAVE])
+        self.assertEqual([call.args[0] for call in address_check.call_args_list], [PUBLIC, private, PUBLIC])
+        connect.assert_called_once_with('public.example', PUBLIC)
+        self.assertNotIn('X-Subscription-Token', upstream.request.call_args.kwargs['headers'])
+
+    def test_rejected_requests_are_audited_once_without_fetching_or_reading_key(self):
+        target = 'https://public.example/?q=sentinel-query'
+        cases = (
+            ('POST /research HTTP/1.0', target, None, 501, False),
+            ('POST /research HTTP/1.0', target, 'brave', 501, True),
+            ('malformed-sentinel', None, None, 400, False),
+            ('', None, None, 400, False),
+            ('GET /research', None, None, 400, False),
+            ('GET /research HTTP/1.0', None, 'brave', 400, True),
+            ('GET /not-research HTTP/1.0', target, 'brave', 400, True),
+        )
+        with patch.object(proxy, 'fetch') as dispatch, patch.object(proxy, 'read_key') as read:
+            for start, url, provider, status, declared in cases:
+                with self.subTest(start=start, provider=provider):
+                    reply, logged = request(url, provider, start)
+                    self.assertTrue(reply.startswith(f'HTTP/1.0 {status} '.encode()))
+                    self.assertEqual(len(logged.splitlines()), 1)
+                    self.assertEqual(json.loads(logged),
+                                     {'host': '-', 'status': status, 'bytes': 0, 'brave': declared})
+                    self.assertNotIn('sentinel', logged)
+            dispatch.assert_not_called()
+            read.assert_not_called()
+
+    def test_journals_only_host_status_bytes_and_brave_flag_and_caps_url_before_fetch(self):
+        query = 'sentinel-query-do-not-log'
+        host = 'https://public.example/'
+        near_cap = host + 'x' * (2048 - len(host) - len(query) - 3) + '?q=' + query
+        brave = f'https://{proxy.BRAVE}{proxy.BRAVE_PATH}?q={query}&count=1'
+        connect, _ = fixture(body=b'public')
+
+        def upstream(url, accept, provider):
+            return original_fetch(url, accept, provider, lambda _: [PUBLIC], connect)
+
+        original_fetch = proxy.fetch
+        with patch.object(proxy, 'fetch', side_effect=upstream) as dispatch, \
+                patch.object(proxy, 'read_key', return_value=KEY):
+            requests = ((near_cap, None, 'public.example', 200, 6),
+                        (near_cap + 'z', None, '-', 502, 0),
+                        (brave, 'brave', proxy.BRAVE, 502, 0))
+            for target, provider, name, status, size in requests:
+                with self.subTest(status=status, provider=provider):
+                    reply, logged = request(target, provider)
+                    self.assertTrue(reply.startswith(f'HTTP/1.0 {status} '.encode()))
+                    self.assertEqual(len(logged.splitlines()), 1)
+                    self.assertEqual(json.loads(logged), {'host': name, 'status': status, 'bytes': size,
+                                                          'brave': provider == 'brave'})
+                    self.assertNotIn(query, logged)
+                    self.assertNotIn(KEY, logged)
+            self.assertEqual(dispatch.call_count, 2)
+        self.assertEqual(connect.return_value.request.call_args.kwargs['headers']['X-Subscription-Token'], KEY)
 
     def test_refuses_ip_literals_and_non_https(self):
         for raw in ('https://[::ffff:127.0.0.1]/', 'https://127.0.0.1/', 'https://10.78.0.1/',
@@ -120,12 +209,15 @@ class ProxyTest(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises(proxy.Refused):
                 proxy.destination(raw)
 
-    def test_relay_range_is_never_dialed_even_with_a_global_classification(self):
+    def test_explicit_non_global_ranges_are_never_dialed_even_with_a_global_classification(self):
         connect, _ = fixture()
-        with patch.object(ipaddress.IPv4Address, 'is_global', True):
-            for raw in ('192.88.99.0', '192.88.99.2', '192.88.99.255'):
+        with patch.object(ipaddress.IPv4Address, 'is_global', True), \
+                patch.object(ipaddress.IPv6Address, 'is_global', True):
+            for raw in ('10.0.0.1', '100.64.0.1', '127.0.0.1', '169.254.169.254',
+                        '172.16.0.1', '192.168.0.1', '192.88.99.0', '192.88.99.2', '192.88.99.255',
+                        '::ffff:93.184.216.34', 'fc00::1', 'fe80::1', 'fec0::1'):
                 with self.subTest(address=raw), self.assertRaises(proxy.Refused):
-                    proxy.fetch('https://fixture.example/', None, None, lambda _: [ipaddress.ip_address(raw)], connect)
+                    fetch('https://fixture.example/', None, None, lambda _: [ipaddress.ip_address(raw)], connect)
         connect.assert_not_called()
 
     def test_dns_over_varlink_uses_one_answer_set_for_connect_and_rejects_private_answers(self):
@@ -154,16 +246,16 @@ class ProxyTest(unittest.TestCase):
                     thread.start()
                     connect, _ = fixture()
 
-                    def fetch():
-                        return proxy.fetch('https://fixture.example/', None, None,
-                                           lambda host: proxy.resolve(host, path), connect)
+                    def fetch_resolved():
+                        return fetch('https://fixture.example/', None, None,
+                                     lambda host: proxy.resolve(host, path), connect)
 
                     if ip == PUBLIC:
-                        self.assertEqual(fetch()[2], b'public')
+                        self.assertEqual(fetch_resolved()[2], b'public')
                         connect.assert_called_once_with('fixture.example', PUBLIC)
                     else:
                         with self.assertRaises(proxy.Refused):
-                            fetch()
+                            fetch_resolved()
                         connect.assert_not_called()
                     thread.join(2)
                 self.assertEqual(requests, [{'method': 'io.systemd.Resolve.ResolveHostname',
@@ -172,7 +264,7 @@ class ProxyTest(unittest.TestCase):
     def test_caps_response_bytes_and_drops_untrusted_headers(self):
         connect, upstream = fixture(body=b'x' * (proxy.BODY_LIMIT + 1024),
                                     headers={'content-type': 'text/plain', 'x-mischief-research-error': 'forged'})
-        _, headers, body = proxy.fetch('https://example.com/', None, None, lambda _: [PUBLIC], connect)
+        _, headers, body = fetch('https://example.com/', None, None, lambda _: [PUBLIC], connect)
         upstream.getresponse.return_value.read.assert_called_once_with(proxy.BODY_LIMIT + 1)
         self.assertEqual(len(body), proxy.BODY_LIMIT)
         self.assertEqual(headers, {'content-type': 'text/plain', 'x-mischief-research-truncated': '1'})

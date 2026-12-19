@@ -11,6 +11,10 @@ import {
   publicText,
   ResearchFaultError,
 } from "./peon-research-http.js";
+import {
+  RESEARCH_PROXY_URL,
+  researchProxyFetch,
+} from "./peon-research-proxy.js";
 import { webFetch } from "./peon-web-fetch.js";
 
 const BRAVE = "https://api.search.brave.com/res/v1/web/search";
@@ -40,8 +44,7 @@ const BraveError = Schema.TaggedStruct("BraveError", {
 
 interface ResearchEnv {
   readonly MISCHIEF_PEON_TOOLS?: string;
-  readonly MISCHIEF_BRAVE_KEY?: string;
-  readonly MISCHIEF_GITHUB_READ_TOKEN?: string;
+  readonly MISCHIEF_RESEARCH_PROXY_URL?: string;
 }
 
 const guarded =
@@ -62,6 +65,9 @@ const guarded =
     }
   };
 
+const display = (text: string) =>
+  cappedText(publicText(text), false, 1024).text;
+
 export const peonResearch = (
   env: ResearchEnv,
   fetcher: typeof fetch = globalThis.fetch
@@ -70,35 +76,42 @@ export const peonResearch = (
     return undefined;
   }
 
-  const brave = env.MISCHIEF_BRAVE_KEY?.trim() ?? "";
-  const github = env.MISCHIEF_GITHUB_READ_TOKEN?.trim() ?? "";
-  const clean = (text: string) => publicText(text, [brave, github]);
-  const display = (text: string) => cappedText(clean(text), false, 1024).text;
-  const handlers = githubResearch(fetcher, github, clean);
+  if (env.MISCHIEF_RESEARCH_PROXY_URL !== RESEARCH_PROXY_URL) {
+    const unconfigured = guarded(() => {
+      throw new ResearchFaultError(
+        "Celld research requires its fixed loopback proxy. Set MISCHIEF_RESEARCH_PROXY_URL after the host operator proves the proxy, or disable MISCHIEF_PEON_TOOLS."
+      );
+    });
+
+    return {
+      github_read: unconfigured,
+      github_search: unconfigured,
+      web_fetch: unconfigured,
+      web_search: unconfigured,
+    };
+  }
+
+  const sourceFetch = researchProxyFetch(fetcher);
+  const searchFetch = researchProxyFetch(fetcher, true);
+
+  const handlers = githubResearch(sourceFetch, publicText);
 
   return {
     github_read: guarded(handlers.github_read),
     github_search: guarded(handlers.github_search),
     // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
     web_fetch: guarded(async ({ url }, signal) => ({
-      body: { ...(await webFetch(fetcher, url, signal, clean)) },
+      body: { ...(await webFetch(sourceFetch, url, signal, publicText)) },
     })),
     web_search: guarded(
       // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
       async ({ count = DEFAULT_WEB_SEARCH_COUNT, query }, signal) => {
-        if (brave === "") {
-          throw new ResearchFaultError(
-            "web_search has no Brave key. Ask the host operator to bind MISCHIEF_BRAVE_KEY, or use another granted tool."
-          );
-        }
-
         const url = new URL(BRAVE);
         url.searchParams.set("q", query);
         url.searchParams.set("count", String(Math.min(count, 10)));
 
-        const response = await get(fetcher, url, signal, {
+        const response = await get(searchFetch, url, signal, {
           Accept: "application/json",
-          "X-Subscription-Token": brave,
         });
 
         if (!response.ok) {

@@ -1,6 +1,6 @@
 import { prepareDeployment } from "@rat-king/alchemy-nest";
 import type { Declaration } from "@rat-king/alchemy-nest";
-import { Effect, Path, Schema } from "effect";
+import { Config, Effect, Path, Schema } from "effect";
 
 import { fleetAdmissionVars } from "./fleet-admission-config.ts";
 import { lookupEvidenceVars } from "./lookup-evidence-config.ts";
@@ -79,6 +79,13 @@ const WatchHttpHosts = Schema.String.check(
   )
 );
 
+const ResearchProxyUrl = Schema.String.check(
+  Schema.makeFilter((url) => url === "http://127.0.0.1:31890/research", {
+    message:
+      "Set MISCHIEF_RESEARCH_PROXY_URL=http://127.0.0.1:31890/research only after proving the dedicated system socket, or set MISCHIEF_PEON_TOOLS=off and rerun the plan.",
+  })
+);
+
 export const buildWorker = ({
   callers,
   mailReach = "{}",
@@ -106,6 +113,25 @@ export const buildWorker = ({
 
     const peons = yield* peonVars;
 
+    const research = yield* Config.Literals(
+      ["off", "on"],
+      "MISCHIEF_PEON_TOOLS"
+    ).pipe(Config.withDefault("off"));
+
+    const researchVars =
+      research === "off"
+        ? {}
+        : {
+            MISCHIEF_PEON_TOOLS: research,
+            MISCHIEF_RESEARCH_PROXY_URL: yield* Schema.decodeEffect(
+              ResearchProxyUrl
+            )(
+              yield* Config.String("MISCHIEF_RESEARCH_PROXY_URL").pipe(
+                Config.withDefault("")
+              )
+            ),
+          };
+
     const evidence = yield* lookupEvidenceVars({
       callers,
       deskWakeSender,
@@ -129,6 +155,7 @@ export const buildWorker = ({
       MISCHIEF_PEON_GRANTS: peonGrants,
       MISCHIEF_THINK_CONCURRENCY: "16",
       ...thinkerVars(thinker),
+      ...researchVars,
     };
 
     const workspaceVars =

@@ -1,0 +1,12 @@
+[Unit]
+Description=Mischief research proxy loopback listener
+
+[Socket]
+ListenStream=127.0.0.1:31890
+Accept=no
+Backlog=16
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=sockets.target

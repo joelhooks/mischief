@@ -23,15 +23,13 @@ export const get = async (
   const outbound = new Headers(headers);
 
   if (
-    (outbound.has("authorization") &&
-      url.origin !== "https://api.github.com") ||
-    (outbound.has("x-subscription-token") &&
-      url.origin !== "https://api.search.brave.com") ||
+    outbound.has("authorization") ||
+    outbound.has("x-subscription-token") ||
     outbound.has("cookie") ||
     outbound.has("proxy-authorization")
   ) {
     throw new ResearchFaultError(
-      "Research credentials may only be sent to their own HTTPS API host."
+      "Worker research requests cannot carry credentials. Use the dedicated proxy."
     );
   }
 
@@ -62,13 +60,19 @@ export const readText = async (response: Response, limit = BODY_LIMIT) => {
   const chunks: string[] = [];
   let left = limit;
 
+  const proxyTruncated =
+    response.headers.get("x-mischief-research-truncated") === "1";
+
   try {
     while (true) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- Read one chunk at a time so the byte cap can cancel the stream.
       const chunk = await reader.read();
 
       if (chunk.done) {
-        return { text: chunks.join("") + decoder.decode(), truncated: false };
+        return {
+          text: chunks.join("") + decoder.decode(),
+          truncated: proxyTruncated,
+        };
       }
 
       const value = decodeChunk(chunk.value);
@@ -128,18 +132,8 @@ export const cappedText = (
 const withoutControls = (text: string) =>
   text.replaceAll(/[^\P{Cc}\r\n\t]/gu, "");
 
-export const publicText = (text: string, secrets: readonly string[]) => {
-  let clean = withoutControls(text);
-
-  for (const secret of secrets) {
-    const printable = withoutControls(secret);
-
-    if (printable !== "") {
-      clean = clean.replaceAll(printable, "[redacted]");
-    }
-  }
-
-  return clean
+export const publicText = (text: string) =>
+  withoutControls(text)
     .replaceAll(
       /\b(?:authorization|x-subscription-token|proxy-authorization)\s*[:=][^\r\n]*/giu,
       "[redacted]"
@@ -151,4 +145,3 @@ export const publicText = (text: string, secrets: readonly string[]) => {
     .replaceAll(/\beyJ[\w-]*(?:\.[\w-]+\.[\w-]*)?/giu, (candidate) =>
       candidate.includes(".") ? "[redacted]" : candidate
     );
-};

@@ -57526,11 +57526,11 @@ var echo = (prompt) => ({
   kind: "answer",
   text: `faux answer to: ${prompt.split("\n")[0] ?? ""}`
 });
-var replyWith = (respond) => async (context) => {
+var replyWith = (respond2) => async (context) => {
   const last = context.messages.findLast((message) => message.role === "user");
   const content = last?.content ?? "";
   const prompt = Array.isArray(content) ? content.flatMap((block) => block.type === "text" ? [block.text] : []).join("") : content;
-  const reply2 = respond(prompt);
+  const reply2 = respond2(prompt);
   if (reply2.kind === "hang") {
     return await Effect.runPromise(Effect.never);
   }
@@ -57539,11 +57539,11 @@ var replyWith = (respond) => async (context) => {
     stopReason: "error"
   }) : fauxAssistantMessage(reply2.text);
 };
-var fauxThinkerOptions = (storageFor, respond = echo) => {
+var fauxThinkerOptions = (storageFor, respond2 = echo) => {
   const faux = fauxProvider({ api: "faux" });
   const models = createModels();
   models.setProvider(faux.provider);
-  faux.setResponses(Array.from({ length: 1e4 }, () => replyWith(respond)));
+  faux.setResponses(Array.from({ length: 1e4 }, () => replyWith(respond2)));
   const ref = { modelId: faux.getModel().id, provider: faux.provider.id };
   return {
     modelRefs: Object.fromEntries(FAUX_MODEL_NAMES.map((name) => [name, ref])),
@@ -96113,156 +96113,153 @@ var requestBodyRefusal = (capability, issuer, body, env, fleet) => fleet && flee
 var VERSION_PATH = "/.well-known/rat-king/version";
 var isVersionRequest = (request2) => request2.method === "GET" && new URL(request2.url).pathname === VERSION_PATH;
 var privateEvidenceResponse = async (request2, env, did2, capability) => await serveFleetEvidence(request2, env, capability) ?? (lookupEvidenceConfigured(env) ? ordinaryAuthRequired(did2, capability) : null);
-var worker_handler_default = {
-  async fetch(request2, env, ctx) {
-    if (isVersionRequest(request2)) {
-      return Response.json({
-        commit: __BUNDLE_COMMIT__,
-        version: __BUNDLE_VERSION__
-      });
-    }
-    const callers = Schema158.decodeUnknownOption(StaticCallerDocuments)(
-      env.MISCHIEF_CALLERS ?? ""
-    );
-    const { pathname } = new URL(request2.url);
-    const capability = pathname === openApi.path ? openApi.name : pathname.slice(1);
-    const route2 = staticRoutes.get(capability);
-    if (env.MISCHIEF_DID === void 0 || env.MISCHIEF_DID === "" || Option84.isNone(callers)) {
-      return Response.json({ error: NOT_CONFIGURED }, { status: 503 });
-    }
-    if (fleetEvidenceNames.has(capability)) {
-      const evidence = await privateEvidenceResponse(
-        request2,
-        env,
-        env.MISCHIEF_DID,
-        capability
-      );
-      if (evidence !== null) {
-        return evidence;
-      }
-    }
-    const admission = await admit(
+var respond = async (request2, env, background) => {
+  if (isVersionRequest(request2)) {
+    return Response.json({
+      commit: __BUNDLE_COMMIT__,
+      version: __BUNDLE_VERSION__
+    });
+  }
+  const callers = Schema158.decodeUnknownOption(StaticCallerDocuments)(
+    env.MISCHIEF_CALLERS ?? ""
+  );
+  const { pathname } = new URL(request2.url);
+  const capability = pathname === openApi.path ? openApi.name : pathname.slice(1);
+  const route2 = staticRoutes.get(capability);
+  if (env.MISCHIEF_DID === void 0 || env.MISCHIEF_DID === "" || Option84.isNone(callers)) {
+    return Response.json({ error: NOT_CONFIGURED }, { status: 503 });
+  }
+  if (fleetEvidenceNames.has(capability)) {
+    const evidence = await privateEvidenceResponse(
       request2,
       env,
       env.MISCHIEF_DID,
-      callers.value,
-      capability,
-      (task) => {
-        if (ctx === void 0) {
-          return task;
-        }
-        ctx.waitUntil(task);
-      }
+      capability
     );
-    if (admission.refusal !== void 0) {
-      return admission.refusal;
+    if (evidence !== null) {
+      return evidence;
     }
-    const { fleetName, issuer } = admission;
-    if (request2.method === "GET" && pathname === openApi.path) {
-      const base3 = mischiefApiSpec();
-      const watch2 = watchApiSpec();
-      return Response.json({
-        ...base3,
-        paths: { ...base3.paths, ...watch2.paths },
-        components: {
-          ...base3.components,
-          schemas: { ...base3.components.schemas, ...watch2.components.schemas }
-        }
-      });
-    }
-    if (route2 === "deskWake") {
-      return await serveDeskWake(request2, env, issuer, fleetName);
-    }
-    if (route2 === "watch") {
-      return await serveWatch(request2, env, issuer, fleetName);
-    }
-    if (route2 === "peon") {
-      return await servePeon(request2, env, issuer, capability);
-    }
-    if (route2 === "thinking") {
-      const { dispose, handler } = thinkStatusHttp(
-        thinkTelemetry({
-          cliproxyKey: env.MISCHIEF_CLIPROXY_KEY,
-          cliproxyUrl: env.MISCHIEF_CLIPROXY_URL,
-          model: env.MISCHIEF_MODEL,
-          redactHost: fleetName !== void 0,
-          readDay: (day) => Effect105.promise(
-            async () => await env.POSTBOX.get(
-              env.POSTBOX.idFromName(POSTBOX_NAME)
-            ).thinkDay(day)
-          )
-        })
-      );
-      try {
-        return await handler(
-          new Request(request2.url, {
-            body: "{}",
-            headers: { "content-type": "application/json" },
-            method: "POST"
-          })
-        );
-      } finally {
-        await dispose();
+  }
+  const admission = await admit(
+    request2,
+    env,
+    env.MISCHIEF_DID,
+    callers.value,
+    capability,
+    background
+  );
+  if (admission.refusal !== void 0) {
+    return admission.refusal;
+  }
+  const { fleetName, issuer } = admission;
+  if (request2.method === "GET" && pathname === openApi.path) {
+    const base3 = mischiefApiSpec();
+    const watch2 = watchApiSpec();
+    return Response.json({
+      ...base3,
+      paths: { ...base3.paths, ...watch2.paths },
+      components: {
+        ...base3.components,
+        schemas: { ...base3.components.schemas, ...watch2.components.schemas }
       }
-    }
-    const body = await admission.body();
-    const fleetMail = fleetName !== void 0;
-    const refusal3 = requestBodyRefusal(
-      capability,
-      issuer,
-      body,
-      env,
-      fleetMail
+    });
+  }
+  if (route2 === "deskWake") {
+    return await serveDeskWake(request2, env, issuer, fleetName);
+  }
+  if (route2 === "watch") {
+    return await serveWatch(request2, env, issuer, fleetName);
+  }
+  if (route2 === "peon") {
+    return await servePeon(request2, env, issuer, capability);
+  }
+  if (route2 === "thinking") {
+    const { dispose, handler } = thinkStatusHttp(
+      thinkTelemetry({
+        cliproxyKey: env.MISCHIEF_CLIPROXY_KEY,
+        cliproxyUrl: env.MISCHIEF_CLIPROXY_URL,
+        model: env.MISCHIEF_MODEL,
+        redactHost: fleetName !== void 0,
+        readDay: (day) => Effect105.promise(
+          async () => await env.POSTBOX.get(
+            env.POSTBOX.idFromName(POSTBOX_NAME)
+          ).thinkDay(day)
+        )
+      })
     );
-    if (Option84.isSome(refusal3)) {
-      return await auditPublicReply(capability, issuer, body, refusal3.value);
-    }
-    if (route2 === "schedule") {
-      const scheduleId2 = scheduleIdOf(body);
-      if (Option84.isNone(scheduleId2)) {
-        return Response.json({ error: NO_SCHEDULE_ID }, { status: 400 });
-      }
-      const name = `${issuer}/${scheduleId2.value}`;
-      return await env.SCHEDULE.get(env.SCHEDULE.idFromName(name)).fetch(
+    try {
+      return await handler(
         new Request(request2.url, {
-          body,
-          headers: markFleetMail(
-            new Headers({
-              "content-type": "application/json",
-              [OBJECT_HEADER]: name
-            }),
-            fleetMail
-          ),
-          method: request2.method
+          body: "{}",
+          headers: { "content-type": "application/json" },
+          method: "POST"
         })
       );
+    } finally {
+      await dispose();
     }
-    const runId2 = runIdOf(body);
-    if (Option84.isNone(runId2)) {
-      return await auditPublicReply(
-        capability,
-        issuer,
-        body,
-        Response.json({ error: NO_RUN_ID }, { status: 400 })
-      );
+  }
+  const body = await admission.body();
+  const fleetMail = fleetName !== void 0;
+  const refusal3 = requestBodyRefusal(capability, issuer, body, env, fleetMail);
+  if (Option84.isSome(refusal3)) {
+    return await auditPublicReply(capability, issuer, body, refusal3.value);
+  }
+  if (route2 === "schedule") {
+    const scheduleId2 = scheduleIdOf(body);
+    if (Option84.isNone(scheduleId2)) {
+      return Response.json({ error: NO_SCHEDULE_ID }, { status: 400 });
     }
-    const run2 = env.PLAN_RUN.get(
-      env.PLAN_RUN.idFromName(`${issuer}/${runId2.value}`)
-    );
-    const response = await run2.fetch(
+    const name = `${issuer}/${scheduleId2.value}`;
+    return await env.SCHEDULE.get(env.SCHEDULE.idFromName(name)).fetch(
       new Request(request2.url, {
         body,
         headers: markFleetMail(
           new Headers({
             "content-type": "application/json",
-            [OBJECT_HEADER]: `${issuer}/${runId2.value}`
+            [OBJECT_HEADER]: name
           }),
           fleetMail
         ),
         method: request2.method
       })
     );
-    return await auditPublicReply(capability, issuer, body, response);
+  }
+  const runId2 = runIdOf(body);
+  if (Option84.isNone(runId2)) {
+    return await auditPublicReply(
+      capability,
+      issuer,
+      body,
+      Response.json({ error: NO_RUN_ID }, { status: 400 })
+    );
+  }
+  const run2 = env.PLAN_RUN.get(
+    env.PLAN_RUN.idFromName(`${issuer}/${runId2.value}`)
+  );
+  const response = await run2.fetch(
+    new Request(request2.url, {
+      body,
+      headers: markFleetMail(
+        new Headers({
+          "content-type": "application/json",
+          [OBJECT_HEADER]: `${issuer}/${runId2.value}`
+        }),
+        fleetMail
+      ),
+      method: request2.method
+    })
+  );
+  return await auditPublicReply(capability, issuer, body, response);
+};
+var worker_handler_default = {
+  async fetch(request2, env, ctx) {
+    return await respond(request2, env, (task) => {
+      if (ctx === void 0) {
+        return task;
+      }
+      ctx.waitUntil(task);
+    });
   }
 };
 

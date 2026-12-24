@@ -53,12 +53,14 @@ import { serveWatch, watchApiSpec } from "./watch-http.js";
 const NOT_CONFIGURED =
   "this Mischief host has no MISCHIEF_DID or no valid MISCHIEF_CALLERS (a JSON array of the allowed callers' DID documents), so it serves nobody. Ask the Mischief desk (pi-durable/desk) to deploy it with both";
 
+type Background = (task: Promise<void>) => void | Promise<void>;
+
 const servicesFor = (
   env: Env,
   callers: DocumentsValue,
   onResolved: (peer: ResolvedFleetPeer) => void,
   digest: () => Promise<string | null>,
-  background: (task: Promise<void>) => void | Promise<void>,
+  background: Background,
   refresh?: number
 ) =>
   Layer.merge(
@@ -261,7 +263,7 @@ const admit = async (
   did: string,
   callers: typeof StaticCallerDocuments.Type,
   capability: string,
-  background: (task: Promise<void>) => void | Promise<void>
+  background: Background
 ) => {
   let resolved: ResolvedFleetPeer | undefined;
   const lxm = `${NSID_PREFIX}${capability}`;
@@ -428,196 +430,198 @@ const privateEvidenceResponse = async (
     ? ordinaryAuthRequired(did, capability)
     : null);
 
-export default {
-  async fetch(
-    request: Request,
-    env: LookupEvidenceEnv,
-    ctx?: ExecutionContext
+const respond = async (
+  request: Request,
+  env: LookupEvidenceEnv,
+  background: Background
+) => {
+  if (isVersionRequest(request)) {
+    return Response.json({
+      commit: __BUNDLE_COMMIT__,
+      version: __BUNDLE_VERSION__,
+    });
+  }
+
+  const callers = Schema.decodeUnknownOption(StaticCallerDocuments)(
+    env.MISCHIEF_CALLERS ?? ""
+  );
+
+  const { pathname } = new URL(request.url);
+
+  const capability =
+    pathname === openApi.path ? openApi.name : pathname.slice(1);
+
+  const route = staticRoutes.get(capability);
+
+  if (
+    env.MISCHIEF_DID === undefined ||
+    env.MISCHIEF_DID === "" ||
+    Option.isNone(callers)
   ) {
-    if (isVersionRequest(request)) {
-      return Response.json({
-        commit: __BUNDLE_COMMIT__,
-        version: __BUNDLE_VERSION__,
-      });
-    }
+    return Response.json({ error: NOT_CONFIGURED }, { status: 503 });
+  }
 
-    const callers = Schema.decodeUnknownOption(StaticCallerDocuments)(
-      env.MISCHIEF_CALLERS ?? ""
-    );
-
-    const { pathname } = new URL(request.url);
-
-    const capability =
-      pathname === openApi.path ? openApi.name : pathname.slice(1);
-
-    const route = staticRoutes.get(capability);
-
-    if (
-      env.MISCHIEF_DID === undefined ||
-      env.MISCHIEF_DID === "" ||
-      Option.isNone(callers)
-    ) {
-      return Response.json({ error: NOT_CONFIGURED }, { status: 503 });
-    }
-
-    if (fleetEvidenceNames.has(capability)) {
-      const evidence = await privateEvidenceResponse(
-        request,
-        env,
-        env.MISCHIEF_DID,
-        capability
-      );
-
-      if (evidence !== null) {
-        return evidence;
-      }
-    }
-
-    const admission = await admit(
+  if (fleetEvidenceNames.has(capability)) {
+    const evidence = await privateEvidenceResponse(
       request,
       env,
       env.MISCHIEF_DID,
-      callers.value,
-      capability,
-      (task): void | Promise<void> => {
-        if (ctx === undefined) {
-          return task;
-        }
-
-        ctx.waitUntil(task);
-      }
+      capability
     );
 
-    if (admission.refusal !== undefined) {
-      return admission.refusal;
+    if (evidence !== null) {
+      return evidence;
     }
+  }
 
-    const { fleetName, issuer } = admission;
+  const admission = await admit(
+    request,
+    env,
+    env.MISCHIEF_DID,
+    callers.value,
+    capability,
+    background
+  );
 
-    if (request.method === "GET" && pathname === openApi.path) {
-      const base = mischiefApiSpec();
-      const watch = watchApiSpec();
+  if (admission.refusal !== undefined) {
+    return admission.refusal;
+  }
 
-      return Response.json({
-        ...base,
-        paths: { ...base.paths, ...watch.paths },
-        components: {
-          ...base.components,
-          schemas: { ...base.components.schemas, ...watch.components.schemas },
-        },
-      });
-    }
+  const { fleetName, issuer } = admission;
 
-    if (route === "deskWake") {
-      return await serveDeskWake(request, env, issuer, fleetName);
-    }
+  if (request.method === "GET" && pathname === openApi.path) {
+    const base = mischiefApiSpec();
+    const watch = watchApiSpec();
 
-    if (route === "watch") {
-      return await serveWatch(request, env, issuer, fleetName);
-    }
+    return Response.json({
+      ...base,
+      paths: { ...base.paths, ...watch.paths },
+      components: {
+        ...base.components,
+        schemas: { ...base.components.schemas, ...watch.components.schemas },
+      },
+    });
+  }
 
-    if (route === "peon") {
-      return await servePeon(request, env, issuer, capability);
-    }
+  if (route === "deskWake") {
+    return await serveDeskWake(request, env, issuer, fleetName);
+  }
 
-    if (route === "thinking") {
-      const { dispose, handler } = thinkStatusHttp(
-        thinkTelemetry({
-          cliproxyKey: env.MISCHIEF_CLIPROXY_KEY,
-          cliproxyUrl: env.MISCHIEF_CLIPROXY_URL,
-          model: env.MISCHIEF_MODEL,
-          redactHost: fleetName !== undefined,
-          readDay: (day) =>
-            Effect.promise(
-              async () =>
-                await env.POSTBOX.get(
-                  env.POSTBOX.idFromName(POSTBOX_NAME)
-                ).thinkDay(day)
-            ),
-        })
-      );
+  if (route === "watch") {
+    return await serveWatch(request, env, issuer, fleetName);
+  }
 
-      try {
-        return await handler(
-          new Request(request.url, {
-            body: "{}",
-            headers: { "content-type": "application/json" },
-            method: "POST",
-          })
-        );
-      } finally {
-        await dispose();
-      }
-    }
+  if (route === "peon") {
+    return await servePeon(request, env, issuer, capability);
+  }
 
-    const body = await admission.body();
-    const fleetMail = fleetName !== undefined;
-
-    const refusal = requestBodyRefusal(
-      capability,
-      issuer,
-      body,
-      env,
-      fleetMail
-    );
-
-    if (Option.isSome(refusal)) {
-      return await auditPublicReply(capability, issuer, body, refusal.value);
-    }
-
-    if (route === "schedule") {
-      const scheduleId = scheduleIdOf(body);
-
-      if (Option.isNone(scheduleId)) {
-        return Response.json({ error: NO_SCHEDULE_ID }, { status: 400 });
-      }
-
-      const name = `${issuer}/${scheduleId.value}`;
-
-      return await env.SCHEDULE.get(env.SCHEDULE.idFromName(name)).fetch(
-        new Request(request.url, {
-          body,
-          headers: markFleetMail(
-            new Headers({
-              "content-type": "application/json",
-              [OBJECT_HEADER]: name,
-            }),
-            fleetMail
+  if (route === "thinking") {
+    const { dispose, handler } = thinkStatusHttp(
+      thinkTelemetry({
+        cliproxyKey: env.MISCHIEF_CLIPROXY_KEY,
+        cliproxyUrl: env.MISCHIEF_CLIPROXY_URL,
+        model: env.MISCHIEF_MODEL,
+        redactHost: fleetName !== undefined,
+        readDay: (day) =>
+          Effect.promise(
+            async () =>
+              await env.POSTBOX.get(
+                env.POSTBOX.idFromName(POSTBOX_NAME)
+              ).thinkDay(day)
           ),
-          method: request.method,
-        })
-      );
-    }
-
-    const runId = runIdOf(body);
-
-    if (Option.isNone(runId)) {
-      return await auditPublicReply(
-        capability,
-        issuer,
-        body,
-        Response.json({ error: NO_RUN_ID }, { status: 400 })
-      );
-    }
-
-    const run = env.PLAN_RUN.get(
-      env.PLAN_RUN.idFromName(`${issuer}/${runId.value}`)
+      })
     );
 
-    const response = await run.fetch(
+    try {
+      return await handler(
+        new Request(request.url, {
+          body: "{}",
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        })
+      );
+    } finally {
+      await dispose();
+    }
+  }
+
+  const body = await admission.body();
+  const fleetMail = fleetName !== undefined;
+
+  const refusal = requestBodyRefusal(capability, issuer, body, env, fleetMail);
+
+  if (Option.isSome(refusal)) {
+    return await auditPublicReply(capability, issuer, body, refusal.value);
+  }
+
+  if (route === "schedule") {
+    const scheduleId = scheduleIdOf(body);
+
+    if (Option.isNone(scheduleId)) {
+      return Response.json({ error: NO_SCHEDULE_ID }, { status: 400 });
+    }
+
+    const name = `${issuer}/${scheduleId.value}`;
+
+    return await env.SCHEDULE.get(env.SCHEDULE.idFromName(name)).fetch(
       new Request(request.url, {
         body,
         headers: markFleetMail(
           new Headers({
             "content-type": "application/json",
-            [OBJECT_HEADER]: `${issuer}/${runId.value}`,
+            [OBJECT_HEADER]: name,
           }),
           fleetMail
         ),
         method: request.method,
       })
     );
+  }
 
-    return await auditPublicReply(capability, issuer, body, response);
+  const runId = runIdOf(body);
+
+  if (Option.isNone(runId)) {
+    return await auditPublicReply(
+      capability,
+      issuer,
+      body,
+      Response.json({ error: NO_RUN_ID }, { status: 400 })
+    );
+  }
+
+  const run = env.PLAN_RUN.get(
+    env.PLAN_RUN.idFromName(`${issuer}/${runId.value}`)
+  );
+
+  const response = await run.fetch(
+    new Request(request.url, {
+      body,
+      headers: markFleetMail(
+        new Headers({
+          "content-type": "application/json",
+          [OBJECT_HEADER]: `${issuer}/${runId.value}`,
+        }),
+        fleetMail
+      ),
+      method: request.method,
+    })
+  );
+
+  return await auditPublicReply(capability, issuer, body, response);
+};
+
+export default {
+  async fetch(
+    request: Request,
+    env: LookupEvidenceEnv,
+    ctx?: ExecutionContext
+  ) {
+    return await respond(request, env, (task): void | Promise<void> => {
+      if (ctx === undefined) {
+        return task;
+      }
+
+      ctx.waitUntil(task);
+    });
   },
 } satisfies ExportedHandler<Env>;

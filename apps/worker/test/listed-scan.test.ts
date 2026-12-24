@@ -1,0 +1,431 @@
+import { NodeServices } from "@effect/platform-node";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Layer, Logger, Schedule, Schema } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+
+import { MAX_FLEET_BODY_BYTES } from "../src/fleet-body.js";
+import { credentialMatches } from "../src/fleet-credential.js";
+import { LISTED_MATCHES, listedScan } from "../src/listed-scan.js";
+import { madeUp, samples } from "./credential-samples.js";
+import { fixtureBundle } from "./fixture-bundle.js";
+import { bearer, postStored, prepare, start } from "./workerd.js";
+import type { Workerd } from "./workerd.js";
+
+const PREFIX = "Listed submission scan ";
+
+const Line = Schema.fromJsonString(
+  Schema.Struct({
+    bytes: Schema.Int,
+    capability: Schema.String,
+    matches: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          field: Schema.String,
+          kind: Schema.String,
+          offset: Schema.optionalKey(Schema.Int),
+        })
+      )
+    ),
+    name: Schema.String,
+    outcome: Schema.String,
+    scanMsAtMost: Schema.optionalKey(Schema.Int),
+    total: Schema.optionalKey(Schema.Int),
+  })
+);
+
+const linesIn = (output: string) =>
+  output
+    .split("\n")
+    .slice(0, -1)
+    .filter((text) => text.includes(PREFIX))
+    .map((text) =>
+      Schema.decodeSync(Line, { onExcessProperty: "error" })(
+        text.slice(text.indexOf(PREFIX) + PREFIX.length)
+      )
+    );
+
+const submission = (body: string) => ({
+  body,
+  capability: "submitPlan",
+  issuer: "did:web:example.desk.pi.ratking-fleet.invalid",
+});
+
+const capturing = (output: string[]) =>
+  Logger.layer([
+    Logger.make(({ message }) => {
+      output.push(`${String(message)}\n`);
+    }),
+  ]);
+
+const withoutTimes = (body: string) => body.replaceAll(/\d{13}/gu, "at");
+
+const scanned = (
+  scan: typeof credentialMatches,
+  body: string,
+  mode: string | undefined = "log"
+) => {
+  const output: string[] = [];
+
+  return listedScan(scan)(mode, submission(body)).pipe(
+    Effect.provide(capturing(output)),
+    Effect.map(() => output.join(""))
+  );
+};
+
+describe("the matches a scan collects", () => {
+  it.each(samples)(
+    "places a $kind in the decoded text",
+    ({ at, brief, kind, secret }) => {
+      const { matches, outcome, total } = credentialMatches(
+        JSON.stringify({ docs: { notes: brief } }),
+        LISTED_MATCHES
+      );
+
+      const found = matches.find((match) => match.kind === kind);
+
+      expect(outcome).toBe("complete");
+      expect(total).toBe(matches.length);
+      expect(found?.field).toBe("doc");
+      expect(found?.offset).toBe(brief.indexOf(at));
+      expect(found?.text).toBe(kind === "key-markers" ? undefined : secret);
+    }
+  );
+
+  it("names the kind of field and counts a value once, however the JSON repeats it", () => {
+    const [plan, doc, event, other] = [21, 22, 23, 24].map(
+      (seed) => `ghp_${madeUp(seed, 36)}`
+    );
+
+    const { matches, total } = credentialMatches(
+      JSON.stringify({
+        docs: { notes: doc },
+        event: { data: [{ auth: event }] },
+        note: other,
+        plan: { goal: plan },
+        token: madeUp(25, 32),
+      }),
+      LISTED_MATCHES
+    );
+
+    expect(total).toBe(5);
+    expect(
+      Object.fromEntries(matches.map(({ field, text }) => [field, text]))
+    ).toEqual({
+      body: madeUp(25, 32),
+      brief: plan,
+      doc,
+      event,
+      other,
+    });
+  });
+
+  it("keeps at most the asked number and counts the rest", () => {
+    const docs = Array.from(
+      { length: 50 },
+      (_, index) => `ghp_${madeUp(index + 1, 36)}`
+    );
+
+    const { matches, total } = credentialMatches(JSON.stringify({ docs }), 20);
+
+    expect(matches).toHaveLength(20);
+    expect(total).toBe(50);
+  });
+});
+
+describe("the listed scan", () => {
+  const matching = JSON.stringify({ docs: { notes: samples[5].brief } });
+
+  it.live.each(["off", undefined, "", "refuse"])(
+    "never calls the scanner when the setting is %s",
+    (mode) =>
+      Effect.gen(function* off() {
+        let calls = 0;
+
+        const spy: typeof credentialMatches = (body, listed) => {
+          calls += 1;
+
+          return credentialMatches(body, listed);
+        };
+
+        const silent = yield* listedScan(spy)(mode, submission(matching)).pipe(
+          Effect.andThen(Effect.sync(() => calls))
+        );
+
+        expect(silent).toBe(0);
+        yield* scanned(spy, matching);
+        expect(calls).toBe(1);
+      })
+  );
+
+  it.live("logs a scanner that throws, without its error", () =>
+    Effect.gen(function* throwing() {
+      const output = yield* scanned(() => {
+        throw new Error(`could not read ${samples[5].secret}`);
+      }, matching);
+
+      expect(linesIn(output)).toMatchObject([
+        { matches: [], outcome: "failed", total: 0 },
+      ]);
+      expect(output).not.toContain("could not read");
+    })
+  );
+
+  it.live("skips the scan above 1 MiB and says so", () =>
+    Effect.gen(function* large() {
+      const body = JSON.stringify({ docs: "é".repeat(MAX_FLEET_BODY_BYTES) });
+
+      const output = yield* scanned(() => {
+        throw new Error("the scanner must not run");
+      }, body);
+
+      expect(linesIn(output)).toEqual([
+        {
+          bytes: body.length + MAX_FLEET_BODY_BYTES,
+          capability: "submitPlan",
+          name: "example/desk",
+          outcome: "too-large",
+        },
+      ]);
+    })
+  );
+
+  it.live("reports at least the time the scan took", () =>
+    Effect.gen(function* timed() {
+      const output = yield* scanned((body, listed) => {
+        const until = performance.now() + 40;
+
+        while (performance.now() < until) {
+          credentialMatches("{}", 1);
+        }
+
+        return credentialMatches(body, listed);
+      }, matching);
+
+      expect(linesIn(output)[0]?.scanMsAtMost).toBeGreaterThanOrEqual(39);
+    })
+  );
+
+  it.live("writes nothing for a clean submission", () =>
+    Effect.gen(function* clean() {
+      expect(yield* scanned(credentialMatches, '{"docs":{}}')).toBe("");
+    })
+  );
+});
+
+const plan = {
+  defaults: { agent: {} },
+  envelope: {
+    maxAgents: 1,
+    maxDepth: 3,
+    maxSteps: 10,
+    maxThinking: "low",
+    models: ["sol"],
+    names: [],
+    thresholds: { judge: 0.8 },
+  },
+  goal: "Wait for an owner answer",
+  id: "listed-question",
+  machine: {
+    id: "listed-question",
+    initial: "question",
+    states: {
+      done: { type: "final" },
+      question: {
+        meta: { step: { kind: "ask-joel", question: "Finish the plan?" } },
+        on: { no: { target: "done" }, yes: { target: "done" } },
+      },
+    },
+  },
+};
+
+const services = Layer.merge(NodeServices.layer, FetchHttpClient.layer);
+
+const host = (listedScanMode: string, bundle?: string) =>
+  Effect.gen(function* listedHost() {
+    const logs: string[] = [];
+
+    const world = yield* prepare(30_000, [], undefined, {
+      bundle,
+      listedScan: listedScanMode,
+    });
+
+    yield* start(world, logs);
+
+    return { output: () => logs.join(""), world };
+  });
+
+const sendText = (world: Workerd, capability: string, text: string) =>
+  bearer(world.driver, capability).pipe(
+    Effect.flatMap((authorization) =>
+      HttpClientRequest.post(
+        `http://127.0.0.1:${world.port}/${capability}`
+      ).pipe(
+        HttpClientRequest.setHeader("authorization", authorization),
+        HttpClientRequest.bodyText(text, "application/json"),
+        HttpClient.execute
+      )
+    ),
+    Effect.flatMap((response) =>
+      response.text.pipe(
+        Effect.map((body) => ({ body, status: response.status }))
+      )
+    )
+  );
+
+const settledLines = (output: () => string, count: number) =>
+  Effect.sync(() => linesIn(output())).pipe(
+    Effect.repeat({
+      schedule: Schedule.spaced("10 millis"),
+      while: (lines) => lines.length < count,
+    }),
+    Effect.timeout("10 seconds")
+  );
+
+it.live(
+  "a listed caller's submission reaches the plan object unchanged and leaves one line with none of its text",
+  () =>
+    Effect.gen(function* logged() {
+      const log = yield* host("log");
+
+      for (const [index, { brief, kind, secret }] of samples.entries()) {
+        const runId = `listed-${index}`;
+        const docs = { [`private-doc-name-${index}`]: brief };
+
+        const stored = yield* postStored(log.world, "submitPlan", {
+          docs,
+          plan,
+          runId,
+        });
+
+        expect(stored.status, kind).toBe(200);
+        expect(
+          (yield* postStored(log.world, "inspectRun", { runId })).body
+        ).toMatchObject({ docs });
+
+        const lines = yield* settledLines(log.output, index + 1);
+
+        expect(lines).toHaveLength(index + 1);
+        expect(lines[index]).toMatchObject({
+          capability: "submitPlan",
+          outcome: "complete",
+        });
+        expect(lines[index]?.matches).toContainEqual(
+          expect.objectContaining({ field: "doc", kind })
+        );
+
+        for (const hidden of [
+          secret,
+          secret.slice(4, 16),
+          brief,
+          "Please review",
+          "private-doc-name",
+        ]) {
+          expect(log.output(), kind).not.toContain(hidden);
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  60_000
+);
+
+it.live(
+  "every submission gets the same answer with the scan off and on, and only log writes lines",
+  () =>
+    Effect.gen(function* compared() {
+      const off = yield* host("off");
+      const log = yield* host("log");
+      const secret = samples[5].brief;
+
+      const requests = [
+        ["submitPlan", { docs: { a: secret }, plan, runId: "same" }, true],
+        [
+          "reviseRun",
+          { dryRun: true, plan: { ...plan, goal: secret }, runId: "same" },
+          true,
+        ],
+        [
+          "createSchedule",
+          {
+            docs: { a: secret },
+            every: "1 day",
+            maxWakes: 1,
+            plan,
+            scheduleId: "same",
+          },
+          true,
+        ],
+        ["submitPlan", { docs: { a: secret }, plan }, true],
+        ["inspectRun", { note: secret, runId: "same" }, false],
+        ["abortRun", { reason: secret, runId: "same" }, false],
+        [
+          "submitPlan",
+          {
+            docs: { a: "x".repeat(MAX_FLEET_BODY_BYTES + 100_000) },
+            plan,
+            runId: "large",
+          },
+          true,
+        ],
+        ["submitPlan", '{"runId": "broken"', true],
+      ] as const;
+
+      let expected = 0;
+
+      for (const [capability, payload, scans] of requests) {
+        const text = Schema.is(Schema.String)(payload)
+          ? payload
+          : JSON.stringify(payload);
+
+        const without = yield* sendText(off.world, capability, text);
+        const withLog = yield* sendText(log.world, capability, text);
+
+        expect(withLog.status, text.slice(0, 80)).toBe(without.status);
+        expect(withoutTimes(withLog.body)).toBe(withoutTimes(without.body));
+
+        expected += scans ? 1 : 0;
+        expect(yield* settledLines(log.output, expected)).toHaveLength(
+          expected
+        );
+      }
+
+      expect(
+        linesIn(log.output()).map(({ capability, outcome }) => [
+          capability,
+          outcome,
+        ])
+      ).toEqual([
+        ["submitPlan", "complete"],
+        ["reviseRun", "complete"],
+        ["createSchedule", "complete"],
+        ["submitPlan", "complete"],
+        ["submitPlan", "too-large"],
+        ["submitPlan", "not-json"],
+      ]);
+      expect(linesIn(off.output())).toEqual([]);
+      expect(log.output()).not.toContain(samples[5].secret);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  60_000
+);
+
+it.live("a scanner that throws changes nothing for the caller", () =>
+  Effect.gen(function* broken() {
+    const { output, world } = yield* host(
+      "log",
+      yield* fixtureBundle("listed-throw-worker.ts")
+    );
+
+    const docs = { notes: samples[5].brief };
+
+    const stored = yield* postStored(world, "submitPlan", {
+      docs,
+      plan,
+      runId: "broken-scan",
+    });
+
+    expect(stored).toMatchObject({ body: { docs }, status: 200 });
+    expect(yield* settledLines(output, 1)).toMatchObject([
+      { outcome: "failed", total: 0 },
+    ]);
+    expect(output()).not.toContain("the scanner broke");
+    expect(output()).not.toContain(samples[5].secret);
+  }).pipe(Effect.scoped, Effect.provide(services))
+);

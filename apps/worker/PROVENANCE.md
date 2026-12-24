@@ -15,4 +15,19 @@ A few whole keys get through too. Of 4 million random 64-character keys cut into
 
 The parser allows spaces between characters, so 64 letters of unpunctuated prose between matching markers also parse as a key. A parsed body is a key if it passes the stricter test, or if its letters and digits change kind, or break at a space, at least once every 3.5 characters on average. Otherwise it is prose, and the remaining checks still run. English averages more than four letters a word. A single lowercase or capitalized word counts as key text only from 32 letters, even between markers, so a word like "internationalization" passes. A given 20-character stretch of random base64 is all lowercase about once in 60 million. Unbroken capitals or digits still count from 20 between markers, because real keys do hold long runs of `A`.
 
+Callers in `MISCHIEF_CALLERS` are never refused by this scanner. With `MISCHIEF_LISTED_SCAN=log`, `src/listed-scan.ts` runs the same detectors over their `submitPlan`, `createSchedule` and `reviseRun` bodies once the response is ready. The default, `off`, never calls the scanner. A submission that matches, or that can't be scanned, leaves one log line and is otherwise handled as before. A clean one leaves no line. This one is made up:
+
+```text
+Listed submission scan {"name":"example/desk","capability":"submitPlan","bytes":18211,"outcome":"complete","scanMsAtMost":3,"total":1,"matches":[{"kind":"github-token","field":"doc","offset":4102}]}
+```
+
+- `outcome` is `complete`, `limit` (a scan limit stopped it, so there may be more matches), `not-json`, `too-large` (over 1 MiB, not scanned) or `failed` (the scanner threw).
+- `total` counts every match; `matches` holds the first 20. A value counts once for each place it appears in the decoded text. The scanner also reads the JSON text itself, and a match it has already seen there doesn't count again. Two detectors can match the same text, and both count.
+- `kind` is the detector. `key-markers` means private-key markers near text that could be a key.
+- `field` is `brief` (the plan), `doc`, `event`, `other`, or `body` for a match that only shows in the JSON text, such as a secret whose label is its key name.
+- `offset` counts characters from the start of the decoded string, or of the JSON text for `body`. A JWK written as a JSON object has none.
+- `scanMsAtMost` is an upper bound. On celld and workerd the clock stands still while code runs, so the scan reads it again after a 1 ms timer. The figure includes that timer and any other work the Worker did in between.
+
+The line never holds text from the submission, a doc name, a key name or an error message.
+
 `test/fixtures/research-submission.json` is a real Peons research submission, copied from `test/fixtures/research-submission.json` in [joelhooks/peons](https://github.com/joelhooks/peons) at commit `5b706e3`. Peons checks the same file against its compiler, so don't edit it here. When Peons changes what it submits, copy the file again from its main branch, run `pnpm exec oxfmt apps/worker/test/fixtures/research-submission.json` (this only changes whitespace), update the commit above, and run `apps/worker/test/peon-research.test.ts`.

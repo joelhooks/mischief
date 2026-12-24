@@ -115,6 +115,7 @@ const configOf = (
   holdAlarmTo: string | undefined,
   admissionReservedNames: string | undefined,
   deskWakeSender: string | undefined,
+  listedScan: string | undefined,
   evidenceBindings: string,
   authBindings: string
 ) => `using Workerd = import "/workerd/workerd.capnp";
@@ -151,6 +152,7 @@ const worker :Workerd.Worker = (
     (name = "DESK_WAKER", durableObjectNamespace = "DeskWaker"),
     (name = "MISCHIEF_DESK_WAKE", text = "on"),
     ${textBinding("MISCHIEF_DESK_WAKE_SENDER", deskWakeSender)}
+    ${textBinding("MISCHIEF_LISTED_SCAN", listedScan)}
     ${evidenceBindings}
     (name = "POSTBOX", durableObjectNamespace = "Postbox"),
     (name = "SCHEDULE", durableObjectNamespace = "Schedule"),
@@ -234,6 +236,7 @@ export const prepare = (
     readonly holdAlarmTo?: string;
     readonly admissionReservedNames?: string;
     readonly deskWakeSender?: string;
+    readonly listedScan?: string;
     readonly stepKinds?: string;
     readonly mayMail?: readonly string[];
     readonly mailReach?: string;
@@ -292,6 +295,7 @@ export const prepare = (
         options.holdAlarmTo,
         options.admissionReservedNames,
         options.deskWakeSender,
+        options.listedScan,
         textBinding("MISCHIEF_ARM_OPERATOR", options.evidence?.operatorDid) +
           textBinding(
             "MISCHIEF_LOOKUP_OPERATOR_DOCUMENT",

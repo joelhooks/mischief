@@ -13,19 +13,8 @@ import {
   ReplayAuthority,
   staticResolver,
 } from "@rat-king/mailbox-client/auth";
-import {
-  Clock,
-  Console,
-  Effect,
-  Fiber,
-  FileSystem,
-  Layer,
-  Path,
-  Schedule,
-  Schema,
-} from "effect";
+import { Clock, Console, Effect, Fiber, Layer, Schedule, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
-import { build } from "esbuild";
 
 import { FLEET_KEY_MARKERS } from "../src/fleet-credential.js";
 import {
@@ -37,6 +26,7 @@ import { FLEET_MAIL_HEADER } from "../src/fleet-mail-policy.js";
 import { GET_PEER, RESOLVE_NAME } from "../src/fleet-peer.js";
 import { OBJECT_HEADER } from "../src/postbox-mail.js";
 import { staticRoutes } from "../src/static-routes.js";
+import { fixtureBundle } from "./fixture-bundle.js";
 import cutover from "./fixtures/rat-king-cutover.json" with { type: "json" };
 import {
   bearer,
@@ -713,36 +703,7 @@ it.live(
   30_000
 );
 
-const fleetFixtureBundle = Effect.fnUntraced(function* buildMailFixture(
-  fixtureFile: string
-) {
-  const path = yield* Path.Path;
-  const fs = yield* FileSystem.FileSystem;
-  const dir = yield* fs.makeTempDirectoryScoped();
-  const outfile = path.join(dir, "mail-worker.js");
-  yield* Effect.promise(
-    // @effect-diagnostics-next-line asyncFunction:off -- esbuild exposes a Promise API.
-    async () =>
-      await build({
-        bundle: true,
-        conditions: ["workerd", "worker", "browser", "import"],
-        define: { __BUNDLE_COMMIT__: '"test"', __BUNDLE_VERSION__: '"test"' },
-        entryPoints: [
-          path.resolve(import.meta.dirname, "fixtures", fixtureFile),
-        ],
-        external: ["cloudflare:*", "node:*"],
-        format: "esm",
-        logLevel: "warning",
-        mainFields: ["module", "main"],
-        outfile,
-        platform: "neutral",
-      })
-  );
-
-  return outfile;
-});
-
-const mailPolicyBundle = fleetFixtureBundle("fleet-mail-worker.ts");
+const mailPolicyBundle = fixtureBundle("fleet-mail-worker.ts");
 
 it.live(
   "fleet-created runs and schedules keep self-only mail inside their objects without an admission header",
@@ -1103,7 +1064,7 @@ it.live.each(["workerd", "noContext"] as const)(
 
       const binding =
         handler === "noContext"
-          ? { bundle: yield* fleetFixtureBundle("fleet-directory-rpc.ts") }
+          ? { bundle: yield* fixtureBundle("fleet-directory-rpc.ts") }
           : {};
 
       const world = yield* prepare(30_000, [], undefined, {
@@ -1367,7 +1328,7 @@ it.live(
       const operator = yield* freshCaller("operator");
       const fixture = yield* freshCaller("example.unregistered.pi");
       const mail = yield* mailboxFixture([]);
-      const bundle = yield* fleetFixtureBundle("fleet-directory-rpc.ts");
+      const bundle = yield* fixtureBundle("fleet-directory-rpc.ts");
 
       const world = yield* prepare(30_000, [], undefined, {
         bundle,
@@ -1677,7 +1638,7 @@ it.live(
     Effect.gen(function* originalDirectory() {
       const mail = yield* mailboxFixture([]);
       const fixture = yield* freshCaller("example.unregistered.pi");
-      const bundle = yield* fleetFixtureBundle("fleet-directory-rpc.ts");
+      const bundle = yield* fixtureBundle("fleet-directory-rpc.ts");
 
       const options = {
         bundle,
@@ -1797,7 +1758,7 @@ it.live.each(evidenceScenarios)(
 
       const bundle =
         scenario === "writer rejection"
-          ? yield* fleetFixtureBundle("fleet-evidence-write-fault.ts")
+          ? yield* fixtureBundle("fleet-evidence-write-fault.ts")
           : undefined;
 
       const world = yield* prepare(30_000, [], undefined, {
@@ -2245,9 +2206,9 @@ it.live(
   30_000
 );
 
-it.live(
-  "directory mutation refuses Rat King credential matches before writing, while static callers are unchanged",
-  () =>
+it.live.each(["off", "log"] as const)(
+  "directory mutation refuses Rat King credential matches before writing, while static callers are unchanged (listed scan %s)",
+  (listedScan) =>
     Effect.gen(function* scanFleetSubmission() {
       const caller = yield* freshCaller("example.credential-proof.pi");
       const mail = yield* mailboxFixture([caller]);
@@ -2256,6 +2217,7 @@ it.live(
       const world = yield* prepare(30_000, [], undefined, {
         bundle,
         fleetAdmission: "on",
+        listedScan,
         watchMail: mail,
       });
 
@@ -2370,6 +2332,12 @@ it.live(
         .filter((line) => line.includes("Fleet request body refused"));
 
       expect(audits).toHaveLength(4);
+      expect(output.split("Listed submission scan")).toHaveLength(
+        listedScan === "log" ? 2 : 1
+      );
+      expect(output).not.toContain(
+        'Listed submission scan {"name":"example/credential-proof"'
+      );
 
       for (const [index, kind] of [
         "FleetSubmissionRefused",

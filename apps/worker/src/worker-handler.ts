@@ -8,6 +8,7 @@ import { callerThinksFrom, FLEET_CALLER_THINKS_VAR } from "./caller-thinks.js";
 import { serveDeskWake } from "./desk-waker-http.js";
 import { MAX_FLEET_BODY_BYTES, readFleetBody } from "./fleet-body.js";
 import {
+  credentialMatches,
   fleetCredentialRefusal,
   fleetScanUnfinished,
 } from "./fleet-credential.js";
@@ -29,6 +30,8 @@ import {
 } from "./fleet-plan-policy.js";
 import { fleetResolver } from "./fleet-resolver.js";
 import type { ResolvedFleetPeer } from "./fleet-resolver.js";
+import { listedScan } from "./listed-scan.js";
+import type { ListedSubmission } from "./listed-scan.js";
 import { servePeon } from "./peon-http.js";
 import type { Env } from "./plan-run-object.js";
 import { OBJECT_HEADER } from "./postbox-mail.js";
@@ -433,7 +436,8 @@ const privateEvidenceResponse = async (
 const respond = async (
   request: Request,
   env: LookupEvidenceEnv,
-  background: Background
+  background: Background,
+  onBody: (submission: ListedSubmission, fleet: boolean) => void
 ) => {
   if (isVersionRequest(request)) {
     return Response.json({
@@ -548,6 +552,8 @@ const respond = async (
   const body = await admission.body();
   const fleetMail = fleetName !== undefined;
 
+  onBody({ body, capability, issuer }, fleetMail);
+
   const refusal = requestBodyRefusal(capability, issuer, body, env, fleetMail);
 
   if (Option.isSome(refusal)) {
@@ -610,18 +616,40 @@ const respond = async (
   return await auditPublicReply(capability, issuer, body, response);
 };
 
-export default {
-  async fetch(
-    request: Request,
-    env: LookupEvidenceEnv,
-    ctx?: ExecutionContext
-  ) {
-    return await respond(request, env, (task): void | Promise<void> => {
-      if (ctx === undefined) {
-        return task;
-      }
+export const workerHandler = (scan: typeof credentialMatches) => {
+  const scanListed = listedScan(scan);
 
-      ctx.waitUntil(task);
-    });
-  },
-} satisfies ExportedHandler<Env>;
+  return {
+    async fetch(
+      request: Request,
+      env: LookupEvidenceEnv,
+      ctx?: ExecutionContext
+    ) {
+      const background: Background = (task): void | Promise<void> => {
+        if (ctx === undefined) {
+          return task;
+        }
+
+        ctx.waitUntil(task);
+      };
+
+      let listed: ListedSubmission | undefined;
+
+      try {
+        return await respond(request, env, background, (submission, fleet) => {
+          if (!fleet && fleetReachChecked(submission.capability)) {
+            listed = submission;
+          }
+        });
+      } finally {
+        if (listed !== undefined) {
+          await background(
+            Effect.runPromise(scanListed(env.MISCHIEF_LISTED_SCAN, listed))
+          );
+        }
+      }
+    },
+  } satisfies ExportedHandler<Env>;
+};
+
+export default workerHandler(credentialMatches);

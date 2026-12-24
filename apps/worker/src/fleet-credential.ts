@@ -660,6 +660,30 @@ const decodeSubmission = Schema.decodeOption(
   Schema.fromJsonString(Schema.JsonObject)
 );
 
+export const credentialMatches = (body: string, listed: number) => {
+  const matches: CredentialMatch[] = [];
+  let total = 0;
+  const submission = decodeSubmission(body);
+
+  if (Option.isNone(submission)) {
+    return { matches, outcome: "not-json" as const, total };
+  }
+
+  for (const finding of credentialFindings(submission.value, body)) {
+    if (finding === SCAN_LIMIT) {
+      return { matches, outcome: "limit" as const, total };
+    }
+
+    total += 1;
+
+    if (matches.length < listed) {
+      matches.push(finding);
+    }
+  }
+
+  return { matches, outcome: "complete" as const, total };
+};
+
 const CREDENTIAL_REFUSAL =
   "this brief carries a credential; pass its secret-store name instead";
 

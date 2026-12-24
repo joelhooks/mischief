@@ -350,6 +350,22 @@ it.prop(
   }
 );
 
+it(
+  "accepts at most 5 of 200,000 fixed 64-character keys in quoted 8-character pieces",
+  { timeout: 60_000 },
+  () => {
+    const write = LEAKS["eight-character pieces"];
+    let accepted = 0;
+
+    for (let seed = 0; seed < 200_000; seed += 1) {
+      const key = { body: fakeKey(seed, 64), label: PRIVATE };
+      accepted += refusalOf(write(key)) === null ? 1 : 0;
+    }
+
+    expect(accepted).toBeLessThanOrEqual(5);
+  }
+);
+
 it("refuses a repeated character spaced out between matching markers", () => {
   expect(refusalOf(around({ label: PRIVATE }, ["A ".repeat(64)]))).toBe(
     CREDENTIAL

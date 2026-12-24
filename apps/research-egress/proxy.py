@@ -28,7 +28,8 @@ URL_LIMIT = 2048
 BRAVE = 'api.search.brave.com'
 BRAVE_PATH = '/res/v1/web/search'
 HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
-RUN = re.compile(r'[a-z][a-z0-9-]{0,63}')
+# Same pattern as RunId in packages/core/src/runs/schema.ts; the worker tests fail if they differ.
+RUN = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 PRIVATE_SUFFIXES = ('.localhost', '.local', '.internal', '.lan', '.ts.net', '.home.arpa', '.onion')
 SPECIAL_USE = tuple(map(ipaddress.ip_network, (
     '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12',

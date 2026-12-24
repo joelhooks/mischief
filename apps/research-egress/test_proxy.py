@@ -208,9 +208,9 @@ class ProxyTest(unittest.TestCase):
     def test_logs_one_well_formed_run_id_and_serves_every_other_shape_as_a_dash(self):
         longest = 'a' * 64
         cases = (
-            (['peon-df2c5e11'], 'peon-df2c5e11'), ([longest], longest), (['a'], 'a'),
+            (['peon-df2c5e11'], 'peon-df2c5e11'), ([longest], longest), (['a'], 'a'), (['9-peon'], '9-peon'),
             ([], '-'), ([''], '-'), (['peon-1', 'peon-1'], '-'), (['peon-1, peon-2'], '-'), ([longest + 'a'], '-'),
-            (['9-peon'], '-'), (['Peon-1'], '-'), (['peon_1'], '-'), (['peon/sentinel'], '-'), (['peon 1'], '-'),
+            (['-peon'], '-'), (['Peon-1'], '-'), (['peon_1'], '-'), (['peon/sentinel'], '-'), (['peon 1'], '-'),
             (['peon-1\r\n folded-sentinel'], '-'), (['pe\u00f8n'], '-'), (['peon-1","host":"sentinel'], '-'),
         )
         for runs, logged_run in cases:

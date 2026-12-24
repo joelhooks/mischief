@@ -66087,7 +66087,7 @@ var thinkerOf = (options2) => {
     const openHarness = (call, operation, storage) => Effect39.gen(function* openingHarness() {
       const parked = /* @__PURE__ */ new Map();
       let activeHarness;
-      const research = options2.research === void 0 ? void 0 : researchExtension(options2.research, researchBudgetBoundary(() => activeHarness));
+      const research = options2.researchFor === void 0 ? void 0 : researchExtension(options2.researchFor(call.runId), researchBudgetBoundary(() => activeHarness));
       const registry = registryFor(research);
       const harness = yield* pi(call, operation, async () => {
         const opened = await Harness.open(storage, settingsFor(call.runId, parked, registry), BACKGROUND_CONTEXT);
@@ -66241,8 +66241,8 @@ Answer with one JSON object and nothing else: {"choice": <one of ${JSON.stringif
         key: call.key,
         reason: "elaborate is not wired on the pi-durable Thinker yet. Use think and judge steps, or run this plan on a host that wires elaborate"
       })),
-      think: (call) => answer2(call, requestedOf(call.agent, options2.defaults, call.ceiling), call.prompt, harnessFor(call), options2.research !== void 0).pipe(thought),
-      thinkUnrecorded: (call) => options2.research !== void 0 && call.agent.tools?.some(isResearchTool) === true ? Effect39.fail(new StepFailed({
+      think: (call) => answer2(call, requestedOf(call.agent, options2.defaults, call.ceiling), call.prompt, harnessFor(call), options2.researchFor !== void 0).pipe(thought),
+      thinkUnrecorded: (call) => options2.researchFor !== void 0 && call.agent.tools?.some(isResearchTool) === true ? Effect39.fail(new StepFailed({
         key: call.key,
         reason: "Research tools require a recorded think so redrive can reuse tool results. Remove research grants from this unrecorded step, or move the public research into a separate recorded step."
       })) : answer2(call, requestedOf(call.agent, options2.defaults, call.ceiling), call.prompt, unrecordedHarness(call)).pipe(thought, Effect39.catchTag("NeedsTool", unexpectedResearchRefusal), Effect39.scoped)
@@ -92256,7 +92256,7 @@ var githubResearch = (fetcher, clean2) => {
 
 // src/peon-research-proxy.ts
 var RESEARCH_PROXY_URL = "http://127.0.0.1:31890/research";
-var researchProxyFetch = (fetcher, brave = false) => (
+var researchProxyFetch = (fetcher, runId2, brave = false) => (
   // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch API returns a Promise.
   async (input, init) => {
     if (!(input instanceof URL) || init?.method !== "GET") {
@@ -92267,7 +92267,10 @@ var researchProxyFetch = (fetcher, brave = false) => (
     const target = input.href;
     checkResearchUrlSize(target);
     const accept = new Headers(init.headers).get("accept");
-    const headers = new Headers({ "x-mischief-research-target": target });
+    const headers = new Headers({
+      "x-mischief-research-run": runId2,
+      "x-mischief-research-target": target
+    });
     if (accept !== null) {
       headers.set("accept", accept);
     }
@@ -92564,54 +92567,56 @@ var peonResearch = (env, fetcher = globalThis.fetch) => {
         "Celld research requires its fixed loopback proxy. Set MISCHIEF_RESEARCH_PROXY_URL after the host operator proves the proxy, or disable MISCHIEF_PEON_TOOLS."
       );
     });
-    return {
+    return () => ({
       github_read: unconfigured,
       github_search: unconfigured,
       web_fetch: unconfigured,
       web_search: unconfigured
-    };
+    });
   }
-  const sourceFetch = researchProxyFetch(fetcher);
-  const searchFetch = researchProxyFetch(fetcher, true);
-  const handlers = githubResearch(sourceFetch, publicText);
-  return {
-    github_read: guarded(handlers.github_read),
-    github_search: guarded(handlers.github_search),
-    // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
-    web_fetch: guarded(async ({ url }, signal) => ({
-      body: { ...await webFetch(sourceFetch, url, signal, publicText) }
-    })),
-    web_search: guarded(
+  return (runId2) => {
+    const sourceFetch = researchProxyFetch(fetcher, runId2);
+    const searchFetch = researchProxyFetch(fetcher, runId2, true);
+    const handlers = githubResearch(sourceFetch, publicText);
+    return {
+      github_read: guarded(handlers.github_read),
+      github_search: guarded(handlers.github_search),
       // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
-      async ({ count = DEFAULT_WEB_SEARCH_COUNT, query }, signal) => {
-        const url = new URL(BRAVE);
-        url.searchParams.set("q", query);
-        url.searchParams.set("count", String(Math.min(count, 10)));
-        const response = await get(searchFetch, url, signal, {
-          Accept: "application/json"
-        });
-        if (!response.ok) {
-          discard(response);
+      web_fetch: guarded(async ({ url }, signal) => ({
+        body: { ...await webFetch(sourceFetch, url, signal, publicText) }
+      })),
+      web_search: guarded(
+        // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
+        async ({ count = DEFAULT_WEB_SEARCH_COUNT, query }, signal) => {
+          const url = new URL(BRAVE);
+          url.searchParams.set("q", query);
+          url.searchParams.set("count", String(Math.min(count, 10)));
+          const response = await get(searchFetch, url, signal, {
+            Accept: "application/json"
+          });
+          if (!response.ok) {
+            discard(response);
+            return {
+              body: BraveError.make({
+                message: "Brave did not return search results. Check the key or quota, or try another public source.",
+                status: response.status
+              }),
+              isError: true
+            };
+          }
+          const { web } = await decodeJson2(BraveResult, response);
           return {
-            body: BraveError.make({
-              message: "Brave did not return search results. Check the key or quota, or try another public source.",
-              status: response.status
-            }),
-            isError: true
+            body: {
+              results: (web?.results ?? []).slice(0, count).map(({ description, title, url: resultUrl }) => ({
+                snippet: display(description),
+                title: display(title),
+                url: display(resultUrl)
+              }))
+            }
           };
         }
-        const { web } = await decodeJson2(BraveResult, response);
-        return {
-          body: {
-            results: (web?.results ?? []).slice(0, count).map(({ description, title, url: resultUrl }) => ({
-              snippet: display(description),
-              title: display(title),
-              url: display(resultUrl)
-            }))
-          }
-        };
-      }
-    )
+      )
+    };
   };
 };
 
@@ -92619,9 +92624,9 @@ var peonResearch = (env, fetcher = globalThis.fetch) => {
 var TELEMETRY_DESK = "pi-durable/desk";
 var decodeHostJudge = Schema135.decodeUnknownOption(JudgeModeSchema);
 var thinkerFor = (env, storageFor, goFetch2) => {
-  const research = peonResearch(env);
+  const researchFor = peonResearch(env);
   if (env.MISCHIEF_MODEL === "faux") {
-    return piThinker({ ...fauxThinkerOptions(storageFor), research });
+    return piThinker({ ...fauxThinkerOptions(storageFor), researchFor });
   }
   const key = env.MISCHIEF_CLIPROXY_KEY ?? "";
   const baseUrl = env.MISCHIEF_CLIPROXY_URL ?? "";
@@ -92643,7 +92648,7 @@ var thinkerFor = (env, storageFor, goFetch2) => {
         env.MISCHIEF_WORKSPACE_BRIDGE_KEY
       ) : void 0
     }),
-    research
+    researchFor
   }) : Thinker.unwired;
 };
 var judgeFor = (env, storage) => {

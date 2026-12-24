@@ -71,7 +71,7 @@ const display = (text: string) =>
 export const peonResearch = (
   env: ResearchEnv,
   fetcher: typeof fetch = globalThis.fetch
-): ResearchHandlers | undefined => {
+): ((runId: string) => ResearchHandlers) | undefined => {
   if (env.MISCHIEF_PEON_TOOLS !== "on") {
     return undefined;
   }
@@ -83,64 +83,66 @@ export const peonResearch = (
       );
     });
 
-    return {
+    return () => ({
       github_read: unconfigured,
       github_search: unconfigured,
       web_fetch: unconfigured,
       web_search: unconfigured,
-    };
+    });
   }
 
-  const sourceFetch = researchProxyFetch(fetcher);
-  const searchFetch = researchProxyFetch(fetcher, true);
+  return (runId) => {
+    const sourceFetch = researchProxyFetch(fetcher, runId);
+    const searchFetch = researchProxyFetch(fetcher, runId, true);
 
-  const handlers = githubResearch(sourceFetch, publicText);
+    const handlers = githubResearch(sourceFetch, publicText);
 
-  return {
-    github_read: guarded(handlers.github_read),
-    github_search: guarded(handlers.github_search),
-    // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
-    web_fetch: guarded(async ({ url }, signal) => ({
-      body: { ...(await webFetch(sourceFetch, url, signal, publicText)) },
-    })),
-    web_search: guarded(
+    return {
+      github_read: guarded(handlers.github_read),
+      github_search: guarded(handlers.github_search),
       // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
-      async ({ count = DEFAULT_WEB_SEARCH_COUNT, query }, signal) => {
-        const url = new URL(BRAVE);
-        url.searchParams.set("q", query);
-        url.searchParams.set("count", String(Math.min(count, 10)));
+      web_fetch: guarded(async ({ url }, signal) => ({
+        body: { ...(await webFetch(sourceFetch, url, signal, publicText)) },
+      })),
+      web_search: guarded(
+        // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch and stream APIs return Promises.
+        async ({ count = DEFAULT_WEB_SEARCH_COUNT, query }, signal) => {
+          const url = new URL(BRAVE);
+          url.searchParams.set("q", query);
+          url.searchParams.set("count", String(Math.min(count, 10)));
 
-        const response = await get(searchFetch, url, signal, {
-          Accept: "application/json",
-        });
+          const response = await get(searchFetch, url, signal, {
+            Accept: "application/json",
+          });
 
-        if (!response.ok) {
-          discard(response);
+          if (!response.ok) {
+            discard(response);
+
+            return {
+              body: BraveError.make({
+                message:
+                  "Brave did not return search results. Check the key or quota, or try another public source.",
+                status: response.status,
+              }),
+              isError: true,
+            };
+          }
+
+          const { web } = await decodeJson(BraveResult, response);
 
           return {
-            body: BraveError.make({
-              message:
-                "Brave did not return search results. Check the key or quota, or try another public source.",
-              status: response.status,
-            }),
-            isError: true,
+            body: {
+              results: (web?.results ?? [])
+                .slice(0, count)
+                .map(({ description, title, url: resultUrl }) => ({
+                  snippet: display(description),
+                  title: display(title),
+                  url: display(resultUrl),
+                })),
+            },
           };
         }
-
-        const { web } = await decodeJson(BraveResult, response);
-
-        return {
-          body: {
-            results: (web?.results ?? [])
-              .slice(0, count)
-              .map(({ description, title, url: resultUrl }) => ({
-                snippet: display(description),
-                title: display(title),
-                url: display(resultUrl),
-              })),
-          },
-        };
-      }
-    ),
+      ),
+    };
   };
 };

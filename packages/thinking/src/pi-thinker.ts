@@ -97,7 +97,7 @@ export interface PiThinkerOptions {
   readonly defaults?: ThinkDefaults;
   readonly models: Models;
   readonly registry: HarnessOptions["registry"];
-  readonly research?: ResearchHandlers | undefined;
+  readonly researchFor?: ((runId: string) => ResearchHandlers) | undefined;
   readonly modelRefs: Readonly<Record<string, ModelRef>>;
   readonly storageFor: (runId: string) => Effect.Effect<Storage, StepFailed>;
   readonly streamFor?: (runId: string) => ConversationStreamOptions;
@@ -579,10 +579,10 @@ const thinkerOf = (options: PiThinkerOptions) => {
           let activeHarness: Harness | undefined;
 
           const research =
-            options.research === undefined
+            options.researchFor === undefined
               ? undefined
               : researchExtension(
-                  options.research,
+                  options.researchFor(call.runId),
                   researchBudgetBoundary(() => activeHarness)
                 );
 
@@ -990,10 +990,10 @@ const thinkerOf = (options: PiThinkerOptions) => {
             requestedOf(call.agent, options.defaults, call.ceiling),
             call.prompt,
             harnessFor(call),
-            options.research !== undefined
+            options.researchFor !== undefined
           ).pipe(thought),
         thinkUnrecorded: (call) =>
-          options.research !== undefined &&
+          options.researchFor !== undefined &&
           call.agent.tools?.some(isResearchTool) === true
             ? Effect.fail(
                 new StepFailed({

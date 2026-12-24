@@ -145,10 +145,10 @@ const thinkerFor = (
   storageFor: Parameters<typeof fauxThinkerOptions>[0],
   goFetch: typeof globalThis.fetch | undefined
 ) => {
-  const research = peonResearch(env);
+  const researchFor = peonResearch(env);
 
   if (env.MISCHIEF_MODEL === "faux") {
-    return piThinker({ ...fauxThinkerOptions(storageFor), research });
+    return piThinker({ ...fauxThinkerOptions(storageFor), researchFor });
   }
 
   const key = env.MISCHIEF_CLIPROXY_KEY ?? "";
@@ -180,7 +180,7 @@ const thinkerFor = (
                 )
               : undefined,
         }),
-        research,
+        researchFor,
       })
     : Thinker.unwired;
 };

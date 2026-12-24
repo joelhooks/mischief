@@ -59,7 +59,7 @@ const optionsFor = (
     },
     models,
     registry: createRegistry(),
-    research,
+    researchFor: research === undefined ? undefined : () => research,
     storageFor: () => Effect.succeed(storage),
   };
 };

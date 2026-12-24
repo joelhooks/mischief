@@ -6,7 +6,7 @@ import {
 export const RESEARCH_PROXY_URL = "http://127.0.0.1:31890/research";
 
 export const researchProxyFetch =
-  (fetcher: typeof fetch, brave = false): typeof fetch =>
+  (fetcher: typeof fetch, runId: string, brave = false): typeof fetch =>
   // @effect-diagnostics-next-line asyncFunction:off -- The Worker fetch API returns a Promise.
   async (input, init) => {
     if (!(input instanceof URL) || init?.method !== "GET") {
@@ -20,7 +20,11 @@ export const researchProxyFetch =
     checkResearchUrlSize(target);
 
     const accept = new Headers(init.headers).get("accept");
-    const headers = new Headers({ "x-mischief-research-target": target });
+
+    const headers = new Headers({
+      "x-mischief-research-run": runId,
+      "x-mischief-research-target": target,
+    });
 
     if (accept !== null) {
       headers.set("accept", accept);

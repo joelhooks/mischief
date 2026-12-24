@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 LISTEN = ('127.0.0.1', 31890)
 ENTRY = '/research'
 PROVIDER_HEADER = 'x-mischief-research-provider'
+RUN_HEADER = 'x-mischief-research-run'
 RESOLVER = '/run/systemd/resolve/io.systemd.Resolve'
 DEADLINE = 10
 BODY_LIMIT = 2 * 1024 * 1024
@@ -27,6 +28,7 @@ URL_LIMIT = 2048
 BRAVE = 'api.search.brave.com'
 BRAVE_PATH = '/res/v1/web/search'
 HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
+RUN = re.compile(r'[a-z][a-z0-9-]{0,63}')
 PRIVATE_SUFFIXES = ('.localhost', '.local', '.internal', '.lan', '.ts.net', '.home.arpa', '.onion')
 SPECIAL_USE = tuple(map(ipaddress.ip_network, (
     '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12',
@@ -178,6 +180,10 @@ def expire(_signum, _frame):
     raise DeadlineExpired()
 
 
+def audited_run(values):
+    return values[0] if len(values) == 1 and RUN.fullmatch(values[0]) else '-'
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.0'
 
@@ -188,6 +194,7 @@ class Handler(BaseHTTPRequestHandler):
         self.raw_requestline = b''
         self.audit_host = '-'
         self.audit_brave = False
+        self.audit_run = '-'
         self.audit_result = None
         signal.signal(signal.SIGALRM, expire)
         signal.alarm(DEADLINE)
@@ -202,11 +209,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.raw_requestline or self.audit_result is not None:
                 status, size = self.audit_result or (500, 0)
                 print(json.dumps({'host': self.audit_host, 'status': status, 'bytes': size,
-                                  'brave': self.audit_brave}, separators=(',', ':')), flush=True)
+                                  'brave': self.audit_brave, 'run': self.audit_run}, separators=(',', ':')), flush=True)
 
     def parse_request(self):
         if super().parse_request() and self.request_version != 'HTTP/0.9':
             self.audit_brave = 'brave' in self.headers.get_all(PROVIDER_HEADER, [])
+            self.audit_run = audited_run(self.headers.get_all(RUN_HEADER, []))
             return True
         if self.audit_result is None:
             self.request_version = ''

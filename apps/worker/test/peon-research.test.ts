@@ -72,14 +72,16 @@ const dns = (url: URL, address = "93.184.216.34") => {
   });
 };
 
-const toolsFor = (fetcher: typeof fetch) => {
+const RUN_ID = "research-fixture";
+
+const toolsFor = (fetcher: typeof fetch, runId = RUN_ID) => {
   const tools = peonResearch(
     {
       MISCHIEF_PEON_TOOLS: "on",
       MISCHIEF_RESEARCH_PROXY_URL: proxyUrl,
     },
     fetcher
-  );
+  )?.(runId);
 
   if (tools === undefined) {
     throw new Error("Expected research handlers with the flag on");
@@ -866,7 +868,7 @@ const researchHost = (
         Layer.succeed(Operator, Operator.of({ notify: () => Effect.void })),
         piThinker({
           ...gatewayThinkerOptions(nodeSqliteStorageFor(dir), config),
-          research: toolsFor(fetcher),
+          researchFor: (runId) => toolsFor(fetcher, runId),
         })
       )
     ),
@@ -1133,7 +1135,7 @@ it.effect(
             Layer.merge(
               piThinker({
                 ...gatewayThinkerOptions(nodeSqliteStorageFor(dir), config),
-                research: toolsFor(fetcher),
+                researchFor: (runId) => toolsFor(fetcher, runId),
               }),
               Logger.layer([
                 Logger.formatSimple.pipe(Logger.map((line) => logs.push(line))),
@@ -1314,6 +1316,13 @@ it.effect(
           "raw.githubusercontent.com",
         ])
       );
+      expect(
+        new Set(
+          fetcher.mock.calls.map(([, init]) =>
+            new Headers(init?.headers).get("x-mischief-research-run")
+          )
+        )
+      ).toEqual(new Set([runId]));
       expect(JSON.stringify(journal)).not.toContain("researchWithheld");
 
       const [heading = "", record = ""] = plan.goal.split("\n");

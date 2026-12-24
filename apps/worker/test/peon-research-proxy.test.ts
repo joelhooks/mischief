@@ -8,6 +8,8 @@ const proxy = "http://127.0.0.1:31890/research";
 
 const fixtureUrl = "https://public.example/";
 
+const runId = "peon-fixture";
+
 const path = Schema.Int.check(Schema.isBetween({ maximum: 1000, minimum: 1 }));
 
 const refuseDirect = (respond: (target: URL, headers: Headers) => Response) =>
@@ -21,6 +23,7 @@ const refuseDirect = (respond: (target: URL, headers: Headers) => Response) =>
     expect(headers.has("x-subscription-token")).toBe(false);
     expect(headers.has("authorization")).toBe(false);
     expect(headers.has("cookie")).toBe(false);
+    expect(headers.get("x-mischief-research-run")).toBe(runId);
 
     return await Promise.resolve(
       respond(new URL(headers.get("x-mischief-research-target") ?? ""), headers)
@@ -118,7 +121,7 @@ it.effect.prop(
         MISCHIEF_RESEARCH_PROXY_URL: proxy,
       };
 
-      const tools = peonResearch(env, fetcher);
+      const tools = peonResearch(env, fetcher)?.(runId);
 
       if (tools === undefined) {
         throw new Error("Expected opted-in research");
@@ -201,7 +204,7 @@ it.effect.each(["public", "private"])(
       const tools = peonResearch(
         { MISCHIEF_PEON_TOOLS: "on", MISCHIEF_RESEARCH_PROXY_URL: proxy },
         fetcher
-      );
+      )?.(runId);
 
       if (tools === undefined) {
         throw new Error("Expected opted-in research");
@@ -251,7 +254,7 @@ it.effect(
       const tools = peonResearch(
         { MISCHIEF_PEON_TOOLS: "on", MISCHIEF_RESEARCH_PROXY_URL: proxy },
         fetcher
-      );
+      )?.(runId);
 
       if (tools === undefined) {
         throw new Error("Expected opted-in research");
@@ -313,7 +316,7 @@ it.effect.each([
           ? env
           : { ...env, MISCHIEF_RESEARCH_PROXY_URL: endpoint },
         fetcher
-      );
+      )?.(runId);
 
       if (tools === undefined) {
         throw new Error("Expected a configuration refusal");

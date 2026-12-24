@@ -9,6 +9,7 @@ import socket
 import tempfile
 import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import quote
@@ -35,14 +36,15 @@ def fetch(raw, *args):
     return proxy.fetch(proxy.destination(raw), *args)
 
 
-def request(target=None, provider=None, start='GET /research HTTP/1.0'):
+def request(target=None, provider=None, start='GET /research HTTP/1.0', runs=()):
     headers = [start]
     if target is not None:
         headers.append(f'X-Mischief-Research-Target: {target}')
     if provider is not None:
         headers.append(f'X-Mischief-Research-Provider: {provider}')
+    headers.extend(f'X-Mischief-Research-Run: {run}' for run in runs)
     client = Mock()
-    client.makefile.return_value = io.BytesIO(('\r\n'.join(headers) + '\r\n\r\n').encode())
+    client.makefile.return_value = io.BytesIO(('\r\n'.join(headers) + '\r\n\r\n').encode('latin-1'))
     logs = io.StringIO()
     with contextlib.redirect_stdout(logs):
         proxy.Handler(client, ('127.0.0.1', 0), Mock())
@@ -165,16 +167,17 @@ class ProxyTest(unittest.TestCase):
         with patch.object(proxy, 'fetch') as dispatch, patch.object(proxy, 'read_key') as read:
             for start, url, provider, status, declared in cases:
                 with self.subTest(start=start, provider=provider):
-                    reply, logged = request(url, provider, start)
+                    reply, logged = request(url, provider, start, ['peon-1'])
                     self.assertTrue(reply.startswith(f'HTTP/1.0 {status} '.encode()))
                     self.assertEqual(len(logged.splitlines()), 1)
                     self.assertEqual(json.loads(logged),
-                                     {'host': '-', 'status': status, 'bytes': 0, 'brave': declared})
+                                     {'host': '-', 'status': status, 'bytes': 0, 'brave': declared,
+                                      'run': 'peon-1' if start.endswith('HTTP/1.0') else '-'})
                     self.assertNotIn('sentinel', logged)
             dispatch.assert_not_called()
             read.assert_not_called()
 
-    def test_journals_only_host_status_bytes_and_brave_flag_and_caps_url_before_fetch(self):
+    def test_journals_only_host_status_bytes_brave_flag_and_run_and_caps_url_before_fetch(self):
         query = 'sentinel-query-do-not-log'
         host = 'https://public.example/'
         near_cap = host + 'x' * (2048 - len(host) - len(query) - 3) + '?q=' + query
@@ -192,15 +195,76 @@ class ProxyTest(unittest.TestCase):
                         (brave, 'brave', proxy.BRAVE, 502, 0))
             for target, provider, name, status, size in requests:
                 with self.subTest(status=status, provider=provider):
-                    reply, logged = request(target, provider)
+                    reply, logged = request(target, provider, runs=['peon-1'])
                     self.assertTrue(reply.startswith(f'HTTP/1.0 {status} '.encode()))
                     self.assertEqual(len(logged.splitlines()), 1)
                     self.assertEqual(json.loads(logged), {'host': name, 'status': status, 'bytes': size,
-                                                          'brave': provider == 'brave'})
+                                                          'brave': provider == 'brave', 'run': 'peon-1'})
                     self.assertNotIn(query, logged)
                     self.assertNotIn(KEY, logged)
             self.assertEqual(dispatch.call_count, 2)
         self.assertEqual(connect.return_value.request.call_args.kwargs['headers']['X-Subscription-Token'], KEY)
+
+    def test_logs_one_well_formed_run_id_and_serves_every_other_shape_as_a_dash(self):
+        longest = 'a' * 64
+        cases = (
+            (['peon-df2c5e11'], 'peon-df2c5e11'), ([longest], longest), (['a'], 'a'),
+            ([], '-'), ([''], '-'), (['peon-1', 'peon-1'], '-'), (['peon-1, peon-2'], '-'), ([longest + 'a'], '-'),
+            (['9-peon'], '-'), (['Peon-1'], '-'), (['peon_1'], '-'), (['peon/sentinel'], '-'), (['peon 1'], '-'),
+            (['peon-1\r\n folded-sentinel'], '-'), (['pe\u00f8n'], '-'), (['peon-1","host":"sentinel'], '-'),
+        )
+        for runs, logged_run in cases:
+            with self.subTest(runs=runs):
+                connect, _ = fixture()
+                with patch.object(proxy, 'fetch', self.through(connect)):
+                    reply, logged = request('https://public.example/', runs=runs)
+                self.assertTrue(reply.startswith(b'HTTP/1.0 200 '))
+                self.assertTrue(reply.endswith(b'public'))
+                self.assertEqual(len(logged.splitlines()), 1)
+                self.assertEqual(json.loads(logged), {'host': 'public.example', 'status': 200, 'bytes': 6,
+                                                      'brave': False, 'run': logged_run})
+
+    def test_the_destination_never_receives_the_run_id(self):
+        received = []
+
+        class Upstream(BaseHTTPRequestHandler):
+            def do_GET(self):
+                received.append(self.headers.items())
+                body = b'{"web":{"results":[]}}'
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        brave = f'https://{proxy.BRAVE}{proxy.BRAVE_PATH}?q=fixture&count=1'
+        with HTTPServer(('127.0.0.1', 0), Upstream) as upstream:
+            thread = threading.Thread(target=upstream.serve_forever)
+            thread.start()
+            try:
+                def connect(host, _address):
+                    connection = http.client.HTTPConnection(host, timeout=2)
+                    connection.sock = socket.create_connection(upstream.server_address, 2)
+                    return connection
+
+                with patch.object(proxy, 'fetch', self.through(connect)), \
+                        patch.object(proxy, 'read_key', return_value=KEY):
+                    for target, provider in (('https://public.example/', None), (brave, 'brave')):
+                        reply, logged = request(target, provider, runs=['peon-sentinel'])
+                        self.assertTrue(reply.startswith(b'HTTP/1.0 200 '))
+                        self.assertEqual(json.loads(logged)['run'], 'peon-sentinel')
+                        self.assertNotIn(b'sentinel', reply)
+            finally:
+                upstream.shutdown()
+                thread.join(2)
+        common = [('Host', 'public.example'), ('User-Agent', 'Mischief-Research'), ('Accept-Encoding', 'identity')]
+        self.assertEqual(received, [common, [('Host', proxy.BRAVE), *common[1:], ('X-Subscription-Token', KEY)]])
+
+    def through(self, connect):
+        original = proxy.fetch
+        return lambda url, accept, provider: original(url, accept, provider, lambda _: [PUBLIC], connect)
 
     def test_refuses_ip_literals_and_non_https(self):
         for raw in ('https://[::ffff:127.0.0.1]/', 'https://127.0.0.1/', 'https://10.78.0.1/',

@@ -94322,13 +94322,14 @@ var SecretKind = Schema146.Literals([
 var LEFT = String.raw`(?<![A-Za-z0-9_-])`;
 var RIGHT = String.raw`(?![A-Za-z0-9_-])`;
 var KEY_BODY = String.raw`(?=\s)(?:\s{0,8}[A-Za-z-]{1,64}:[^\n]{0,512}\n){0,16}(?<body>(?:\s{0,8}[A-Za-z0-9+/=]){64,16384})\s{0,8}`;
+var everyMatch = function* everyMatch2(text, source) {
+  for (const { 0: found, index: index3 } of text.matchAll(source)) {
+    yield { offset: index3, text: found };
+  }
+};
 var pattern = (kind, source) => ({
   kind,
-  locate: function* locate(text) {
-    for (const { 0: found, index: index3 } of text.matchAll(source)) {
-      yield { offset: index3, text: found };
-    }
-  }
+  locate: (text) => text.search(source) === -1 ? [] : everyMatch(text, source)
 });
 var LABEL_VALUE = /(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9]*[_-])?(?:token|password|passwd|passphrase|secret|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[:=]\s*["']?(?<value>[A-Za-z0-9+/=_.~-]+)/giu;
 var IDENTIFIER_FORMS = [
@@ -94624,7 +94625,12 @@ var armorHits = function* armorHits2(text, budget) {
     yield { kind: KEY_MARKERS, offset: text.search(PRIVATE_MARKER) };
   }
 };
-var detectorHits = function* detectorHits2(text) {
+var SHORTEST_FINDING = ARMOR_START.length;
+var textHits = function* textHits2(text, budget) {
+  if (text.length < SHORTEST_FINDING) {
+    return;
+  }
+  yield* armorHits(text, budget);
   for (const { kind, locate } of DETECTORS) {
     for (const { offset, text: found } of locate(text)) {
       yield { kind, offset, text: found };
@@ -94663,10 +94669,8 @@ var credentialFindings = function* credentialFindings2(submission2, body) {
       yield SCAN_LIMIT;
       return;
     }
-    for (const hits of [armorHits(text, budget), detectorHits(text)]) {
-      for (const hit of hits) {
-        yield matchIn(field, hit);
-      }
+    for (const hit of textHits(text, budget)) {
+      yield matchIn(field, hit);
     }
     for (const hit of privateJwkTexts(text, budget)) {
       if (hit === SCAN_LIMIT) {
@@ -94681,11 +94685,9 @@ var credentialFindings = function* credentialFindings2(submission2, body) {
       return;
     }
     seen.add(text);
-    for (const hits of [armorHits(text, budget), detectorHits(text)]) {
-      for (const hit of hits) {
-        if (isNew(hit)) {
-          yield matchIn("body", hit);
-        }
+    for (const hit of textHits(text, budget)) {
+      if (isNew(hit)) {
+        yield matchIn("body", hit);
       }
     }
   };

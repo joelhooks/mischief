@@ -31,13 +31,19 @@ const RIGHT = String.raw`(?![A-Za-z0-9_-])`;
 
 const KEY_BODY = String.raw`(?=\s)(?:\s{0,8}[A-Za-z-]{1,64}:[^\n]{0,512}\n){0,16}(?<body>(?:\s{0,8}[A-Za-z0-9+/=]){64,16384})\s{0,8}`;
 
+const everyMatch = function* everyMatch(
+  text: string,
+  source: RegExp
+): Generator<Located> {
+  for (const { 0: found, index } of text.matchAll(source)) {
+    yield { offset: index, text: found };
+  }
+};
+
 const pattern = (kind: SecretKindValue, source: RegExp): Detector => ({
   kind,
-  locate: function* locate(text) {
-    for (const { 0: found, index } of text.matchAll(source)) {
-      yield { offset: index, text: found };
-    }
-  },
+  locate: (text) =>
+    text.search(source) === -1 ? [] : everyMatch(text, source),
 });
 
 const LABEL_VALUE =
@@ -508,7 +514,18 @@ const armorHits = function* armorHits(
   }
 };
 
-const detectorHits = function* detectorHits(text: string): Generator<Hit> {
+const SHORTEST_FINDING = ARMOR_START.length;
+
+const textHits = function* textHits(
+  text: string,
+  budget: { armor: number }
+): Generator<Hit> {
+  if (text.length < SHORTEST_FINDING) {
+    return;
+  }
+
+  yield* armorHits(text, budget);
+
   for (const { kind, locate } of DETECTORS) {
     for (const { offset, text: found } of locate(text)) {
       yield { kind, offset, text: found };
@@ -568,10 +585,8 @@ const credentialFindings = function* credentialFindings(
       return;
     }
 
-    for (const hits of [armorHits(text, budget), detectorHits(text)]) {
-      for (const hit of hits) {
-        yield matchIn(field, hit);
-      }
+    for (const hit of textHits(text, budget)) {
+      yield matchIn(field, hit);
     }
 
     for (const hit of privateJwkTexts(text, budget)) {
@@ -592,11 +607,9 @@ const credentialFindings = function* credentialFindings(
 
     seen.add(text);
 
-    for (const hits of [armorHits(text, budget), detectorHits(text)]) {
-      for (const hit of hits) {
-        if (isNew(hit)) {
-          yield matchIn("body", hit);
-        }
+    for (const hit of textHits(text, budget)) {
+      if (isNew(hit)) {
+        yield matchIn("body", hit);
       }
     }
   };

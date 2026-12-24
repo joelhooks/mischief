@@ -24,7 +24,7 @@ const LEFT = String.raw`(?<![A-Za-z0-9_-])`;
 
 const RIGHT = String.raw`(?![A-Za-z0-9_-])`;
 
-const KEY_BODY = String.raw`(?=\s)(?:\s{0,8}[A-Za-z-]{1,64}:[^\n]{0,512}\n){0,16}(?:\s{0,8}[A-Za-z0-9+/=]){64,16384}\s{0,8}`;
+const KEY_BODY = String.raw`(?=\s)(?:\s{0,8}[A-Za-z-]{1,64}:[^\n]{0,512}\n){0,16}(?<body>(?:\s{0,8}[A-Za-z0-9+/=]){64,16384})\s{0,8}`;
 
 const pattern = (kind: SecretKindValue, source: RegExp): Detector => ({
   kind,
@@ -156,20 +156,24 @@ const INSIDE_ARMOR: KeyBounds = {
 
 const PIECE = /[A-Z]?[a-z]+|[A-Z]+|[0-9]+/gu;
 
+const LONGEST_WORD = 32;
+
 const ESCAPED_SPACE = /\\[nrt]/gu;
 
 const DIGEST = /(?<![A-Za-z0-9])[0-9a-f]{7,128}(?![A-Za-z0-9])/gu;
 
 const encodedRun = (run: string, { pieceLength, solid }: KeyBounds) => {
   let pieces = 0;
-  let longest = 0;
 
   for (const [piece] of run.matchAll(PIECE)) {
     pieces += 1;
-    longest = Math.max(longest, piece.length);
+
+    if (piece.length >= (/[a-z]/u.test(piece) ? LONGEST_WORD : solid)) {
+      return true;
+    }
   }
 
-  return longest >= solid || pieces * pieceLength >= run.length;
+  return pieces * pieceLength >= run.length;
 };
 
 const encodedFragments = (text: string, { starts, window }: KeyBounds) => {
@@ -201,6 +205,18 @@ const holdsKeyMaterial = (source: string, bounds: KeyBounds) => {
   }
 
   return encodedFragments(text, bounds);
+};
+
+const PROSE_PIECE_LENGTH = 3.5;
+
+const parsedKeyBody = (body: string) => {
+  const pieces = [...body.matchAll(PIECE)].length;
+  const encoded = body.replaceAll(/\s+/gu, "").length;
+
+  return (
+    pieces * PROSE_PIECE_LENGTH >= encoded ||
+    holdsKeyMaterial(body, INSIDE_ARMOR)
+  );
 };
 
 const armoredBlocks = (text: string) =>
@@ -403,7 +419,9 @@ const scanArmor = (text: string, budget: { armor: number }) => {
   for (const index of candidates) {
     key.lastIndex = index;
 
-    if (key.test(text)) {
+    const body = key.exec(text)?.groups?.body;
+
+    if (body !== undefined && parsedKeyBody(body)) {
       return "found";
     }
   }

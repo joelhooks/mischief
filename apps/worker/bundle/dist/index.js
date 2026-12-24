@@ -94321,7 +94321,7 @@ var SecretKind = Schema146.Literals([
 ]);
 var LEFT = String.raw`(?<![A-Za-z0-9_-])`;
 var RIGHT = String.raw`(?![A-Za-z0-9_-])`;
-var KEY_BODY = String.raw`(?=\s)(?:\s{0,8}[A-Za-z-]{1,64}:[^\n]{0,512}\n){0,16}(?:\s{0,8}[A-Za-z0-9+/=]){64,16384}\s{0,8}`;
+var KEY_BODY = String.raw`(?=\s)(?:\s{0,8}[A-Za-z-]{1,64}:[^\n]{0,512}\n){0,16}(?<body>(?:\s{0,8}[A-Za-z0-9+/=]){64,16384})\s{0,8}`;
 var pattern = (kind, source) => ({
   kind,
   matches: (text) => source.test(text)
@@ -94397,16 +94397,18 @@ var INSIDE_ARMOR = {
   window: 32
 };
 var PIECE = /[A-Z]?[a-z]+|[A-Z]+|[0-9]+/gu;
+var LONGEST_WORD = 32;
 var ESCAPED_SPACE = /\\[nrt]/gu;
 var DIGEST = /(?<![A-Za-z0-9])[0-9a-f]{7,128}(?![A-Za-z0-9])/gu;
 var encodedRun = (run2, { pieceLength, solid }) => {
   let pieces = 0;
-  let longest = 0;
   for (const [piece] of run2.matchAll(PIECE)) {
     pieces += 1;
-    longest = Math.max(longest, piece.length);
+    if (piece.length >= (/[a-z]/u.test(piece) ? LONGEST_WORD : solid)) {
+      return true;
+    }
   }
-  return longest >= solid || pieces * pieceLength >= run2.length;
+  return pieces * pieceLength >= run2.length;
 };
 var encodedFragments = (text, { starts, window: window2 }) => {
   const recent2 = Array.from({ length: starts }, () => -Infinity);
@@ -94429,6 +94431,12 @@ var holdsKeyMaterial = (source, bounds) => {
     }
   }
   return encodedFragments(text, bounds);
+};
+var PROSE_PIECE_LENGTH = 3.5;
+var parsedKeyBody = (body) => {
+  const pieces = [...body.matchAll(PIECE)].length;
+  const encoded = body.replaceAll(/\s+/gu, "").length;
+  return pieces * PROSE_PIECE_LENGTH >= encoded || holdsKeyMaterial(body, INSIDE_ARMOR);
 };
 var armoredBlocks = (text) => text.split(PRIVATE_BEGIN).slice(1).flatMap((after2) => {
   const end2 = after2.indexOf(ARMOR_END);
@@ -94566,7 +94574,8 @@ var scanArmor = (text, budget) => {
   );
   for (const index3 of candidates) {
     key.lastIndex = index3;
-    if (key.test(text)) {
+    const body = key.exec(text)?.groups?.body;
+    if (body !== void 0 && parsedKeyBody(body)) {
       return "found";
     }
   }

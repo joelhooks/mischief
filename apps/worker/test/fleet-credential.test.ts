@@ -253,6 +253,13 @@ const LEAKS = {
       "",
       ...wrapped(key.body, 64),
     ]),
+  "a prose block before the key block": (key) =>
+    [
+      begin(key.label),
+      "marks the beginning of the private key data and the final line of the same file reads",
+      end(key.label),
+      ...pem(key),
+    ].join("\n"),
   "a header past the parser bound": (key) =>
     around(key, [`Comment: ${"word ".repeat(120)}`, ...wrapped(key.body, 64)]),
   "a long indent": (key) =>
@@ -278,6 +285,7 @@ const LEAKS = {
       key,
       wrapped(key.body, 8).map((piece) => `"${piece}",`)
     ),
+  "four-character lines": (key) => around(key, wrapped(key.body, 4)),
   "escaped newlines": (key) => pem(key).join("\\n"),
   "numbered lines": (key) =>
     around(
@@ -292,6 +300,8 @@ const LEAKS = {
       "and then the second half of the same key",
       key.body.slice(key.body.length / 2),
     ]),
+  "spaces between its characters": (key) =>
+    around(key, [wrapped(key.body, 1).join(" ")]),
   "the body in an earlier field than its markers": ({ body, label }) => ({
     body,
     footer: end(label),
@@ -326,9 +336,25 @@ it.prop(
       );
     }
 
-    expect(refusalOf(LEAKS["plain lines"](key))).toBe(CREDENTIAL);
+    for (const leak of [
+      "CRLF lines",
+      "a header block",
+      "a prose block before the key block",
+      "an indent",
+      "four-character lines",
+      "plain lines",
+      "spaces between its characters",
+    ] as const) {
+      expect(refusalOf(LEAKS[leak](key)), leak).toBe(CREDENTIAL);
+    }
   }
 );
+
+it("refuses a repeated character spaced out between matching markers", () => {
+  expect(refusalOf(around({ label: PRIVATE }, ["A ".repeat(64)]))).toBe(
+    CREDENTIAL
+  );
+});
 
 it("refuses short and hex-encoded bodies between a BEGIN and its END", () => {
   for (const body of [
@@ -347,6 +373,14 @@ it.each([
   [
     "a sentence naming both markers",
     `Refuse text with ${begin(PRIVATE)} and ${end(PRIVATE)} lines in it.`,
+  ],
+  [
+    "unpunctuated prose that parses as a key body",
+    `In a PEM file, ${begin(PRIVATE)} marks the beginning of the private key data and the final line of the same file reads ${end(PRIVATE)}.`,
+  ],
+  [
+    "a 20-letter word between the markers",
+    `The guide mentions ${begin(PRIVATE)} in its internationalization notes alongside ${end(PRIVATE)}.`,
   ],
   [
     "a grep pattern",
@@ -399,6 +433,14 @@ const hostile = (unit: string, count = 1) => {
 
 it.each([
   ["words that almost look encoded", hostile("someWordsJoinHere ", 80)],
+  [
+    "prose blocks that parse as keys",
+    encode(
+      `${begin(PRIVATE)} ${"plain words go here ".repeat(610)} ${end(PRIVATE)} `.repeat(
+        80
+      )
+    ),
+  ],
   ["END markers", encode(`${end(PRIVATE)} `.repeat(39_000))],
   ["digests", hostile(`${digest} `, 80)],
   ["escapes", hostile("\\", 80)],

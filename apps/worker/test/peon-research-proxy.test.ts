@@ -364,8 +364,12 @@ it.effect("the proxy logs exactly the run ids Mischief accepts", () =>
       .split("\n")
       .filter((line) => line.startsWith("RUN = "));
 
-    const unanchored = String(schema.pattern).slice("^".length, -"$".length);
+    const [opening, pattern, closing] = assignments.join("\n").split("'");
 
-    expect(assignments).toEqual([`RUN = re.compile(r'${unanchored}')`]);
+    expect([opening, `^${pattern}$`, closing]).toEqual([
+      "RUN = re.compile(r",
+      schema.pattern,
+      ")",
+    ]);
   }).pipe(Effect.provide(NodeServices.layer))
 );

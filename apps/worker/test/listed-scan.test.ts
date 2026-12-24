@@ -1,14 +1,16 @@
 import { NodeServices } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Layer, Logger, Schedule, Schema } from "effect";
+import { Cause, Effect, Layer, Logger, Schedule, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { MAX_FLEET_BODY_BYTES } from "../src/fleet-body.js";
 import { credentialMatches } from "../src/fleet-credential.js";
-import { LISTED_MATCHES, listedScan } from "../src/listed-scan.js";
+import { listedScan } from "../src/listed-scan.js";
+import type { AskForHashes } from "../src/listed-scan.js";
+import { LISTED_MATCHES, matchDigest, matchHasher } from "../src/match-hash.js";
 import { madeUp, samples } from "./credential-samples.js";
 import { fixtureBundle } from "./fixture-bundle.js";
-import { bearer, postStored, prepare, start } from "./workerd.js";
+import { bearer, postAs, postStored, prepare, start } from "./workerd.js";
 import type { Workerd } from "./workerd.js";
 
 const PREFIX = "Listed submission scan ";
@@ -17,10 +19,12 @@ const Line = Schema.fromJsonString(
   Schema.Struct({
     bytes: Schema.Int,
     capability: Schema.String,
+    hashKey: Schema.optionalKey(Schema.String),
     matches: Schema.optionalKey(
       Schema.Array(
         Schema.Struct({
           field: Schema.String,
+          hash: Schema.optionalKey(Schema.String),
           kind: Schema.String,
           offset: Schema.optionalKey(Schema.Int),
         })
@@ -62,11 +66,12 @@ const withoutTimes = (body: string) => body.replaceAll(/\d{13}/gu, "at");
 const scanned = (
   scan: typeof credentialMatches,
   body: string,
-  mode: string | undefined = "log"
+  mode: string | undefined = "log",
+  ask: AskForHashes = matchHasher()
 ) => {
   const output: string[] = [];
 
-  return listedScan(scan)(mode, submission(body)).pipe(
+  return listedScan(scan)(mode, submission(body), ask).pipe(
     Effect.provide(capturing(output)),
     Effect.map(() => output.join(""))
   );
@@ -132,9 +137,9 @@ describe("the matches a scan collects", () => {
   });
 });
 
-describe("the listed scan", () => {
-  const matching = JSON.stringify({ docs: { notes: samples[5].brief } });
+const matching = JSON.stringify({ docs: { notes: samples[5].brief } });
 
+describe("the listed scan", () => {
   it.live.each(["off", undefined, "", "refuse"])(
     "never calls the scanner when the setting is %s",
     (mode) =>
@@ -147,9 +152,11 @@ describe("the listed scan", () => {
           return credentialMatches(body, listed);
         };
 
-        const silent = yield* listedScan(spy)(mode, submission(matching)).pipe(
-          Effect.andThen(Effect.sync(() => calls))
-        );
+        const silent = yield* listedScan(spy)(
+          mode,
+          submission(matching),
+          matchHasher()
+        ).pipe(Effect.andThen(Effect.sync(() => calls)));
 
         expect(silent).toBe(0);
         yield* scanned(spy, matching);
@@ -208,6 +215,114 @@ describe("the listed scan", () => {
   it.live("writes nothing for a clean submission", () =>
     Effect.gen(function* clean() {
       expect(yield* scanned(credentialMatches, '{"docs":{}}')).toBe("");
+    })
+  );
+});
+
+describe("the hashes on the line", () => {
+  const body = JSON.stringify({ docs: samples.map(({ brief }) => brief) });
+
+  const digests = Effect.all(
+    samples.map(({ kind, secret }) => matchDigest(kind, secret))
+  );
+
+  it.live("hold per text, and key markers have none", () =>
+    Effect.gen(function* hashed() {
+      const asked: (readonly string[])[] = [];
+      const hasher = matchHasher();
+
+      const ask: AskForHashes = (sent) => {
+        asked.push(sent);
+
+        return hasher(sent);
+      };
+
+      const [first] = linesIn(
+        yield* scanned(credentialMatches, body, "log", ask)
+      );
+
+      const [second] = linesIn(
+        yield* scanned(
+          credentialMatches,
+          JSON.stringify({
+            docs: samples.map(({ brief }) => `Again: ${brief}`),
+          }),
+          "log",
+          ask
+        )
+      );
+
+      const hashOf = (line: typeof first) =>
+        Object.fromEntries(
+          line?.matches?.map(({ hash, kind }) => [kind, hash]) ?? []
+        );
+
+      expect(first?.hashKey).toMatch(/^[0-9a-f]{8}$/u);
+      expect(second?.hashKey).toBe(first?.hashKey);
+      expect(hashOf(second)).toEqual(hashOf(first));
+      expect(hashOf(first)["key-markers"]).toBeUndefined();
+      expect(Object.values(hashOf(first)).filter(Boolean)).toHaveLength(
+        samples.length - 1
+      );
+      expect(
+        asked.flat().every((digest) => /^[0-9a-f]{64}$/u.test(digest))
+      ).toBe(true);
+    })
+  );
+
+  it.live("never show the plain digest, whatever the Postbox does", () =>
+    Effect.gen(function* plain() {
+      const secrets = yield* digests;
+
+      const outcomes: readonly AskForHashes[] = [
+        matchHasher(),
+        (sent) => Effect.die(new Error(`could not hash ${sent.join(" ")}`)),
+        (sent) => Effect.fail(new Cause.UnknownError(sent, sent.join(" "))),
+        (sent) => Effect.succeed({ ok: false, reason: sent.join(" ") }),
+      ];
+
+      for (const [index, ask] of outcomes.entries()) {
+        const output = yield* scanned(credentialMatches, body, "log", ask);
+
+        expect(linesIn(output)).toHaveLength(1);
+        expect(linesIn(output)[0]?.hashKey === undefined).toBe(index > 0);
+
+        for (const digest of secrets) {
+          expect(output).not.toContain(digest.slice(0, 8));
+        }
+      }
+    })
+  );
+
+  it.live("are left out when the Postbox is silent for 2 seconds", () =>
+    Effect.gen(function* silent() {
+      const started = performance.now();
+
+      const [line] = linesIn(
+        yield* scanned(credentialMatches, matching, "log", () => Effect.never)
+      );
+
+      expect(line).toMatchObject({ outcome: "complete", total: 1 });
+      expect(line?.hashKey).toBeUndefined();
+      expect(line?.scanMsAtMost).toBeLessThan(1500);
+      expect(performance.now() - started).toBeLessThan(4000);
+    })
+  );
+
+  it.live("aren't asked for when only key markers matched", () =>
+    Effect.gen(function* markers() {
+      const marked = samples.find(({ kind }) => kind === "key-markers");
+
+      const output = yield* scanned(
+        credentialMatches,
+        JSON.stringify({ docs: { notes: marked?.brief } }),
+        "log",
+        () => Effect.die("the Postbox must not be asked")
+      );
+
+      expect(linesIn(output)).toMatchObject([
+        { matches: [{ kind: "key-markers" }], total: 1 },
+      ]);
     })
   );
 });
@@ -286,6 +401,7 @@ it.live(
   () =>
     Effect.gen(function* logged() {
       const log = yield* host("log");
+      const labels = new Set<string | undefined>();
 
       for (const [index, { brief, kind, secret }] of samples.entries()) {
         const runId = `listed-${index}`;
@@ -313,7 +429,12 @@ it.live(
           expect.objectContaining({ field: "doc", kind })
         );
 
+        if (kind !== "key-markers") {
+          labels.add(lines[index]?.hashKey);
+        }
+
         for (const hidden of [
+          yield* matchDigest(kind, secret),
           secret,
           secret.slice(4, 16),
           brief,
@@ -323,6 +444,8 @@ it.live(
           expect(log.output(), kind).not.toContain(hidden);
         }
       }
+
+      expect([...labels]).toEqual([expect.stringMatching(/^[0-9a-f]{8}$/u)]);
     }).pipe(Effect.scoped, Effect.provide(services)),
   60_000
 );
@@ -406,26 +529,86 @@ it.live(
   60_000
 );
 
-it.live("a scanner that throws changes nothing for the caller", () =>
-  Effect.gen(function* broken() {
-    const { output, world } = yield* host(
-      "log",
-      yield* fixtureBundle("listed-throw-worker.ts")
-    );
+it.live(
+  "a scanner that throws changes nothing for the caller",
+  () =>
+    Effect.gen(function* broken() {
+      const { output, world } = yield* host(
+        "log",
+        yield* fixtureBundle("listed-throw-worker.ts")
+      );
 
-    const docs = { notes: samples[5].brief };
+      const docs = { notes: samples[5].brief };
 
-    const stored = yield* postStored(world, "submitPlan", {
-      docs,
-      plan,
-      runId: "broken-scan",
-    });
+      const stored = yield* postStored(world, "submitPlan", {
+        docs,
+        plan,
+        runId: "broken-scan",
+      });
 
-    expect(stored).toMatchObject({ body: { docs }, status: 200 });
-    expect(yield* settledLines(output, 1)).toMatchObject([
-      { outcome: "failed", total: 0 },
-    ]);
-    expect(output()).not.toContain("the scanner broke");
-    expect(output()).not.toContain(samples[5].secret);
-  }).pipe(Effect.scoped, Effect.provide(services))
+      expect(stored).toMatchObject({ body: { docs }, status: 200 });
+      expect(yield* settledLines(output, 1)).toMatchObject([
+        { outcome: "failed", total: 0 },
+      ]);
+      expect(output()).not.toContain("the scanner broke");
+      expect(output()).not.toContain(samples[5].secret);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  60_000
+);
+
+it.live(
+  "the line goes out without hashes when the Postbox throws or hangs",
+  () =>
+    Effect.gen(function* unanswered() {
+      const { output, world } = yield* host(
+        "log",
+        yield* fixtureBundle("match-hash-worker.ts")
+      );
+
+      for (const [index, mode] of ["throws", "hangs", "works"].entries()) {
+        yield* postAs(world, `test/${mode}`, [], "");
+
+        const stored = yield* postStored(world, "submitPlan", {
+          docs: { notes: samples[5].brief },
+          plan,
+          runId: mode,
+        });
+
+        expect(stored.status).toBe(200);
+
+        const lines = yield* settledLines(output, index + 1);
+
+        expect(lines[index]).toMatchObject({ outcome: "complete", total: 1 });
+        expect(lines[index]?.hashKey !== undefined).toBe(mode === "works");
+      }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  60_000
+);
+
+it.live(
+  "no signed route reaches the Postbox hash method",
+  () =>
+    Effect.gen(function* unreachable() {
+      const { world } = yield* host("log");
+
+      const digests = [yield* matchDigest("github-token", samples[5].secret)];
+
+      const missing = yield* sendText(world, "noSuchThing", "[]");
+
+      for (const route of [
+        "matchHashes",
+        "hashMatches",
+        "postbox/matchHashes",
+        "Postbox/matchHashes",
+        "mischief/worker/matchHashes",
+      ]) {
+        const answer = yield* sendText(world, route, JSON.stringify(digests));
+
+        expect(answer.status, route).toBe(missing.status);
+        expect(answer.status, route).toBeGreaterThanOrEqual(400);
+        expect(answer.body, route).not.toContain("hashKey");
+        expect(answer.body, route).not.toContain(digests[0]);
+      }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  60_000
 );

@@ -644,7 +644,16 @@ export const workerHandler = (scan: typeof credentialMatches) => {
       } finally {
         if (listed !== undefined) {
           await background(
-            Effect.runPromise(scanListed(env.MISCHIEF_LISTED_SCAN, listed))
+            Effect.runPromise(
+              scanListed(env.MISCHIEF_LISTED_SCAN, listed, (digests) =>
+                Effect.tryPromise(
+                  async () =>
+                    await env.POSTBOX.getByName(POSTBOX_NAME).matchHashes(
+                      digests
+                    )
+                )
+              )
+            )
           );
         }
       }

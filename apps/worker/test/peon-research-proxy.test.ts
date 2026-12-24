@@ -1,5 +1,7 @@
+import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { Effect, Schema } from "effect";
+import { RunReportSchema } from "@mischief/core";
+import { Effect, FileSystem, Path, Schema } from "effect";
 import { vi } from "vitest";
 
 import { peonResearch } from "../src/peon-research.js";
@@ -343,4 +345,27 @@ it.effect.each([
         );
       }
     })
+);
+
+it.effect("the proxy logs exactly the run ids Mischief accepts", () =>
+  Effect.gen(function* runIdPattern() {
+    const fs = yield* FileSystem.FileSystem;
+    const files = yield* Path.Path;
+
+    const source = yield* fs.readFileString(
+      files.resolve(import.meta.dirname, "../../research-egress/proxy.py")
+    );
+
+    const { schema } = Schema.toJsonSchemaDocument(
+      RunReportSchema.fields.runId
+    );
+
+    const assignments = source
+      .split("\n")
+      .filter((line) => line.startsWith("RUN = "));
+
+    const unanchored = String(schema.pattern).slice("^".length, -"$".length);
+
+    expect(assignments).toEqual([`RUN = re.compile(r'${unanchored}')`]);
+  }).pipe(Effect.provide(NodeServices.layer))
 );

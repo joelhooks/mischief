@@ -94324,7 +94324,11 @@ var RIGHT = String.raw`(?![A-Za-z0-9_-])`;
 var KEY_BODY = String.raw`(?=\s)(?:\s{0,8}[A-Za-z-]{1,64}:[^\n]{0,512}\n){0,16}(?<body>(?:\s{0,8}[A-Za-z0-9+/=]){64,16384})\s{0,8}`;
 var pattern = (kind, source) => ({
   kind,
-  matches: (text) => source.test(text)
+  locate: function* locate(text) {
+    for (const { 0: found, index: index3 } of text.matchAll(source)) {
+      yield { offset: index3, text: found };
+    }
+  }
 });
 var LABEL_VALUE = /(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9]*[_-])?(?:token|password|passwd|passphrase|secret|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[:=]\s*["']?(?<value>[A-Za-z0-9+/=_.~-]+)/giu;
 var IDENTIFIER_FORMS = [
@@ -94347,28 +94351,43 @@ var shannon = (value) => {
 };
 var ENTROPY_FLOOR = 3.5;
 var highEntropy = (value) => value.length >= 20 && /[0-9]/u.test(value) && /[A-Za-z]/u.test(value) && shannon(value) >= ENTROPY_FLOOR;
-var labelled = (text) => Arr2.some([...text.matchAll(LABEL_VALUE)], (found) => {
-  const value = found.groups?.value ?? "";
-  return highEntropy(value) && !identifierLike(value);
-});
+var labelled = function* labelled2(text) {
+  for (const found of text.matchAll(LABEL_VALUE)) {
+    const value = found.groups?.value ?? "";
+    if (highEntropy(value) && !identifierLike(value)) {
+      yield {
+        offset: found.index + found[0].length - value.length,
+        text: value
+      };
+    }
+  }
+};
 var SK_KEY = new RegExp(
   String.raw`${LEFT}sk-(?<tail>[A-Za-z0-9_-]{20,})${RIGHT}`,
   "gu"
 );
 var SK_PREFIX = /^or-v\d+-(?<rest>[A-Za-z0-9_-]+)$/u;
 var mixedCase = (tail) => /[a-z]/u.test(tail) && /[A-Z]/u.test(tail) && /[0-9]/u.test(tail);
-var skKey = (text) => Arr2.some([...text.matchAll(SK_KEY)], (found) => {
-  const tail = found.groups?.tail ?? "";
-  const rest = SK_PREFIX.exec(tail)?.groups?.rest;
-  return rest === void 0 ? mixedCase(tail) : highEntropy(rest);
-});
+var skKey = function* skKey2(text) {
+  for (const found of text.matchAll(SK_KEY)) {
+    const tail = found.groups?.tail ?? "";
+    const rest = SK_PREFIX.exec(tail)?.groups?.rest;
+    if (rest === void 0 ? mixedCase(tail) : highEntropy(rest)) {
+      yield { offset: found.index, text: found[0] };
+    }
+  }
+};
 var JWK_OBJECT = /\{[^{}]*\}/gu;
 var JWK_KTY = /\\?"kty\\?"\s*:/u;
-var JWK_D = /\\?"d\\?"\s*:\s*\\?"[A-Za-z0-9_-]{16,}\\?"/u;
-var jwkPrivate = (text) => Arr2.some(
-  [...text.matchAll(JWK_OBJECT)],
-  ([object2]) => JWK_KTY.test(object2) && JWK_D.test(object2)
-);
+var JWK_D = /\\?"d\\?"\s*:\s*\\?"(?<secret>[A-Za-z0-9_-]{16,})\\?"/u;
+var jwkPrivate = function* jwkPrivate2(text) {
+  for (const { 0: object2, index: index3 } of text.matchAll(JWK_OBJECT)) {
+    const secret = JWK_KTY.test(object2) ? JWK_D.exec(object2)?.groups?.secret : void 0;
+    if (secret !== void 0) {
+      yield { offset: index3, text: secret };
+    }
+  }
+};
 var ARMOR = "-".repeat(5);
 var PRIVATE_KEY = ["PRIVATE", "KEY"].join(" ");
 var ARMOR_LABEL = String.raw`(?<label>(?=[A-Z0-9 ]{1,64}${ARMOR})[A-Z0-9 ]{0,53}${PRIVATE_KEY}(?: BLOCK){0,1})`;
@@ -94378,6 +94397,10 @@ var PRIVATE_ARMOR = String.raw`[A-Z0-9 ]{0,53}${PRIVATE_KEY}(?: BLOCK){0,1}${ARM
 var ARMOR_END = `${ARMOR}END `;
 var PRIVATE_BEGIN = new RegExp(`${ARMOR_START}${PRIVATE_ARMOR}`, "u");
 var PRIVATE_END = new RegExp(`${ARMOR_END}${PRIVATE_ARMOR}`, "u");
+var PRIVATE_MARKER = new RegExp(
+  `${ARMOR}(?:BEGIN|END) ${PRIVATE_ARMOR}`,
+  "u"
+);
 var MAX_ARMOR_CANDIDATES = 256;
 var NEAR_MARKER = 512;
 var ANYWHERE = {
@@ -94448,65 +94471,73 @@ var besideMarkers = (text) => [
 ];
 var markedKeyMaterial = (text) => text.includes(ARMOR_START) && text.includes(ARMOR_END) ? holdsKeyMaterial(text, ANYWHERE) || armoredBlocks(text).some((block) => holdsKeyMaterial(block, INSIDE_ARMOR)) : besideMarkers(text).some((near) => holdsKeyMaterial(near, ANYWHERE));
 var DETECTORS = [
-  { kind: "jwk-private-key", matches: jwkPrivate },
-  { kind: "openai-style-key", matches: skKey },
+  { kind: "jwk-private-key", locate: jwkPrivate },
+  { kind: "openai-style-key", locate: skKey },
   pattern(
     "github-token",
     new RegExp(
       String.raw`${LEFT}(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,})${RIGHT}`,
-      "u"
+      "gu"
     )
   ),
   pattern(
     "slack-token",
-    new RegExp(String.raw`${LEFT}xox[abp]-[0-9]{6,}-[A-Za-z0-9-]{10,}`, "u")
+    new RegExp(String.raw`${LEFT}xox[abp]-[0-9]{6,}-[A-Za-z0-9-]{10,}`, "gu")
   ),
   pattern(
     "slack-webhook",
-    /https:\/\/hooks\.slack\.com\/(?:services|workflows|triggers)\/T[A-Z0-9]{6,}\/[A-Za-z0-9/_-]{16,}/u
+    /https:\/\/hooks\.slack\.com\/(?:services|workflows|triggers)\/T[A-Z0-9]{6,}\/[A-Za-z0-9/_-]{16,}/gu
   ),
   pattern(
     "aws-access-key",
-    /(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])/u
+    /(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])/gu
   ),
   pattern(
     "stripe-live-key",
-    new RegExp(String.raw`${LEFT}(?:sk|rk)_live_[A-Za-z0-9]{16,}`, "u")
+    new RegExp(String.raw`${LEFT}(?:sk|rk)_live_[A-Za-z0-9]{16,}`, "gu")
   ),
-  { kind: "labelled-secret", matches: labelled }
+  { kind: "labelled-secret", locate: labelled }
 ];
-var isPrivateJwk = Schema146.is(
-  Schema146.Union([
-    Schema146.Struct({
-      d: Schema146.String,
-      e: Schema146.String,
-      kty: Schema146.Literal("RSA"),
-      n: Schema146.String
-    }),
-    Schema146.Struct({
-      crv: Schema146.String,
-      d: Schema146.String,
-      kty: Schema146.Literals(["EC", "OKP"]),
-      x: Schema146.String
-    }),
-    Schema146.Struct({ k: Schema146.String, kty: Schema146.Literal("oct") })
-  ])
-);
-var containsPrivateJwk = (value) => {
-  if (Array.isArray(value)) {
-    return value.some(containsPrivateJwk);
+var PrivateJwkSchema = Schema146.Union([
+  Schema146.Struct({
+    d: Schema146.String,
+    e: Schema146.String,
+    kty: Schema146.Literal("RSA"),
+    n: Schema146.String
+  }),
+  Schema146.Struct({
+    crv: Schema146.String,
+    d: Schema146.String,
+    kty: Schema146.Literals(["EC", "OKP"]),
+    x: Schema146.String
+  }),
+  Schema146.Struct({ k: Schema146.String, kty: Schema146.Literal("oct") })
+]);
+var isPrivateJwk = Schema146.is(PrivateJwkSchema);
+var jwkSecret = (jwk) => jwk.kty === "oct" ? jwk.k : jwk.d;
+var jwkSecrets = function* jwkSecrets2(value) {
+  if (Arr2.isArray(value)) {
+    for (const child of value) {
+      yield* jwkSecrets2(child);
+    }
+    return;
   }
   if (Predicate14.isNull(value) || Predicate14.isString(value) || Predicate14.isNumber(value) || Predicate14.isBoolean(value)) {
-    return false;
+    return;
   }
-  return isPrivateJwk(value) || Object.values(value).some(containsPrivateJwk);
+  if (isPrivateJwk(value)) {
+    yield jwkSecret(value);
+  }
+  for (const child of Object.values(value)) {
+    yield* jwkSecrets2(child);
+  }
 };
 var decodeJsonText = Schema146.decodeOption(Schema146.fromJsonString(Schema146.Json));
 var MAX_SPAN = 262144;
 var MAX_DEPTH = 128;
 var MAX_SUBMISSION_SCAN = 1048576;
 var SCAN_LIMIT = "limit";
-var KEY_MARKERS = "markers";
+var KEY_MARKERS = "key-markers";
 var quotedEnd = (text, start, stop2) => {
   let cursor = start;
   while (cursor < stop2) {
@@ -94538,7 +94569,7 @@ var objectEnd = (text, start, stop2) => {
   }
   return stop2 < text.length ? SCAN_LIMIT : null;
 };
-var scanPrivateJwkText = (text, budget) => {
+var privateJwkTexts = function* privateJwkTexts2(text, budget) {
   for (const { index: index3 } of text.matchAll(/\{\s*"/gu)) {
     const stop2 = Math.min(
       text.length,
@@ -94547,117 +94578,177 @@ var scanPrivateJwkText = (text, budget) => {
     );
     const end2 = objectEnd(text, index3, stop2);
     if (end2 === SCAN_LIMIT) {
-      return SCAN_LIMIT;
+      yield SCAN_LIMIT;
+      return;
     }
     budget.remaining -= (end2 ?? stop2) - index3;
-    if (end2 !== null && Option76.exists(decodeJsonText(text.slice(index3, end2)), containsPrivateJwk)) {
-      return "found";
+    const parsed = end2 === null ? Option76.none() : decodeJsonText(text.slice(index3, end2));
+    if (Option76.isSome(parsed)) {
+      for (const secret of jwkSecrets(parsed.value)) {
+        yield { kind: "jwk-private-key", offset: index3, text: secret };
+      }
     }
   }
-  return "clean";
 };
-var scanArmor = (text, budget) => {
+var armorHits = function* armorHits2(text, budget) {
   const candidates = [];
   for (const { index: index3 } of text.matchAll(new RegExp(ARMOR_START, "gu"))) {
     budget.armor -= 1;
     if (budget.armor < 0) {
-      return KEY_MARKERS;
+      yield { kind: KEY_MARKERS, offset: index3 };
+      return;
     }
     candidates.push(index3);
   }
   if (!text.includes(`${PRIVATE_KEY}${ARMOR}`) && !text.includes(`${PRIVATE_KEY} BLOCK${ARMOR}`)) {
-    return "clean";
+    return;
   }
   const key = new RegExp(
     String.raw`${ARMOR_HEADER}${KEY_BODY}${ARMOR_END}\k<label>${ARMOR}`,
     "uy"
   );
+  let parsed = false;
   for (const index3 of candidates) {
     key.lastIndex = index3;
-    const body = key.exec(text)?.groups?.body;
+    const { body, label } = key.exec(text)?.groups ?? {};
     if (body !== void 0 && parsedKeyBody(body)) {
-      return "found";
+      parsed = true;
+      yield {
+        kind: label?.startsWith("OPENSSH ") === true ? "openssh-private-key" : "pem-private-key",
+        offset: index3,
+        text: body.replaceAll(/\s+/gu, "")
+      };
     }
   }
-  return markedKeyMaterial(text) ? KEY_MARKERS : "clean";
+  if (!parsed && markedKeyMaterial(text)) {
+    yield { kind: KEY_MARKERS, offset: text.search(PRIVATE_MARKER) };
+  }
 };
-var credentialScan = () => {
+var detectorHits = function* detectorHits2(text) {
+  for (const { kind, locate } of DETECTORS) {
+    for (const { offset, text: found } of locate(text)) {
+      yield { kind, offset, text: found };
+    }
+  }
+};
+var ROOT_FIELDS = /* @__PURE__ */ new Map([
+  ["docs", "doc"],
+  ["event", "event"],
+  ["plan", "brief"]
+]);
+var identityOf = ({ kind, text }) => `${kind} ${text ?? ""}`;
+var isParsedKey = ({ kind }) => kind === "pem-private-key" || kind === "openssh-private-key";
+var credentialFindings = function* credentialFindings2(submission2, body) {
   const budget = {
     armor: MAX_ARMOR_CANDIDATES,
     remaining: MAX_SUBMISSION_SCAN
   };
   const seen = /* @__PURE__ */ new Set();
-  const scanText = (text, decoded) => {
+  const reported = /* @__PURE__ */ new Set();
+  const matchIn = (field, hit) => {
+    reported.add(identityOf(hit));
+    if (isParsedKey(hit)) {
+      reported.add(identityOf({ kind: KEY_MARKERS }));
+    }
+    return { ...hit, field };
+  };
+  const isNew = (hit) => !reported.has(identityOf(hit));
+  const decodedFindings = function* decodedFindings2(text, field) {
     if (seen.has(text)) {
-      return "clean";
+      return;
     }
     seen.add(text);
-    budget.remaining -= decoded ? text.length : 0;
+    budget.remaining -= text.length;
     if (budget.remaining < 0) {
-      return SCAN_LIMIT;
+      yield SCAN_LIMIT;
+      return;
     }
-    const armor = scanArmor(text, budget);
-    if (armor !== "clean") {
-      return armor;
-    }
-    if (DETECTORS.some(({ matches }) => matches(text))) {
-      return "found";
-    }
-    return decoded ? scanPrivateJwkText(text, budget) : "clean";
-  };
-  const scanRecord = (record) => {
-    const pending = [record];
-    while (pending.length > 0) {
-      budget.remaining -= 1;
-      if (budget.remaining < 0) {
-        return SCAN_LIMIT;
+    for (const hits of [armorHits(text, budget), detectorHits(text)]) {
+      for (const hit of hits) {
+        yield matchIn(field, hit);
       }
-      const value = pending.pop();
-      if (Predicate14.isString(value)) {
-        const finding = scanText(value, true);
-        if (finding !== "clean") {
-          return finding;
-        }
-      } else if (Arr2.isArray(value)) {
-        for (const child of value) {
-          pending.push(child);
-        }
-      } else if (value !== void 0 && !Predicate14.isNull(value) && !Predicate14.isBoolean(value) && !Predicate14.isNumber(value)) {
-        if (isPrivateJwk(value)) {
-          return "found";
-        }
-        for (const [key, child] of Object.entries(value)) {
-          pending.push(key, child);
+    }
+    for (const hit of privateJwkTexts(text, budget)) {
+      if (hit === SCAN_LIMIT) {
+        yield hit;
+      } else if (isNew(hit)) {
+        yield matchIn(field, hit);
+      }
+    }
+  };
+  const jsonTextFindings = function* jsonTextFindings2(text) {
+    if (seen.has(text)) {
+      return;
+    }
+    seen.add(text);
+    for (const hits of [armorHits(text, budget), detectorHits(text)]) {
+      for (const hit of hits) {
+        if (isNew(hit)) {
+          yield matchIn("body", hit);
         }
       }
     }
-    return "clean";
   };
-  return { scanRecord, scanText };
+  const pending = [
+    { field: "other", value: submission2 }
+  ];
+  while (pending.length > 0) {
+    budget.remaining -= 1;
+    if (budget.remaining < 0) {
+      yield SCAN_LIMIT;
+      return;
+    }
+    const next = pending.pop();
+    if (next === void 0) {
+      return;
+    }
+    const { field, value } = next;
+    if (Predicate14.isString(value)) {
+      yield* decodedFindings(value, field);
+    } else if (Arr2.isArray(value)) {
+      for (const child of value) {
+        pending.push({ field, value: child });
+      }
+    } else if (!Predicate14.isNull(value) && !Predicate14.isBoolean(value) && !Predicate14.isNumber(value)) {
+      if (isPrivateJwk(value)) {
+        yield matchIn(field, {
+          kind: "jwk-private-key",
+          text: jwkSecret(value)
+        });
+      }
+      for (const [key, child] of Object.entries(value)) {
+        const childField = value === submission2 ? ROOT_FIELDS.get(key) ?? "other" : field;
+        pending.push(
+          { field: childField, value: key },
+          { field: childField, value: child }
+        );
+      }
+    }
+  }
+  yield* jsonTextFindings(body);
+  yield* jsonTextFindings(JSON.stringify(submission2));
 };
-var SubmissionJson = Schema146.fromJsonString(Schema146.JsonObject);
+var decodeSubmission = Schema146.decodeOption(
+  Schema146.fromJsonString(Schema146.JsonObject)
+);
 var CREDENTIAL_REFUSAL = "this brief carries a credential; pass its secret-store name instead";
 var FLEET_SCAN_LIMIT = "This submission could not be checked for credentials. Send a smaller JSON object and retry.";
 var FLEET_KEY_MARKERS = "This submission could not be checked for credentials because it has private-key BEGIN or END markers near text that could be a key, or has too many markers to check. If it holds a key, pass the key's secret-store name instead. If it only mentions markers, write them without their dashes and retry.";
-var REFUSALS = {
-  clean: null,
-  found: CREDENTIAL_REFUSAL,
-  limit: FLEET_SCAN_LIMIT,
-  markers: FLEET_KEY_MARKERS
+var refusalFor2 = (finding) => {
+  if (finding === SCAN_LIMIT) {
+    return FLEET_SCAN_LIMIT;
+  }
+  return finding.kind === KEY_MARKERS ? FLEET_KEY_MARKERS : CREDENTIAL_REFUSAL;
 };
 var fleetScanUnfinished = (refusal3) => refusal3 === FLEET_SCAN_LIMIT || refusal3 === FLEET_KEY_MARKERS;
 var fleetCredentialRefusal = (body) => {
   try {
-    const parsed = Schema146.decodeOption(SubmissionJson)(body);
-    if (Option76.isNone(parsed)) {
+    const submission2 = decodeSubmission(body);
+    if (Option76.isNone(submission2)) {
       return "This submission could not be checked for credentials. Send a valid JSON object and retry.";
     }
-    const { scanRecord, scanText } = credentialScan();
-    const finding = scanRecord(parsed.value);
-    if (finding !== "clean") {
-      return REFUSALS[finding];
-    }
-    return REFUSALS[scanText(body, false)] ?? REFUSALS[scanText(JSON.stringify(parsed.value), false)];
+    const first = credentialFindings(submission2.value, body).next();
+    return first.done === true ? null : refusalFor2(first.value);
   } catch {
     return FLEET_SCAN_LIMIT;
   }

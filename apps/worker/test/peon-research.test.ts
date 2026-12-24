@@ -21,6 +21,7 @@ import { vi } from "vitest";
 
 import { BODY_LIMIT, TEXT_LIMIT } from "../src/peon-research-http.js";
 import { peonResearch } from "../src/peon-research.js";
+import submission from "./fixtures/research-submission.json" with { type: "json" };
 
 const BRAVE_KEY = "fixture-brave-credential";
 
@@ -849,6 +850,29 @@ const gatePlan = (tools: string[]) => ({
   },
 });
 
+const researchHost = (
+  dir: string,
+  config: GatewayConfig,
+  fetcher: typeof fetch
+) =>
+  RunHost.make.pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Drive.inline,
+        Judge.unwired,
+        Mail.unwired,
+        RunStore.memory,
+        webCrypto,
+        Layer.succeed(Operator, Operator.of({ notify: () => Effect.void })),
+        piThinker({
+          ...gatewayThinkerOptions(nodeSqliteStorageFor(dir), config),
+          research: toolsFor(fetcher),
+        })
+      )
+    ),
+    Effect.provideService(RedriveAttempts, Number.MAX_SAFE_INTEGER)
+  );
+
 it.effect(
   "attached docs withhold research at every step and keep the no-grant model prompts",
   () =>
@@ -885,23 +909,7 @@ it.effect(
         },
       };
 
-      const host = yield* RunHost.make.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            Drive.inline,
-            Judge.unwired,
-            Mail.unwired,
-            RunStore.memory,
-            webCrypto,
-            Layer.succeed(Operator, Operator.of({ notify: () => Effect.void })),
-            piThinker({
-              ...gatewayThinkerOptions(nodeSqliteStorageFor(dir), config),
-              research: toolsFor(fetcher),
-            })
-          )
-        ),
-        Effect.provideService(RedriveAttempts, Number.MAX_SAFE_INTEGER)
-      );
+      const host = yield* researchHost(dir, config, fetcher);
 
       const granted = gatePlan(["web_search"]);
       const enabled = yield* host.submit("granted", granted);
@@ -923,7 +931,12 @@ it.effect(
         expect(request.tools ?? []).toEqual([]);
       }
 
-      for (const name of ["input", "brief-notes", "peon-frozen"]) {
+      for (const name of [
+        "input",
+        "brief-notes",
+        "peon-frozen",
+        "peon-input",
+      ]) {
         const runId = `attached-${name}`;
 
         const submitted = yield* host.submit(runId, granted, {
@@ -950,7 +963,7 @@ it.effect(
         }
       }
 
-      expect(sent).toHaveLength(10);
+      expect(sent).toHaveLength(12);
       expect(fetcher).not.toHaveBeenCalled();
     }).pipe(Effect.provide(NodeServices.layer))
 );
@@ -1150,4 +1163,204 @@ it.effect(
       Effect.provide(NodeServices.layer),
       TestClock.withLive
     )
+);
+
+const LunaRequest = Schema.fromJsonString(
+  Schema.Struct({
+    input: Schema.Array(
+      Schema.Struct({
+        output: Schema.optionalKey(Schema.Unknown),
+        type: Schema.optionalKey(Schema.String),
+      })
+    ),
+    tools: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ name: Schema.String }))
+    ),
+  })
+);
+
+const lunaTurn = (items: readonly Schema.JsonObject[]) => {
+  const events = [
+    { response: { id: "resp" }, type: "response.created" },
+    ...items.flatMap((item, index) => [
+      { item, output_index: index, type: "response.output_item.added" },
+      { item, output_index: index, type: "response.output_item.done" },
+    ]),
+    {
+      response: {
+        id: "resp",
+        status: "completed",
+        usage: { input_tokens: 2, output_tokens: 1, total_tokens: 3 },
+      },
+      type: "response.completed",
+    },
+  ];
+
+  return new Response(
+    events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+    { headers: { "content-type": "text/event-stream" } }
+  );
+};
+
+const submittedCalls = [
+  { args: { query: "node release" }, name: "web_search" },
+  { args: { url: PUBLIC }, name: "web_fetch" },
+  { args: { kind: "repos", query: "node" }, name: "github_search" },
+  { args: { repo: "nodejs/node" }, name: "github_read" },
+];
+
+const toolHungryLuna = () => {
+  const bodies: string[] = [];
+
+  // @effect-diagnostics-next-line asyncFunction:off -- The fixture implements the model provider Fetch Promise API.
+  const model: NonNullable<GatewayConfig["fetch"]> = async (_input, init) => {
+    const body = Schema.decodeUnknownSync(Schema.String)(init?.body);
+    const { input } = Schema.decodeSync(LunaRequest)(body);
+
+    bodies.push(body);
+
+    return await Promise.resolve(
+      lunaTurn(
+        input.some(({ type }) => type === "function_call_output")
+          ? [
+              {
+                content: [{ text: "finished", type: "output_text" }],
+                id: "msg",
+                type: "message",
+              },
+            ]
+          : submittedCalls.map(({ args, name }, index) => ({
+              arguments: JSON.stringify(args),
+              call_id: `call_${index}`,
+              id: `fc_${index}`,
+              name,
+              type: "function_call",
+            }))
+      )
+    );
+  };
+
+  return {
+    config: {
+      apiKey: Redacted.make("cliproxy-fixture-key"),
+      baseUrl: "https://cliproxy.invalid/v1",
+      fetch: model,
+    },
+    offered: () =>
+      bodies.map((body) =>
+        (Schema.decodeSync(LunaRequest)(body).tools ?? []).map(
+          ({ name }) => name
+        )
+      ),
+    sent: () => bodies,
+  };
+};
+
+const submittedSource = () =>
+  fixture((url) => {
+    switch (url.origin) {
+      case "https://api.search.brave.com": {
+        return Response.json({ web: { results: [] } });
+      }
+
+      case "https://api.github.com": {
+        return Response.json({ items: [] });
+      }
+
+      case "https://raw.githubusercontent.com":
+      case PUBLIC: {
+        return new Response(DOC, { headers: { "content-type": "text/plain" } });
+      }
+
+      default: {
+        return dns(url);
+      }
+    }
+  });
+
+it.effect(
+  "a real Peons research submission gives its think all four tools and no model call its frozen record",
+  () =>
+    Effect.gen(function* peonsSubmission() {
+      const fs = yield* FileSystem.FileSystem;
+
+      const dir = yield* fs.makeTempDirectoryScoped({
+        prefix: "worker-peons-submission-",
+      });
+
+      const luna = toolHungryLuna();
+      const fetcher = submittedSource();
+      const host = yield* researchHost(dir, luna.config, fetcher);
+      const { docs, plan, runId } = submission;
+      const report = yield* host.submit(runId, plan, docs);
+      const { journal } = yield* host.read(runId);
+
+      expect(report).toMatchObject({
+        docs: { artifact: "finished" },
+        status: "done",
+      });
+      expect(luna.offered().map((names) => names.toSorted())).toEqual([
+        researchGrants,
+        researchGrants,
+      ]);
+      expect(
+        new Set(fetcher.mock.calls.map((call) => targetUrl(call).hostname))
+      ).toEqual(
+        new Set([
+          "api.github.com",
+          "api.search.brave.com",
+          "cloudflare-dns.com",
+          "example.com",
+          "raw.githubusercontent.com",
+        ])
+      );
+      expect(JSON.stringify(journal)).not.toContain("researchWithheld");
+
+      const [heading = "", record = ""] = plan.goal.split("\n");
+      expect(record).toContain('"schema":"peons.frozen.v1"');
+
+      for (const body of luna.sent()) {
+        expect(body).toContain("Find the current stable Node.js release");
+
+        for (const internal of [
+          heading,
+          JSON.stringify(record).slice(1, -1),
+          "peons.frozen",
+          "tableVersion",
+        ]) {
+          expect(body).not.toContain(internal);
+        }
+      }
+    }).pipe(Effect.provide(NodeServices.layer), TestClock.withLive)
+);
+
+it.effect(
+  "the same plan with a peon-input doc from another caller gets no research even when its model asks",
+  () =>
+    Effect.gen(function* attachedSubmission() {
+      const fs = yield* FileSystem.FileSystem;
+
+      const dir = yield* fs.makeTempDirectoryScoped({
+        prefix: "worker-attached-submission-",
+      });
+
+      const luna = toolHungryLuna();
+      const fetcher = submittedSource();
+      const host = yield* researchHost(dir, luna.config, fetcher);
+      const runId = "notes-review";
+
+      yield* host.submit(runId, submission.plan, {
+        "peon-input": "private notes",
+      });
+
+      const { journal } = yield* host.read(runId);
+
+      expect(luna.offered().length).toBeGreaterThan(0);
+      expect(luna.offered().flat()).toEqual([]);
+      expect(journal).toContainEqual({
+        entry: { researchWithheld: "attached-docs" },
+        key: "research:work#1@0",
+      });
+      expect(fetcher).not.toHaveBeenCalled();
+    }).pipe(Effect.provide(NodeServices.layer), TestClock.withLive)
 );

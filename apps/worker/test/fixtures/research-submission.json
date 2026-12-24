@@ -1,0 +1,59 @@
+{
+  "docs": {},
+  "plan": {
+    "defaults": {
+      "agent": {
+        "model": "luna",
+        "thinking": "medium"
+      }
+    },
+    "envelope": {
+      "maxAgents": 1,
+      "maxDepth": 1,
+      "maxSteps": 16,
+      "maxThinking": "medium",
+      "models": ["luna"],
+      "names": [],
+      "thresholds": {
+        "judge": 0.8
+      },
+      "tools": ["web_search", "web_fetch", "github_search", "github_read"]
+    },
+    "goal": "peon research (route table v2) for agent-graph/desk\n{\"desk\":\"agent-graph/desk\",\"final\":\"work\",\"runId\":\"research-fixture\",\"schema\":\"peons.frozen.v1\",\"states\":{\"work\":\"work\"},\"steps\":{\"work\":{\"cites\":{},\"profile\":{\"model\":\"luna\",\"thinking\":\"medium\"},\"route\":{\"concept\":\"research\",\"specialist\":{\"profile\":{\"model\":\"luna\",\"thinking\":\"medium\"}},\"status\":\"provisional\",\"tableVersion\":2},\"template\":null,\"verdict\":null}},\"writes\":\"artifact\"}",
+    "id": "peon-df2c5e112da4b1b189e3479a5206af3487249291",
+    "machine": {
+      "id": "peon-df2c5e112da4b1b189e3479a5206af3487249291",
+      "initial": "work",
+      "states": {
+        "done": {
+          "type": "final"
+        },
+        "work": {
+          "meta": {
+            "step": {
+              "agent": {
+                "model": "luna",
+                "thinking": "medium",
+                "tools": [
+                  "web_search",
+                  "web_fetch",
+                  "github_search",
+                  "github_read"
+                ]
+              },
+              "kind": "think",
+              "prompt": "You are a peon: one request in, one artifact out. You work on research with no template.\n\nInput:\n\n<doc name=\"peon-input\">\nFind the current stable Node.js release and cite its release notes.\n</doc>\n\nDo the request.\n\nAnswer with the artifact itself: the run records your answer as the artifact. If you cannot go on without a decision, ask with ask-parent and wait for the answer.\n\nYou may use these read-only tools for live evidence when the brief calls for it: web_search, web_fetch, github_search, github_read. This overrides any template instruction that live tools are unavailable; keep its evidence and output rules.\n\nIf a tool, model, file or service broke while you worked and you got around it, you may say so for the fleet issue board. If your answer is one JSON object, add a top-level \"friction\" array to it. Otherwise end your answer with one fenced block whose info string is peon-friction, holding that array. Each entry is { \"thing\": \"<what broke>\", \"error\": \"<the exact error>\", \"workaround\": \"<what you did instead>\" }, at most 3 entries. Never put secrets, input docs or the brief in it. Leave it out when nothing broke.",
+              "writes": "artifact"
+            }
+          },
+          "on": {
+            "done": {
+              "target": "done"
+            }
+          }
+        }
+      }
+    }
+  },
+  "runId": "peon-df2c5e112da4b1b189e3479a5206af3487249291"
+}

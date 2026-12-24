@@ -16,6 +16,11 @@ export const fleetAdmissionVars = Effect.gen(function* fleetAdmissionVars() {
     "MISCHIEF_FLEET_ADMISSION"
   ).pipe(Config.withDefault("off"));
 
+  const listedScan = yield* Config.Literals(
+    ["off", "log"],
+    "MISCHIEF_LISTED_SCAN"
+  ).pipe(Config.withDefault("off"));
+
   const defaults = yield* Config.String("MISCHIEF_FLEET_DEFAULTS").pipe(
     Config.withDefault(""),
     Config.map((value) => (value === "" ? DEFAULT_FLEET_GRANTS : value))
@@ -41,6 +46,7 @@ export const fleetAdmissionVars = Effect.gen(function* fleetAdmissionVars() {
     MISCHIEF_FLEET_ADMISSION: mode,
     MISCHIEF_FLEET_CALLER_THINKS: String(share),
     MISCHIEF_FLEET_DEFAULTS: defaults,
+    MISCHIEF_LISTED_SCAN: listedScan,
     MISCHIEF_ADMISSION_RESERVED_NAMES: reserved,
   };
 });

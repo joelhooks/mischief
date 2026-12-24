@@ -35,6 +35,7 @@ it.effect(
         MISCHIEF_FLEET_ADMISSION: "on",
         MISCHIEF_FLEET_CALLER_THINKS: "11",
         MISCHIEF_FLEET_DEFAULTS: custom,
+        MISCHIEF_LISTED_SCAN: "off",
       });
 
       const invalidShare = yield* vars({
@@ -61,4 +62,28 @@ it.effect(
         expect(Result.isFailure(unsafe)).toBe(true);
       }
     })
+);
+
+it.effect("the listed-caller scan takes only off, the default, or log", () =>
+  Effect.gen(function* listedScan() {
+    expect((yield* vars({})).MISCHIEF_LISTED_SCAN).toBe("off");
+    expect(
+      (yield* vars({ MISCHIEF_LISTED_SCAN: "" })).MISCHIEF_LISTED_SCAN
+    ).toBe("off");
+
+    for (const mode of ["off", "log"]) {
+      expect(
+        (yield* vars({ MISCHIEF_LISTED_SCAN: mode })).MISCHIEF_LISTED_SCAN
+      ).toBe(mode);
+    }
+
+    for (const mode of ["refuse", "on", "LOG"]) {
+      expect(
+        Result.isFailure(
+          yield* vars({ MISCHIEF_LISTED_SCAN: mode }).pipe(Effect.result)
+        ),
+        mode
+      ).toBe(true);
+    }
+  })
 );

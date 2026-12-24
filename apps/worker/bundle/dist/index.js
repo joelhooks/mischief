@@ -94374,7 +94374,71 @@ var PRIVATE_KEY = ["PRIVATE", "KEY"].join(" ");
 var ARMOR_LABEL = String.raw`(?<label>(?=[A-Z0-9 ]{1,64}${ARMOR})[A-Z0-9 ]{0,53}${PRIVATE_KEY}(?: BLOCK){0,1})`;
 var ARMOR_START = `${ARMOR}BEGIN `;
 var ARMOR_HEADER = `${ARMOR_START}${ARMOR_LABEL}${ARMOR}`;
+var PRIVATE_ARMOR = String.raw`[A-Z0-9 ]{0,53}${PRIVATE_KEY}(?: BLOCK){0,1}${ARMOR}`;
+var ARMOR_END = `${ARMOR}END `;
+var PRIVATE_BEGIN = new RegExp(`${ARMOR_START}${PRIVATE_ARMOR}`, "u");
+var PRIVATE_END = new RegExp(`${ARMOR_END}${PRIVATE_ARMOR}`, "u");
 var MAX_ARMOR_CANDIDATES = 256;
+var NEAR_MARKER = 512;
+var ANYWHERE = {
+  digests: false,
+  pieceLength: 4,
+  run: /[A-Za-z0-9+/]{20,}/gu,
+  solid: 32,
+  starts: 17,
+  window: 48
+};
+var INSIDE_ARMOR = {
+  digests: true,
+  pieceLength: 5,
+  run: /[A-Za-z0-9+/]{16,}/gu,
+  solid: 20,
+  starts: 11,
+  window: 32
+};
+var PIECE = /[A-Z]?[a-z]+|[A-Z]+|[0-9]+/gu;
+var ESCAPED_SPACE = /\\[nrt]/gu;
+var DIGEST = /(?<![A-Za-z0-9])[0-9a-f]{7,128}(?![A-Za-z0-9])/gu;
+var encodedRun = (run2, { pieceLength, solid }) => {
+  let pieces = 0;
+  let longest = 0;
+  for (const [piece] of run2.matchAll(PIECE)) {
+    pieces += 1;
+    longest = Math.max(longest, piece.length);
+  }
+  return longest >= solid || pieces * pieceLength >= run2.length;
+};
+var encodedFragments = (text, { starts, window: window2 }) => {
+  const recent2 = Array.from({ length: starts }, () => -Infinity);
+  let seen = 0;
+  for (const { index: index3 } of text.replaceAll(/[^A-Za-z0-9]+/gu, "").matchAll(PIECE)) {
+    recent2[seen % starts] = index3;
+    seen += 1;
+    if (index3 - (recent2[seen % starts] ?? 0) < window2) {
+      return true;
+    }
+  }
+  return false;
+};
+var holdsKeyMaterial = (source, bounds) => {
+  const lines2 = source.replaceAll(ESCAPED_SPACE, " ");
+  const text = bounds.digests ? lines2 : lines2.replaceAll(DIGEST, " ");
+  for (const [run2] of text.matchAll(bounds.run)) {
+    if (encodedRun(run2, bounds)) {
+      return true;
+    }
+  }
+  return encodedFragments(text, bounds);
+};
+var armoredBlocks = (text) => text.split(PRIVATE_BEGIN).slice(1).flatMap((after2) => {
+  const end2 = after2.indexOf(ARMOR_END);
+  return end2 === -1 || end2 > NEAR_MARKER ? [] : [after2.slice(0, end2)];
+});
+var besideMarkers = (text) => [
+  ...text.split(PRIVATE_BEGIN).slice(1).map((after2) => after2.slice(0, NEAR_MARKER)),
+  ...text.split(PRIVATE_END).slice(0, -1).map((before) => before.slice(-NEAR_MARKER))
+];
+var markedKeyMaterial = (text) => text.includes(ARMOR_START) && text.includes(ARMOR_END) ? holdsKeyMaterial(text, ANYWHERE) || armoredBlocks(text).some((block) => holdsKeyMaterial(block, INSIDE_ARMOR)) : besideMarkers(text).some((near) => holdsKeyMaterial(near, ANYWHERE));
 var DETECTORS = [
   { kind: "jwk-private-key", matches: jwkPrivate },
   { kind: "openai-style-key", matches: skKey },
@@ -94434,6 +94498,7 @@ var MAX_SPAN = 262144;
 var MAX_DEPTH = 128;
 var MAX_SUBMISSION_SCAN = 1048576;
 var SCAN_LIMIT = "limit";
+var KEY_MARKERS = "markers";
 var quotedEnd = (text, start, stop2) => {
   let cursor = start;
   while (cursor < stop2) {
@@ -94488,15 +94553,15 @@ var scanArmor = (text, budget) => {
   for (const { index: index3 } of text.matchAll(new RegExp(ARMOR_START, "gu"))) {
     budget.armor -= 1;
     if (budget.armor < 0) {
-      return SCAN_LIMIT;
+      return KEY_MARKERS;
     }
     candidates.push(index3);
   }
-  if (candidates.length === 0 || !text.includes(`${ARMOR}END `) || !(text.includes(`${PRIVATE_KEY}${ARMOR}`) || text.includes(`${PRIVATE_KEY} BLOCK${ARMOR}`))) {
+  if (!text.includes(`${PRIVATE_KEY}${ARMOR}`) && !text.includes(`${PRIVATE_KEY} BLOCK${ARMOR}`)) {
     return "clean";
   }
   const key = new RegExp(
-    String.raw`${ARMOR_HEADER}${KEY_BODY}${ARMOR}END \k<label>${ARMOR}`,
+    String.raw`${ARMOR_HEADER}${KEY_BODY}${ARMOR_END}\k<label>${ARMOR}`,
     "uy"
   );
   for (const index3 of candidates) {
@@ -94505,7 +94570,7 @@ var scanArmor = (text, budget) => {
       return "found";
     }
   }
-  return SCAN_LIMIT;
+  return markedKeyMaterial(text) ? KEY_MARKERS : "clean";
 };
 var credentialScan = () => {
   const budget = {
@@ -94561,15 +94626,17 @@ var credentialScan = () => {
   };
   return { scanRecord, scanText };
 };
-var refusalFor2 = (finding) => {
-  if (finding === "found") {
-    return CREDENTIAL_REFUSAL;
-  }
-  return finding === SCAN_LIMIT ? FLEET_SCAN_LIMIT : null;
-};
 var SubmissionJson = Schema146.fromJsonString(Schema146.JsonObject);
 var CREDENTIAL_REFUSAL = "this brief carries a credential; pass its secret-store name instead";
 var FLEET_SCAN_LIMIT = "This submission could not be checked for credentials. Send a smaller JSON object and retry.";
+var FLEET_KEY_MARKERS = "This submission could not be checked for credentials because it has private-key BEGIN or END markers near text that could be a key, or has too many markers to check. If it holds a key, pass the key's secret-store name instead. If it only mentions markers, write them without their dashes and retry.";
+var REFUSALS = {
+  clean: null,
+  found: CREDENTIAL_REFUSAL,
+  limit: FLEET_SCAN_LIMIT,
+  markers: FLEET_KEY_MARKERS
+};
+var fleetScanUnfinished = (refusal3) => refusal3 === FLEET_SCAN_LIMIT || refusal3 === FLEET_KEY_MARKERS;
 var fleetCredentialRefusal = (body) => {
   try {
     const parsed = Schema146.decodeOption(SubmissionJson)(body);
@@ -94579,9 +94646,9 @@ var fleetCredentialRefusal = (body) => {
     const { scanRecord, scanText } = credentialScan();
     const finding = scanRecord(parsed.value);
     if (finding !== "clean") {
-      return refusalFor2(finding);
+      return REFUSALS[finding];
     }
-    return refusalFor2(scanText(body, false)) ?? refusalFor2(scanText(JSON.stringify(parsed.value), false));
+    return REFUSALS[scanText(body, false)] ?? REFUSALS[scanText(JSON.stringify(parsed.value), false)];
   } catch {
     return FLEET_SCAN_LIMIT;
   }
@@ -95838,7 +95905,7 @@ var directoryBody = async (request2, env, name, capability, issuer) => {
     return refuseDirectoryBody(
       name,
       capability,
-      credentialRefusal === FLEET_SCAN_LIMIT ? "FleetCredentialScanLimit" : "FleetSubmissionRefused",
+      fleetScanUnfinished(credentialRefusal) ? "FleetCredentialScanLimit" : "FleetSubmissionRefused",
       credentialRefusal
     );
   }

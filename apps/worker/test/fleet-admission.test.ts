@@ -27,6 +27,7 @@ import {
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { build } from "esbuild";
 
+import { FLEET_KEY_MARKERS } from "../src/fleet-credential.js";
 import {
   LookupCorrelationId,
   LookupEvidenceInspection,
@@ -2266,6 +2267,11 @@ it.live(
       const input = { plan: questionPlan, runId };
 
       const credentialBody = `Do not store ${credential}`;
+      const dashes = "-".repeat(5);
+      const label = ["PRIVATE", "KEY"].join(" ");
+      const beginMarker = `${dashes}BEGIN ${label}${dashes}`;
+      const endMarker = `${dashes}END ${label}${dashes}`;
+      const quotedKey = `> ${"A".repeat(64)}`;
       const carrying = { ...input, docs: { brief: credentialBody } };
 
       for (const [capability, payload, error] of [
@@ -2301,7 +2307,9 @@ it.live(
           "submitPlan",
           {
             ...input,
-            docs: { brief: "Lease build_api_key from the secret store." },
+            docs: {
+              brief: `Lease build_api_key from the secret store. Refuse ${beginMarker} and ${endMarker} lines.`,
+            },
           },
           caller
         )).status
@@ -2325,6 +2333,17 @@ it.live(
       ).toMatchObject({
         status: 403,
         body: { error: "FleetCredentialScanLimit" },
+      });
+      expect(
+        yield* postStored(
+          world,
+          "submitPlan",
+          { ...input, docs: { brief: `${beginMarker}\n${quotedKey}` } },
+          caller
+        )
+      ).toMatchObject({
+        status: 403,
+        body: { error: "FleetCredentialScanLimit", message: FLEET_KEY_MARKERS },
       });
       expect((yield* postStored(world, "submitPlan", carrying)).status).toBe(
         200
@@ -2350,10 +2369,11 @@ it.live(
         .split("\n")
         .filter((line) => line.includes("Fleet request body refused"));
 
-      expect(audits).toHaveLength(3);
+      expect(audits).toHaveLength(4);
 
       for (const [index, kind] of [
         "FleetSubmissionRefused",
+        "FleetCredentialScanLimit",
         "FleetCredentialScanLimit",
         "FleetBodyTooLarge",
       ].entries()) {
@@ -2366,6 +2386,7 @@ it.live(
         credential,
         credentialBody,
         scanBody,
+        quotedKey,
         oversizedBody,
       ]) {
         expect(output).not.toContain(bodyText);

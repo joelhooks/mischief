@@ -115,7 +115,120 @@ const ARMOR_START = `${ARMOR}BEGIN `;
 
 const ARMOR_HEADER = `${ARMOR_START}${ARMOR_LABEL}${ARMOR}`;
 
+const PRIVATE_ARMOR = String.raw`[A-Z0-9 ]{0,53}${PRIVATE_KEY}(?: BLOCK){0,1}${ARMOR}`;
+
+const ARMOR_END = `${ARMOR}END `;
+
+const PRIVATE_BEGIN = new RegExp(`${ARMOR_START}${PRIVATE_ARMOR}`, "u");
+
+const PRIVATE_END = new RegExp(`${ARMOR_END}${PRIVATE_ARMOR}`, "u");
+
 const MAX_ARMOR_CANDIDATES = 256;
+
+const NEAR_MARKER = 512;
+
+interface KeyBounds {
+  readonly digests: boolean;
+  readonly pieceLength: number;
+  readonly run: RegExp;
+  readonly solid: number;
+  readonly starts: number;
+  readonly window: number;
+}
+
+const ANYWHERE: KeyBounds = {
+  digests: false,
+  pieceLength: 4,
+  run: /[A-Za-z0-9+/]{20,}/gu,
+  solid: 32,
+  starts: 17,
+  window: 48,
+};
+
+const INSIDE_ARMOR: KeyBounds = {
+  digests: true,
+  pieceLength: 5,
+  run: /[A-Za-z0-9+/]{16,}/gu,
+  solid: 20,
+  starts: 11,
+  window: 32,
+};
+
+const PIECE = /[A-Z]?[a-z]+|[A-Z]+|[0-9]+/gu;
+
+const ESCAPED_SPACE = /\\[nrt]/gu;
+
+const DIGEST = /(?<![A-Za-z0-9])[0-9a-f]{7,128}(?![A-Za-z0-9])/gu;
+
+const encodedRun = (run: string, { pieceLength, solid }: KeyBounds) => {
+  let pieces = 0;
+  let longest = 0;
+
+  for (const [piece] of run.matchAll(PIECE)) {
+    pieces += 1;
+    longest = Math.max(longest, piece.length);
+  }
+
+  return longest >= solid || pieces * pieceLength >= run.length;
+};
+
+const encodedFragments = (text: string, { starts, window }: KeyBounds) => {
+  const recent = Array.from({ length: starts }, () => -Infinity);
+  let seen = 0;
+
+  for (const { index } of text
+    .replaceAll(/[^A-Za-z0-9]+/gu, "")
+    .matchAll(PIECE)) {
+    recent[seen % starts] = index;
+    seen += 1;
+
+    if (index - (recent[seen % starts] ?? 0) < window) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+const holdsKeyMaterial = (source: string, bounds: KeyBounds) => {
+  const lines = source.replaceAll(ESCAPED_SPACE, " ");
+  const text = bounds.digests ? lines : lines.replaceAll(DIGEST, " ");
+
+  for (const [run] of text.matchAll(bounds.run)) {
+    if (encodedRun(run, bounds)) {
+      return true;
+    }
+  }
+
+  return encodedFragments(text, bounds);
+};
+
+const armoredBlocks = (text: string) =>
+  text
+    .split(PRIVATE_BEGIN)
+    .slice(1)
+    .flatMap((after) => {
+      const end = after.indexOf(ARMOR_END);
+
+      return end === -1 || end > NEAR_MARKER ? [] : [after.slice(0, end)];
+    });
+
+const besideMarkers = (text: string) => [
+  ...text
+    .split(PRIVATE_BEGIN)
+    .slice(1)
+    .map((after) => after.slice(0, NEAR_MARKER)),
+  ...text
+    .split(PRIVATE_END)
+    .slice(0, -1)
+    .map((before) => before.slice(-NEAR_MARKER)),
+];
+
+const markedKeyMaterial = (text: string) =>
+  text.includes(ARMOR_START) && text.includes(ARMOR_END)
+    ? holdsKeyMaterial(text, ANYWHERE) ||
+      armoredBlocks(text).some((block) => holdsKeyMaterial(block, INSIDE_ARMOR))
+    : besideMarkers(text).some((near) => holdsKeyMaterial(near, ANYWHERE));
 
 const DETECTORS: readonly Detector[] = [
   { kind: "jwk-private-key", matches: jwkPrivate },
@@ -190,6 +303,8 @@ const MAX_DEPTH = 128;
 const MAX_SUBMISSION_SCAN = 1_048_576;
 
 const SCAN_LIMIT = "limit";
+
+const KEY_MARKERS = "markers";
 
 const quotedEnd = (text: string, start: number, stop: number) => {
   let cursor = start;
@@ -267,25 +382,21 @@ const scanArmor = (text: string, budget: { armor: number }) => {
     budget.armor -= 1;
 
     if (budget.armor < 0) {
-      return SCAN_LIMIT;
+      return KEY_MARKERS;
     }
 
     candidates.push(index);
   }
 
   if (
-    candidates.length === 0 ||
-    !text.includes(`${ARMOR}END `) ||
-    !(
-      text.includes(`${PRIVATE_KEY}${ARMOR}`) ||
-      text.includes(`${PRIVATE_KEY} BLOCK${ARMOR}`)
-    )
+    !text.includes(`${PRIVATE_KEY}${ARMOR}`) &&
+    !text.includes(`${PRIVATE_KEY} BLOCK${ARMOR}`)
   ) {
     return "clean";
   }
 
   const key = new RegExp(
-    String.raw`${ARMOR_HEADER}${KEY_BODY}${ARMOR}END \k<label>${ARMOR}`,
+    String.raw`${ARMOR_HEADER}${KEY_BODY}${ARMOR_END}\k<label>${ARMOR}`,
     "uy"
   );
 
@@ -297,7 +408,7 @@ const scanArmor = (text: string, budget: { armor: number }) => {
     }
   }
 
-  return SCAN_LIMIT;
+  return markedKeyMaterial(text) ? KEY_MARKERS : "clean";
 };
 
 const credentialScan = () => {
@@ -377,14 +488,6 @@ const credentialScan = () => {
   return { scanRecord, scanText };
 };
 
-const refusalFor = (finding: "found" | "limit" | "clean") => {
-  if (finding === "found") {
-    return CREDENTIAL_REFUSAL;
-  }
-
-  return finding === SCAN_LIMIT ? FLEET_SCAN_LIMIT : null;
-};
-
 const SubmissionJson = Schema.fromJsonString(Schema.JsonObject);
 
 const CREDENTIAL_REFUSAL =
@@ -392,6 +495,19 @@ const CREDENTIAL_REFUSAL =
 
 export const FLEET_SCAN_LIMIT =
   "This submission could not be checked for credentials. Send a smaller JSON object and retry.";
+
+export const FLEET_KEY_MARKERS =
+  "This submission could not be checked for credentials because it has private-key BEGIN or END markers near text that could be a key, or has too many markers to check. If it holds a key, pass the key's secret-store name instead. If it only mentions markers, write them without their dashes and retry.";
+
+const REFUSALS = {
+  clean: null,
+  found: CREDENTIAL_REFUSAL,
+  limit: FLEET_SCAN_LIMIT,
+  markers: FLEET_KEY_MARKERS,
+} as const;
+
+export const fleetScanUnfinished = (refusal: string) =>
+  refusal === FLEET_SCAN_LIMIT || refusal === FLEET_KEY_MARKERS;
 
 export const fleetCredentialRefusal = (body: string) => {
   try {
@@ -405,12 +521,12 @@ export const fleetCredentialRefusal = (body: string) => {
     const finding = scanRecord(parsed.value);
 
     if (finding !== "clean") {
-      return refusalFor(finding);
+      return REFUSALS[finding];
     }
 
     return (
-      refusalFor(scanText(body, false)) ??
-      refusalFor(scanText(JSON.stringify(parsed.value), false))
+      REFUSALS[scanText(body, false)] ??
+      REFUSALS[scanText(JSON.stringify(parsed.value), false)]
     );
   } catch {
     return FLEET_SCAN_LIMIT;

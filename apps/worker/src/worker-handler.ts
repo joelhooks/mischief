@@ -8,8 +8,8 @@ import { callerThinksFrom, FLEET_CALLER_THINKS_VAR } from "./caller-thinks.js";
 import { serveDeskWake } from "./desk-waker-http.js";
 import { MAX_FLEET_BODY_BYTES, readFleetBody } from "./fleet-body.js";
 import {
-  FLEET_SCAN_LIMIT,
   fleetCredentialRefusal,
+  fleetScanUnfinished,
 } from "./fleet-credential.js";
 import { fleetGrants } from "./fleet-defaults.js";
 import {
@@ -245,7 +245,7 @@ const directoryBody = async (
     return refuseDirectoryBody(
       name,
       capability,
-      credentialRefusal === FLEET_SCAN_LIMIT
+      fleetScanUnfinished(credentialRefusal)
         ? "FleetCredentialScanLimit"
         : "FleetSubmissionRefused",
       credentialRefusal

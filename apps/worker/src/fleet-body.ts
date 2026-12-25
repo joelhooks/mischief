@@ -2,6 +2,25 @@ import { Schema } from "effect";
 
 export const MAX_FLEET_BODY_BYTES = 1_048_576;
 
+export const FLEET_BODY_TOO_LARGE = `Requests may carry at most ${MAX_FLEET_BODY_BYTES} bytes. This one is larger, so nothing was stored or run. Send only the parts of each doc the steps need, or split the work into several runs, then retry.`;
+
+export const bodyTooLarge = () =>
+  Response.json(
+    { error: "FleetBodyTooLarge", message: FLEET_BODY_TOO_LARGE },
+    { status: 413 }
+  );
+
+export const withReadBody = (request: Request, body: string) => {
+  if (!request.bodyUsed) {
+    return request;
+  }
+
+  const headers = new Headers(request.headers);
+  headers.delete("content-length");
+
+  return new Request(request.url, { body, headers, method: request.method });
+};
+
 const readChunk = Schema.decodeUnknownSync(Schema.Uint8Array);
 
 // @effect-diagnostics-next-line asyncFunction:off -- Worker request admission reads a native stream at the HTTP boundary.

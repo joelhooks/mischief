@@ -1,8 +1,10 @@
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
+import { OBJECT_HEADER } from "../src/postbox-mail.js";
+import { fixtureBundle } from "./fixture-bundle.js";
 import { post, prepare, start } from "./workerd.js";
 
 const services = Layer.merge(NodeServices.layer, FetchHttpClient.layer);
@@ -42,18 +44,34 @@ it.live(
   "a commit too big for SQLite writes nothing, so the run it would have started does not exist and a resubmit starts clean",
   () =>
     Effect.gen(function* tooBig() {
-      const world = yield* prepare(30_000);
+      const world = yield* prepare(30_000, [], undefined, {
+        bundle: yield* fixtureBundle("fleet-mail-worker.ts"),
+      });
 
       yield* start(world);
 
-      const refused = yield* post(world, "submitPlan", {
-        docs: Object.fromEntries([
-          ["small", "seeded"],
-          ["big", "x".repeat(12 * 1024 * 1024)],
-        ]),
-        plan,
-        runId: "atomic",
-      });
+      const submitPastTheBodyLimit = (runId: string, bigBytes: number) =>
+        HttpClientRequest.post(
+          `http://127.0.0.1:${world.port}/test/submitPlan`
+        ).pipe(
+          HttpClientRequest.setHeader(
+            OBJECT_HEADER,
+            `${world.driver.did}/${runId}`
+          ),
+          HttpClientRequest.bodyJsonUnsafe({
+            docs: { big: "x".repeat(bigBytes), small: "seeded" },
+            plan,
+            runId,
+          }),
+          HttpClient.execute
+        );
+
+      expect((yield* submitPastTheBodyLimit("fits", 1024)).status).toBe(200);
+      expect((yield* post(world, "inspectRun", { runId: "fits" })).status).toBe(
+        200
+      );
+
+      const refused = yield* submitPastTheBodyLimit("atomic", 12 * 1024 * 1024);
 
       expect(refused.status).toBeGreaterThanOrEqual(500);
 

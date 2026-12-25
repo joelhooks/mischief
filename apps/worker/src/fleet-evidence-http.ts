@@ -7,6 +7,7 @@ import { Effect, Layer, Result, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
+import { bodyTooLarge, readFleetBody, withReadBody } from "./fleet-body.js";
 import { FLEET_DIRECTORY } from "./fleet-directory-object.js";
 import type { FleetDirectory } from "./fleet-directory-object.js";
 import {
@@ -265,8 +266,14 @@ export const serveFleetEvidence = async (
     );
   }
 
+  const body = await readFleetBody(request);
+
+  if (body === null) {
+    return bodyTooLarge();
+  }
+
   return await serveControls(
-    request,
+    withReadBody(request, body),
     directory.getByName(FLEET_DIRECTORY),
     operator.serviceDid
   );

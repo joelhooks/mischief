@@ -94432,6 +94432,19 @@ var serveDeskWake = async (request2, env, issuer, fleetName) => {
 // src/fleet-body.ts
 import { Schema as Schema146 } from "effect";
 var MAX_FLEET_BODY_BYTES = 1048576;
+var FLEET_BODY_TOO_LARGE = `Requests may carry at most ${MAX_FLEET_BODY_BYTES} bytes. This one is larger, so nothing was stored or run. Send only the parts of each doc the steps need, or split the work into several runs, then retry.`;
+var bodyTooLarge = () => Response.json(
+  { error: "FleetBodyTooLarge", message: FLEET_BODY_TOO_LARGE },
+  { status: 413 }
+);
+var withReadBody = (request2, body) => {
+  if (!request2.bodyUsed) {
+    return request2;
+  }
+  const headers = new Headers(request2.headers);
+  headers.delete("content-length");
+  return new Request(request2.url, { body, headers, method: request2.method });
+};
 var readChunk2 = Schema146.decodeUnknownSync(Schema146.Uint8Array);
 var readFleetBody = async (request2) => {
   const declared = request2.headers.get("content-length");
@@ -95348,8 +95361,12 @@ var serveFleetEvidence = async (request2, env, capability) => {
       "Configure the lookup operator, pin the Issuer commit, and bind Fleet Directory before retrying."
     );
   }
+  const body = await readFleetBody(request2);
+  if (body === null) {
+    return bodyTooLarge();
+  }
   return await serveControls(
-    request2,
+    withReadBody(request2, body),
     directory.getByName(FLEET_DIRECTORY),
     operator.serviceDid
   );
@@ -95541,9 +95558,6 @@ var listedScan = (scan) => (mode, submission2, ask) => {
       capability,
       bytes: new TextEncoder().encode(body).byteLength
     };
-    if (caller.bytes > MAX_FLEET_BODY_BYTES) {
-      return { ...caller, outcome: "too-large" };
-    }
     const started = yield* Clock24.currentTimeMillis;
     const { matches, outcome, total } = yield* Effect101.sync(
       () => scan(body, LISTED_MATCHES)
@@ -96270,51 +96284,42 @@ var ordinaryAuthRequired = (did2, capability) => {
   );
 };
 var fleetReachChecked = (capability) => capability === "submitPlan" || capability === "createSchedule" || capability === "reviseRun";
-var refuseDirectoryBody = (name, capability, kind, message) => {
+var logBodyRefusal = (name, capability, kind) => {
   Effect107.runSync(
     Effect107.logInfo(
       `Fleet request body refused ${JSON.stringify({ name, capability, kind })}`
     )
   );
-  return {
-    refusal: Response.json(
-      { error: kind, message },
-      { status: kind === "FleetBodyTooLarge" ? 413 : 403 }
-    )
-  };
 };
-var directoryBody = async (request2, env, name, capability, issuer) => {
-  const refusal3 = fleetCapabilityRefusal(env, name, capability);
-  if (refusal3 !== null) {
+var credentialResponse = (name, capability, body) => {
+  const message = fleetReachChecked(capability) ? fleetCredentialRefusal(body) : null;
+  if (message === null) {
+    return null;
+  }
+  const error = fleetScanUnfinished(message) ? "FleetCredentialScanLimit" : "FleetSubmissionRefused";
+  logBodyRefusal(name, capability, error);
+  return Response.json({ error, message }, { status: 403 });
+};
+var admitBody = async (request2, capability, issuer, fleetName) => {
+  const body = await readFleetBody(request2);
+  if (body === null) {
+    logBodyRefusal(
+      fleetName ?? Option86.getOrElse(callerName(issuer), () => issuer),
+      capability,
+      "FleetBodyTooLarge"
+    );
     return {
       refusal: await auditPublicReply(
         capability,
         issuer,
         "",
-        refusal3,
-        fleetDenialMessage(capability)
+        bodyTooLarge(),
+        FLEET_BODY_TOO_LARGE
       )
     };
   }
-  const body = await readFleetBody(request2);
-  if (body === null) {
-    return refuseDirectoryBody(
-      name,
-      capability,
-      "FleetBodyTooLarge",
-      `Directory requests may carry at most ${MAX_FLEET_BODY_BYTES} bytes. Send a smaller JSON body and retry.`
-    );
-  }
-  const credentialRefusal = fleetReachChecked(capability) ? fleetCredentialRefusal(body) : null;
-  if (credentialRefusal !== null) {
-    return refuseDirectoryBody(
-      name,
-      capability,
-      fleetScanUnfinished(credentialRefusal) ? "FleetCredentialScanLimit" : "FleetSubmissionRefused",
-      credentialRefusal
-    );
-  }
-  return { body };
+  const refusal3 = fleetName === void 0 ? null : credentialResponse(fleetName, capability, body);
+  return refusal3 === null ? { body, fleetName, issuer } : { refusal: refusal3 };
 };
 var admit = async (request2, env, did2, callers, capability, background) => {
   let resolved;
@@ -96384,30 +96389,27 @@ var admit = async (request2, env, did2, callers, capability, background) => {
       )
     };
   }
-  let submissionBody;
+  const { iss: issuer } = caller.success;
   if (resolved !== void 0) {
     try {
       await resolved.confirmKey?.();
     } catch {
       Effect107.runSync(Effect107.logWarning("Verified fleet key was not confirmed"));
     }
-    const checked = await directoryBody(
-      request2,
-      env,
-      resolved.name,
-      capability,
-      caller.success.iss
-    );
-    if ("refusal" in checked) {
-      return { refusal: checked.refusal };
+    const denied = fleetCapabilityRefusal(env, resolved.name, capability);
+    if (denied !== null) {
+      return {
+        refusal: await auditPublicReply(
+          capability,
+          issuer,
+          "",
+          denied,
+          fleetDenialMessage(capability)
+        )
+      };
     }
-    submissionBody = checked.body;
   }
-  return {
-    body: async () => submissionBody ?? await request2.text(),
-    fleetName,
-    issuer: caller.success.iss
-  };
+  return await admitBody(request2, capability, issuer, fleetName);
 };
 var requestBodyRefusal = (capability, issuer, body, env, fleet) => fleet && fleetReachChecked(capability) ? Option86.map(
   Option86.fromUndefinedOr(
@@ -96456,7 +96458,8 @@ var respond = async (request2, env, background, onBody) => {
   if (admission.refusal !== void 0) {
     return admission.refusal;
   }
-  const { fleetName, issuer } = admission;
+  const { body, fleetName, issuer } = admission;
+  const admitted = withReadBody(request2, body);
   if (request2.method === "GET" && pathname === openApi.path) {
     const base3 = mischiefApiSpec();
     const watch2 = watchApiSpec();
@@ -96470,13 +96473,13 @@ var respond = async (request2, env, background, onBody) => {
     });
   }
   if (route2 === "deskWake") {
-    return await serveDeskWake(request2, env, issuer, fleetName);
+    return await serveDeskWake(admitted, env, issuer, fleetName);
   }
   if (route2 === "watch") {
-    return await serveWatch(request2, env, issuer, fleetName);
+    return await serveWatch(admitted, env, issuer, fleetName);
   }
   if (route2 === "peon") {
-    return await servePeon(request2, env, issuer, capability);
+    return await servePeon(admitted, env, issuer, capability);
   }
   if (route2 === "thinking") {
     const { dispose, handler } = thinkStatusHttp(
@@ -96504,7 +96507,6 @@ var respond = async (request2, env, background, onBody) => {
       await dispose();
     }
   }
-  const body = await admission.body();
   const fleetMail = fleetName !== void 0;
   onBody({ body, capability, issuer }, fleetMail);
   const refusal3 = requestBodyRefusal(capability, issuer, body, env, fleetMail);

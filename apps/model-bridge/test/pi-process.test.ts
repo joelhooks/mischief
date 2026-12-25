@@ -9,6 +9,7 @@ import {
   Redacted,
   Schema,
 } from "effect";
+import { vi } from "vitest";
 
 import { PiProcess } from "../src/pi-process.js";
 import { request } from "./fixtures.js";
@@ -19,6 +20,9 @@ const ChildReceipt = Schema.Struct({
   cwd: Schema.String,
   debug: Schema.String,
   files: Schema.Array(Schema.String),
+  home: Schema.String,
+  hasUserSettings: Schema.Boolean,
+  proxy: Schema.NullOr(Schema.String),
   inheritedOwner: Schema.NullOr(Schema.String),
   input: Schema.String,
   maxTokens: Schema.String,
@@ -157,7 +161,24 @@ it.effect(
       const fs = yield* FileSystem.FileSystem;
       const logged: string[] = [];
 
-      const config = yield* fakeConfig;
+      const parentHome = yield* fs.makeTempDirectoryScoped();
+      yield* fs.makeDirectory(`${parentHome}/.claude`);
+      const parentProxy = "https://parent.invalid";
+      yield* fs.writeFileString(
+        `${parentHome}/.claude/settings.json`,
+        JSON.stringify({ env: { ANTHROPIC_BASE_URL: parentProxy } })
+      );
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          vi.stubEnv("HOME", parentHome);
+          vi.stubEnv("ANTHROPIC_BASE_URL", parentProxy);
+        }),
+        () =>
+          Effect.sync(() => {
+            vi.unstubAllEnvs();
+          })
+      );
+      const config = { ...(yield* fakeConfig), extension: "/isolated.ts" };
 
       const receipts = yield* Effect.gen(function* childCalls() {
         const pi = yield* PiProcess;
@@ -212,7 +233,11 @@ it.effect(
         expect(receipt.args).toContain("--no-tools");
         expect(receipt.args).toContain("--no-extensions");
         expect(receipt.args).toContain("--no-session");
-        expect(receipt.args).toContain("/only/claude-bridge.ts");
+        expect(receipt.args).toContain("/isolated.ts");
+        expect(receipt.home).not.toBe(parentHome);
+        expect(receipt.home).toBe(receipt.agentDir);
+        expect(receipt.hasUserSettings).toBe(false);
+        expect(receipt.proxy).toBeNull();
         expect(receipt.args.join(" ")).not.toContain("private review prompt");
         expect(receipt.input).toContain("private review prompt");
         expect(receipt.settings).toEqual({

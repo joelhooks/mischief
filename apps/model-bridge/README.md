@@ -23,6 +23,8 @@ With both `MISCHIEF_OPUS_BRIDGE_URL` and `MISCHIEF_OPUS_BRIDGE_KEY` set, the gat
 
 Workspace jobs use a separate bridge. Until its images and proxies support 5.6, workspace `opus` and exact 5.5 still use 5.5. A workspace request pinned to 5.6 fails before dispatch; it never downgrades or spills into an ordinary think.
 
+For catalogue checks and reviews, Pi and Claude Code use the bridge’s private temporary agent directory as `HOME`. The service user’s `~/.claude/settings.json` cannot override the configured proxy URL or key.
+
 The bridge reads these variables:
 
 | Variable | Purpose |

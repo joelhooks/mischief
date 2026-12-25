@@ -1,10 +1,20 @@
 #!/usr/bin/env node
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- This process fixture records the actual child stdin and empty working directory.
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- This process fixture reads the child-specific settings path.
 import path from "node:path";
 
+const userSettings = path.join(
+  process.env.HOME ?? "",
+  ".claude",
+  "settings.json"
+);
+
 if (process.argv.includes("--list-models")) {
+  if (process.argv.includes("/isolated.ts") && existsSync(userSettings)) {
+    process.exit(17);
+  }
+
   if (process.argv.includes("/slow.ts")) {
     const { setTimeout: delay } = await import("node:timers/promises");
     await delay(4500);
@@ -60,6 +70,9 @@ const text = JSON.stringify({
   cwd: process.cwd(),
   debug: process.env.CLAUDE_BRIDGE_DEBUG,
   files: readdirSync(process.cwd()),
+  home: process.env.HOME,
+  hasUserSettings: existsSync(userSettings),
+  proxy: process.env.ANTHROPIC_BASE_URL ?? null,
   inheritedOwner: process.env.MUSTER_OWNER_NAME ?? null,
   input,
   maxTokens: process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS,

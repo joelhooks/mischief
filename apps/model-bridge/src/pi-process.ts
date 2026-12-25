@@ -32,7 +32,7 @@ export interface PiConfig {
 export const childEnvironment = (agentDir: string, maxTokens: number) => ({
   CLAUDE_BRIDGE_DEBUG: "0",
   CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxTokens),
-  HOME: process.env.HOME,
+  HOME: agentDir,
   LANG: "C.UTF-8",
   PATH: process.env.PATH,
   PI_CODING_AGENT_DIR: agentDir,

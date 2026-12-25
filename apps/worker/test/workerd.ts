@@ -79,7 +79,7 @@ const listening = (child: ChildProcess, port: number) =>
         PORT_TAKEN.test(errors)
           ? Effect.fail(new PortTaken({ port }))
           : Effect.die(
-              `workerd exited before listening on ${port}: code=${code}, signal=${signal}; check the test worker bundle and config.capnp, then rerun the test. It said: ${errors.slice(0, 2000)}`
+              `workerd exited before listening on ${port}: code=${code}, signal=${signal}; check the test worker bundle and config.capnp, then rerun the test. It said: ${errors.slice(-2000)}`
             )
       );
     };

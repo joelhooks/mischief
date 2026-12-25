@@ -1,32 +1,34 @@
 import { createServer } from "node:net";
+import type { Server } from "node:net";
 
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { Cause, Effect, Exit, FileSystem, Layer, Path } from "effect";
+import { Cause, Effect, Exit, FileSystem, Layer, Path, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 
 import { freePort, PortTaken, post, prepare, start } from "./workerd.js";
 
 const services = Layer.merge(NodeServices.layer, FetchHttpClient.layer);
 
+const Address = Schema.Struct({ port: Schema.Int });
+
 const takenPort = Effect.acquireRelease(
-  Effect.gen(function* takePort() {
-    const port = yield* freePort;
+  Effect.callback<Server>((resume) => {
     const server = createServer();
 
-    yield* Effect.callback<number>((resume) => {
-      server.listen(port, "127.0.0.1", () => {
-        resume(Effect.succeed(port));
-      });
+    server.listen(0, "127.0.0.1", () => {
+      resume(Effect.succeed(server));
     });
-
-    return { port, server };
   }),
-  ({ server }) =>
+  (server) =>
     Effect.sync(() => {
       server.close();
     })
-).pipe(Effect.map(({ port }) => port));
+).pipe(
+  Effect.map(
+    (server) => Schema.decodeUnknownSync(Address)(server.address()).port
+  )
+);
 
 const portsFrom = (ports: readonly number[]) => {
   const given: number[] = [];
@@ -97,7 +99,7 @@ it.live(
 
       yield* fs.writeFileString(
         path.join(world.dir, "worker.js"),
-        'throw new Error("bind(): Address already in use, says the worker");'
+        'throw new Error("x".repeat(5000) + " bind(): Address already in use, says the worker");'
       );
 
       const exit = yield* start(world, undefined, next).pipe(Effect.exit);

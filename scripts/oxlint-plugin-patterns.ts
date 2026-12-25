@@ -1413,9 +1413,12 @@ const receivesDocsRead = (fn: ESTree.Node): boolean => {
   );
 };
 
+type ScopeOf = (node: ESTree.Node) => Scope;
+
 const isDocsBinding = (
   { name, node, type }: Definition,
-  scope: Scope | null
+  scopeOf: ScopeOf,
+  seen: Set<Variable>
 ): boolean => {
   if (name.type !== "Identifier") {
     return false;
@@ -1444,23 +1447,41 @@ const isDocsBinding = (
 
   if (node.type === "VariableDeclarator") {
     return (
-      node.id === name && node.init !== null && holdsDocs(node.init, scope)
+      node.id === name &&
+      node.init !== null &&
+      holdsDocs(node.init, scopeOf, seen)
     );
   }
 
   return type === "Parameter" && receivesDocsRead(node);
 };
 
-const holdsDocs = (node: ESTree.Expression, scope: Scope | null): boolean => {
+const holdsDocs = (
+  node: ESTree.Expression,
+  scopeOf: ScopeOf,
+  seen = new Set<Variable>()
+): boolean => {
   const expression = unwrapExpression(node);
 
   if (expression.type === "Identifier") {
-    const definition = declarationOf(expression.name, scope);
+    if (expression.name === "docs") {
+      return true;
+    }
 
-    return (
-      expression.name === "docs" ||
-      (definition !== undefined && isDocsBinding(definition, scope))
-    );
+    const variable = variableOf(expression.name, scopeOf(expression));
+    const definition = variable?.defs[0];
+
+    if (
+      variable === undefined ||
+      definition === undefined ||
+      seen.has(variable)
+    ) {
+      return false;
+    }
+
+    seen.add(variable);
+
+    return isDocsBinding(definition, scopeOf, seen);
   }
 
   if (expression.type === "MemberExpression") {
@@ -1469,21 +1490,23 @@ const holdsDocs = (node: ESTree.Expression, scope: Scope | null): boolean => {
 
   if (expression.type === "LogicalExpression") {
     return (
-      holdsDocs(expression.left, scope) || holdsDocs(expression.right, scope)
+      holdsDocs(expression.left, scopeOf, seen) ||
+      holdsDocs(expression.right, scopeOf, seen)
     );
   }
 
   if (expression.type === "ConditionalExpression") {
     return (
-      holdsDocs(expression.consequent, scope) ||
-      holdsDocs(expression.alternate, scope)
+      holdsDocs(expression.consequent, scopeOf, seen) ||
+      holdsDocs(expression.alternate, scopeOf, seen)
     );
   }
 
   if (expression.type === "ObjectExpression") {
     return expression.properties.some(
       (property) =>
-        property.type === "SpreadElement" && holdsDocs(property.argument, scope)
+        property.type === "SpreadElement" &&
+        holdsDocs(property.argument, scopeOf, seen)
     );
   }
 
@@ -1502,7 +1525,7 @@ const holdsDocs = (node: ESTree.Expression, scope: Scope | null): boolean => {
     expression.callee.name === "structuredClone" &&
     copied !== undefined &&
     copied.type !== "SpreadElement" &&
-    holdsDocs(copied, scope)
+    holdsDocs(copied, scopeOf, seen)
   );
 };
 
@@ -1521,9 +1544,11 @@ const noRawDocLookup = defineRule({
       return {};
     }
 
+    const scopeOf = (node: ESTree.Node) => context.sourceCode.getScope(node);
+
     const check = (node: ESTree.Node, docs: ESTree.Expression) => {
       if (
-        holdsDocs(docs, context.sourceCode.getScope(node)) &&
+        holdsDocs(docs, scopeOf) &&
         !(file === DOC_LOOKUP_HOME && isInsideStoredDoc(node))
       ) {
         context.report({ messageId: "rawLookup", node });

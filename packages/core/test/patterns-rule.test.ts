@@ -387,6 +387,10 @@ describe("rat-stack pattern rules", () => {
     "export const f = function* (store: Store, name: string) { const stored = yield* store.readDocs(name); return stored[name]; };",
     "export const f = (store: Store, name: string) => store.readDocs(name).pipe(Effect.map((stored) => stored[name]));",
     "export const f = (store: Store, name: string) => Effect.map(store.readDocs(name), (stored) => stored[name]);",
+    "export const f = (list: Docs, name: string) => { const row = list; { const list = row; return list[name]; } };",
+    "export const f = (list: string[], report: Report) => { const row = report.docs; return list.map((name) => { const list = row; return list[name]; }); };",
+    "export const f = (table: Table, report: Report, name: string) => { { const table = report.docs; var kept = table; } return kept[name]; };",
+    "export const f = (report: Report, name: string) => { var a: any = b ?? report.docs; var b: any = a; return b[name]; };",
   ])("refuses the raw doc lookup in %s", (source) => {
     expect(lookupsIn(lintFixture("packages/core/src", `${source}\n`))).toBe(1);
     expect(lintFixture("packages/core/test", `${source}\n`).status).toBe(0);
@@ -399,7 +403,15 @@ describe("rat-stack pattern rules", () => {
     "export const f = (report: Report) => report.docs.done;",
     "export const f = (cases: Record<string, string>, name: string) => cases[name];",
     "export const f = (docs: Docs, names: readonly string[]) => { const count = Object.keys(docs); return count[names.length]; };",
+    "export const f = (table: Record<string, number>, key: string) => { const copy = table; { const table = copy; return table[key]; } };",
+    "export const f = (list: number[][], i: number) => { const row = list; return row.map((_, j) => { const list = row; return list[j]; }); };",
+    "export const f = (key: string) => { const a: Record<string, number> = a; return a[key]; };",
+    "export const f = (key: string) => { var a: any = b; var b: any = a; return a[key]; };",
+    "export const f = (table: Table, report: Report, key: string) => { const row = table; { const table = report.docs; return row[key]; } };",
   ])("leaves %s alone", (source) => {
-    expect(lookupsIn(lintFixture("packages/core/src", `${source}\n`))).toBe(0);
+    const result = lintFixture("packages/core/src", `${source}\n`);
+
+    expect(result.output).not.toContain(rawDocLookup);
+    expect(result.status).toBe(0);
   });
 });

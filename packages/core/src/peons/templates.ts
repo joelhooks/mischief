@@ -71,10 +71,13 @@ export const mergePeonTemplate = (
         })
     ),
     Effect.filterOrFail(
-      (template) => template.model === "opus" || template.model === "sol",
+      (template) =>
+        ["opus", "sol", "claude-opus-5-5", "claude-opus-5-6"].includes(
+          template.model
+        ),
       (template) =>
         new PeonRefused({
-          reason: `Model ${template.model} is outside the slice-1 box map; substituting it would run the wrong model. Set model to opus or sol in savePeonTemplate or spawnPeon overrides. Wider models are a later slice.`,
+          reason: `Model ${template.model} is outside the slice-1 box map; substituting it would run the wrong model. Set model to opus, sol, claude-opus-5-5 or claude-opus-5-6 in savePeonTemplate or spawnPeon overrides.`,
         })
     )
   );

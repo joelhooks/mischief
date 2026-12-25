@@ -265,6 +265,7 @@ const fixture = (guardMs = 30_000) => {
     seed: (requestId: string, receipt: typeof PeonRequestReceipt.Type) => {
       results.set(requestId, receipt);
     },
+    checkpoint: options.storage.commit,
     seedStored: (row: PeonStoredValue) => {
       stored = row;
     },
@@ -283,6 +284,41 @@ const fixture = (guardMs = 30_000) => {
   };
 };
 
+it.effect.each([
+  { model: "opus", expected: "claude-opus-5-6" },
+  { model: "claude-opus-5-5", expected: "claude-opus-5-5" },
+  { model: "claude-opus-5-6", expected: "claude-opus-5-6" },
+  { model: "sol", expected: "sol" },
+])(
+  "fresh recipes freeze $model before dispatch while clones inherit the stored model",
+  ({ model, expected }) =>
+    Effect.gen(function* freeze() {
+      const world = fixture();
+      const recipe = { ...template, model };
+
+      const report = yield* world
+        .host()
+        .initialize(
+          { ...entry, template: { name: "saved", version: 2 } },
+          recipe,
+          false
+        );
+
+      expect(report.resolvedTemplate.model).toBe(expected);
+      expect(world.calls[0]?.body?.template?.model).toBe(expected);
+      expect(recipe.model).toBe(model);
+      const clone = fixture();
+      const copied = yield* clone.host().initialize(entry, recipe, true);
+      expect(copied.resolvedTemplate.model).toBe(model);
+
+      const resumed = yield* clone
+        .host()
+        .command("resume", "restore", "RESUME");
+
+      expect(resumed.resolvedTemplate.model).toBe(model);
+    })
+);
+
 it.effect("pre-B rows replay the byte trace recorded on 32e68c9", () =>
   Effect.gen(function* legacyTrace() {
     const test = fixture();
@@ -290,7 +326,33 @@ it.effect("pre-B rows replay the byte trace recorded on 32e68c9", () =>
     const resumed = () =>
       test.host().command("resume", "legacy-resume", "RESUME");
 
+    yield* test.checkpoint(
+      {
+        idleAt: 0,
+        pending: {
+          boxRequestId:
+            "3360a22ad6acb3a1830d488b443f5acb2ec035c4eaf96e13f3553f452b10cefc",
+          inputHash:
+            "2b6261e974f28314ab9d1d2610ba7d3b9388754fd376a865369fba3d2fc1d35e",
+          kind: "spawn",
+          requestId: "spawn/peon-a",
+          resumeRequestId:
+            "2abab672076c9f62237cb2dcf3ca9afc8bafe24b3d0400b8a23c1b9cdf98ca6e",
+        },
+        report: {
+          ...entry,
+          state: "attaching",
+          bytes: null,
+          fault: null,
+          lastTurn: null,
+          resolvedTemplate: { ...template, model: "opus" },
+          usage: emptyPeonUsage,
+        },
+      },
+      30_000
+    );
     yield* test.host().initialize(entry, template, false);
+    expect(test.calls[0]?.body?.template?.model).toBe("opus");
     yield* TestClock.adjust("60 seconds");
     yield* test.host().idle();
     test.fail(

@@ -190,21 +190,30 @@ it.effect.prop(
 );
 
 it.effect.prop(
-  "only opus and sol may be selected by template overrides",
-  { model: Schema.Union([Schema.Literals(["opus", "sol"]), Schema.String]) },
+  "template overrides accept only the two aliases and both pinned Opus versions",
+  {
+    model: Schema.Union([
+      Schema.Literals(["opus", "sol", "claude-opus-5-5", "claude-opus-5-6"]),
+      Schema.String,
+    ]),
+  },
   ({ model }) =>
     Effect.gen(function* modelMap() {
       const result = yield* mergePeonTemplate(fullPeonTemplate, { model }).pipe(
         Effect.result
       );
 
-      if (["opus", "sol"].includes(model)) {
+      if (
+        ["opus", "sol", "claude-opus-5-5", "claude-opus-5-6"].includes(model)
+      ) {
         expect(Result.isSuccess(result)).toBe(true);
       } else {
         expect(Result.isFailure(result)).toBe(true);
 
         if (Result.isFailure(result)) {
-          expect(result.failure.reason).toContain("opus or sol");
+          expect(result.failure.reason).toContain(
+            "opus, sol, claude-opus-5-5 or claude-opus-5-6"
+          );
           expect(result.failure.reason).toContain("spawnPeon");
         }
       }

@@ -58669,8 +58669,8 @@ var mergePeonTemplate = (base3, overrides) => Schema7.decodeUnknownEffect(PeonTe
   workspace: base3.workspace === void 0 && overrides.workspace === void 0 ? void 0 : { ...base3.workspace, ...overrides.workspace }
 }).pipe(Effect4.mapError(() => new PeonRefused({
   reason: "Template overrides do not resolve to a valid template. Supply a complete owner/repo and 40-hex SHA workspace, positive limits (limits.memory and limits.tmp use positive integer sizes with b, k, m or g units) and millisecond timers; retry savePeonTemplate or spawnPeon."
-})), Effect4.filterOrFail((template) => template.model === "opus" || template.model === "sol", (template) => new PeonRefused({
-  reason: `Model ${template.model} is outside the slice-1 box map; substituting it would run the wrong model. Set model to opus or sol in savePeonTemplate or spawnPeon overrides. Wider models are a later slice.`
+})), Effect4.filterOrFail((template) => ["opus", "sol", "claude-opus-5-5", "claude-opus-5-6"].includes(template.model), (template) => new PeonRefused({
+  reason: `Model ${template.model} is outside the slice-1 box map; substituting it would run the wrong model. Set model to opus, sol, claude-opus-5-5 or claude-opus-5-6 in savePeonTemplate or spawnPeon overrides.`
 })));
 var builtinPeonTemplates = [
   { name: "full", template: fullPeonTemplate, version: 1 },
@@ -89282,6 +89282,7 @@ var idleAlarm = (stored2) => {
   );
 };
 var indexOf = Schema120.decodeUnknownSync(PeonIndexEntry);
+var freezeSpawnModel = (template) => template.model === "opus" ? { ...template, model: "claude-opus-5-6" } : template;
 var sameTemplate = Schema120.toEquivalence(PeonTemplate);
 var acknowledgedStates = {
   destroy: "destroyed",
@@ -89310,10 +89311,12 @@ var assertPeonSpawnable = (template) => {
       )
     );
   }
-  if (template.model !== "opus" && template.model !== "sol") {
+  if (!["opus", "sol", "claude-opus-5-5", "claude-opus-5-6"].includes(
+    template.model
+  )) {
     return Effect77.fail(
       failure5(
-        `Model ${template.model} is not in the box map; silently substituting would run the wrong model. Use opus or sol in spawnPeon overrides; wider models are a later slice.`
+        `Model ${template.model} is not in the box map; silently substituting would run the wrong model. Use opus, sol, claude-opus-5-5 or claude-opus-5-6 in spawnPeon overrides.`
       )
     );
   }
@@ -89886,7 +89889,8 @@ var peonHost = ({
         if (existing.pending === null) {
           const { state: state3, resolvedTemplate } = existing.report;
           if ((state3 === "spawned" || state3 === "suspended") && receipt !== void 0 && "retryable" in receipt) {
-            if (!sameTemplate(template, resolvedTemplate)) {
+            const retryTemplate = resolvedTemplate.model === "opus" ? template : freezeSpawnModel(template);
+            if (!sameTemplate(retryTemplate, resolvedTemplate)) {
               return yield* failure5(
                 `Peon ${entry3.peonId} already recorded different spawn input. Retry with the original template and overrides, or call spawnPeon with a fresh peonId.`
               );
@@ -89913,7 +89917,7 @@ var peonHost = ({
           bytes: null,
           fault: null,
           lastTurn: null,
-          resolvedTemplate: template,
+          resolvedTemplate: cloned ? template : freezeSpawnModel(template),
           state: "spawned",
           usage: emptyPeonUsage
         }

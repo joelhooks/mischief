@@ -231,6 +231,11 @@ const idleAlarm = (stored: PeonStoredValue) => {
 
 const indexOf = Schema.decodeUnknownSync(PeonIndexEntry);
 
+const freezeSpawnModel = (template: typeof PeonTemplate.Type) =>
+  template.model === "opus"
+    ? { ...template, model: "claude-opus-5-6" }
+    : template;
+
 const sameTemplate = Schema.toEquivalence(PeonTemplate);
 
 const acknowledgedStates = {
@@ -274,10 +279,14 @@ export const assertPeonSpawnable = (template: typeof PeonTemplate.Type) => {
     );
   }
 
-  if (template.model !== "opus" && template.model !== "sol") {
+  if (
+    !["opus", "sol", "claude-opus-5-5", "claude-opus-5-6"].includes(
+      template.model
+    )
+  ) {
     return Effect.fail(
       failure(
-        `Model ${template.model} is not in the box map; silently substituting would run the wrong model. Use opus or sol in spawnPeon overrides; wider models are a later slice.`
+        `Model ${template.model} is not in the box map; silently substituting would run the wrong model. Use opus, sol, claude-opus-5-5 or claude-opus-5-6 in spawnPeon overrides.`
       )
     );
   }
@@ -1128,7 +1137,12 @@ export const peonHost = ({
             receipt !== undefined &&
             "retryable" in receipt
           ) {
-            if (!sameTemplate(template, resolvedTemplate)) {
+            const retryTemplate =
+              resolvedTemplate.model === "opus"
+                ? template
+                : freezeSpawnModel(template);
+
+            if (!sameTemplate(retryTemplate, resolvedTemplate)) {
               return yield* failure(
                 `Peon ${entry.peonId} already recorded different spawn input. Retry with the original template and overrides, or call spawnPeon with a fresh peonId.`
               );
@@ -1160,7 +1174,7 @@ export const peonHost = ({
           bytes: null,
           fault: null,
           lastTurn: null,
-          resolvedTemplate: template,
+          resolvedTemplate: cloned ? template : freezeSpawnModel(template),
           state: "spawned",
           usage: emptyPeonUsage,
         },

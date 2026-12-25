@@ -9,7 +9,9 @@ import {
   callerThinksFrom,
   FLEET_CALLER_THINKS_VAR,
 } from "./caller-thinks.js";
-import { mailConfirmed } from "./escalation.js";
+import { holdAlarmTargets, mailConfirmed } from "./escalation.js";
+import { digestName, digestExists, failureDigest } from "./failure-digest.js";
+import type { FailureItem } from "./failure-digest.js";
 import { nameFor } from "./fleet-names.js";
 import type { Env } from "./plan-run-object.js";
 import { POSTBOX_NAME } from "./postbox-object.js";
@@ -66,6 +68,33 @@ export class CallerThinks extends DurableObject<Env> {
     });
   }
 
+  private digest() {
+    return failureDigest({
+      storage: this.ctx.storage,
+      targets: holdAlarmTargets(this.env.MISCHIEF_HOLD_ALARM_TO),
+      mailReach: () => this.env.MISCHIEF_MAIL_REACH,
+      postbox: () => this.env.POSTBOX.getByName(POSTBOX_NAME),
+      arm: (at) =>
+        Effect.promise(async () => {
+          await this.ctx.storage.setAlarm(at);
+        }),
+    });
+  }
+  private requireName(name: string, permit = false) {
+    const id = this.env.CALLER_THINKS.idFromName(name);
+
+    if ((permit && name.startsWith("digest:")) || !this.ctx.id.equals(id)) {
+      throw new Error(
+        "Wrong caller object role. Use the caller DID for permits and its digest instance for failure mail."
+      );
+    }
+  }
+  async collect(item: FailureItem) {
+    this.requireName(
+      digestName(item.name.slice(0, item.name.lastIndexOf("/")))
+    );
+    await Effect.runPromise(this.digest().collect(item));
+  }
   async acquire(
     caller: string,
     id: string,
@@ -73,6 +102,7 @@ export class CallerThinks extends DurableObject<Env> {
     key: string,
     fleet = false
   ) {
+    this.requireName(caller, true);
     const share = fleet ? Result.getOrThrow(this.fleetShare) : undefined;
 
     return await Effect.runPromise(
@@ -114,6 +144,12 @@ export class CallerThinks extends DurableObject<Env> {
   }
 
   override async alarm() {
+    if (digestExists(this.ctx.storage)) {
+      await Effect.runPromise(this.digest().alarm);
+
+      return;
+    }
+
     await Effect.runPromise(
       this.host
         .alarm()

@@ -6,13 +6,14 @@ import { Effect, Option, Result, Schema } from "effect";
 
 import { withDeadline } from "./call-deadline.js";
 import type { ObjectCall } from "./call-deadline.js";
+import type { FailureItem } from "./failure-digest.js";
 import { recipientReachReason } from "./fleet-mail-policy.js";
 import type { PostboxRpc } from "./postbox-mail.js";
 
 const TARGET =
   "CREATE TABLE IF NOT EXISTS mischief_escalate_to (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL)";
 
-const SEALED =
+export const SEALED =
   "CREATE TABLE IF NOT EXISTS mischief_escalations (notice TEXT PRIMARY KEY, envelope TEXT NOT NULL, message_id TEXT NOT NULL)";
 
 const HOST_DEFAULT = "";
@@ -274,7 +275,7 @@ export const mailConfirmed = (
   to: string,
   notice: string,
   text: string
-) => {
+): Effect.Effect<void, string> => {
   ports.storage.sql.exec(SEALED);
 
   return Option.match(ports.objectName(), {
@@ -296,6 +297,7 @@ export const mailConfirmed = (
 };
 
 export interface CallerMailPorts {
+  readonly collect?: (did: string, item: FailureItem) => Promise<void>;
   readonly selfOnly?: () => boolean;
   readonly mailReach?: () => string | undefined;
   readonly objectName: () => Option.Option<string>;
@@ -338,6 +340,56 @@ const submitterOf = (ports: CallerMailPorts) => {
   return { did, mailbox: Option.getOrUndefined(fleetNameOf(did)) };
 };
 
+const grouped = Effect.fn("Mischief.collectFailures")(function* grouped(
+  ports: CallerMailPorts,
+  notice: string,
+  text: string,
+  reason: string
+) {
+  const name = Option.getOrUndefined(ports.objectName());
+  const { collect } = ports;
+
+  if (collect === undefined || name === undefined) {
+    return false;
+  }
+
+  const { did } = submitterOf(ports);
+  const { sql } = ports.storage;
+  sql.exec("CREATE TABLE IF NOT EXISTS grouped (id TEXT PRIMARY KEY)");
+
+  if (sql.exec("SELECT 1 FROM grouped WHERE id=?", notice).toArray().length) {
+    return true;
+  }
+
+  const item = {
+    name,
+    text,
+    reason,
+    selfOnly: ports.selfOnly?.() === true,
+    hold: notice === "hold-alarm",
+  };
+
+  const result = yield* Effect.tryPromise(async () => {
+    await collect(did, item);
+  }).pipe(Effect.timeout("2 seconds"), Effect.result);
+
+  if (Result.isSuccess(result)) {
+    sql.exec("INSERT OR IGNORE INTO grouped VALUES (?)", notice);
+  } else {
+    yield* Effect.logWarning(
+      JSON.stringify({
+        event: "failure_digest_unavailable",
+        name,
+        notice,
+        reason: result.failure._tag,
+        action: "send single notice",
+      })
+    );
+  }
+
+  return Result.isSuccess(result);
+});
+
 export const alarmOnFailure =
   (ports: CallerMailPorts) =>
   (runId: string, failures: readonly StepFailure[], notice: string) =>
@@ -346,7 +398,15 @@ export const alarmOnFailure =
       const target = escalationTargetOf(ports.storage);
       const text = failedText(runId, failures);
 
-      if (mailbox !== undefined && !Option.contains(target, mailbox)) {
+      const reason = failures.map((f) => f.reason).join("; ");
+      const queued = yield* grouped(ports, notice, text, reason);
+      const same = Option.contains(target, mailbox ?? "");
+
+      if (queued && same) {
+        return;
+      }
+
+      if (!queued && mailbox !== undefined && !same) {
         yield* callerMailOnce(ports)(
           runId,
           mailbox,
@@ -397,7 +457,15 @@ export const alarmOnHolds =
           : "delivery was not confirmed; the submitter may already have the message";
       });
 
-      const reason = yield* fallback;
+      const reason = (yield* grouped(
+        ports,
+        notice,
+        text,
+        held.map((h) => h.error || h.cause).join("; ")
+      ))
+        ? null
+        : yield* fallback;
+
       const hosts = new Set(reason === null ? [] : targets);
 
       if (target !== undefined && target !== mailbox && !hosts.has(target)) {

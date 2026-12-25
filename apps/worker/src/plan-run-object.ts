@@ -50,6 +50,8 @@ import {
   alarmOnHolds,
   mailOnce,
 } from "./escalation.js";
+import { digestName } from "./failure-digest.js";
+import type { FailureItem } from "./failure-digest.js";
 import type { FleetDirectory } from "./fleet-directory-object.js";
 import {
   FLEET_MAIL_HEADER,
@@ -321,6 +323,9 @@ export class PlanRun extends DurableObject<Env> {
     const postbox = () => env.POSTBOX.get(env.POSTBOX.idFromName(POSTBOX_NAME));
 
     const mailPorts = {
+      collect: async (did: string, item: FailureItem) => {
+        await env.CALLER_THINKS.getByName(digestName(did)).collect(item);
+      },
       mailReach: () => env.MISCHIEF_MAIL_REACH,
       selfOnly: this.fleetMail.selfOnly,
       objectName: () => objectOf(ctx.storage),

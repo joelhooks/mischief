@@ -1,4 +1,4 @@
-import { Effect, Ref } from "effect";
+import { Cause, Clock, Effect, Exit, Ref } from "effect";
 
 export type PreparationStep =
   | "mirror_clone"
@@ -13,7 +13,8 @@ export const preparationMonitor = Effect.gen(function* preparationMonitor() {
   );
 
   const begin = Effect.fn("WorkspaceBridge.beginPreparation")(function* begin(
-    repo: string
+    repo: string,
+    deadline?: number
   ) {
     const step = yield* Ref.make<PreparationStep | undefined>(undefined);
     const enter = (next: PreparationStep) => Ref.set(step, next);
@@ -36,7 +37,7 @@ export const preparationMonitor = Effect.gen(function* preparationMonitor() {
       )
     );
 
-    yield* Effect.addFinalizer(() =>
+    yield* Effect.addFinalizer((exit) =>
       Effect.gen(function* failed() {
         const current = yield* Ref.get(step);
 
@@ -44,9 +45,21 @@ export const preparationMonitor = Effect.gen(function* preparationMonitor() {
           return;
         }
 
-        yield* Ref.update(failures, (previous) =>
-          new Map(previous).set(repo, current)
-        );
+        if (
+          Exit.isFailure(exit) &&
+          Cause.hasInterruptsOnly(exit.cause) &&
+          (deadline === undefined ||
+            (yield* Clock.currentTimeMillis) < deadline)
+        ) {
+          return;
+        }
+
+        if (current !== "missing_commit") {
+          yield* Ref.update(failures, (previous) =>
+            new Map(previous).set(repo, current)
+          );
+        }
+
         yield* Effect.logError(
           JSON.stringify({ event: "box_prepare_failed", repo, step: current })
         );

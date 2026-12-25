@@ -132,7 +132,8 @@ export class Sandbox extends Context.Service<
   Sandbox,
   {
     readonly run: (
-      request: WorkspaceRequest
+      request: WorkspaceRequest,
+      deadline?: number
     ) => Effect.Effect<Completion, BridgeFailure>;
     readonly prepareFailures: Effect.Effect<number>;
     readonly sweep: Effect.Effect<void, BridgeFailure>;
@@ -238,7 +239,8 @@ export class Sandbox extends Context.Service<
         );
 
         const run = Effect.fn("WorkspaceSandbox.run")(function* run(
-          request: WorkspaceRequest
+          request: WorkspaceRequest,
+          deadline?: number
         ) {
           const model = yield* peonModelOf(request.model);
 
@@ -252,7 +254,19 @@ export class Sandbox extends Context.Service<
             );
           }
 
-          const preparation = yield* monitor.begin(request.workspace.repo);
+          const input = promptOf(request);
+
+          if (new TextEncoder().encode(input).byteLength > 8 * 1024 * 1024) {
+            return yield* refusal(
+              "The workspace prompt exceeds 8 MiB. Reduce the input before retrying.",
+              413
+            );
+          }
+
+          const preparation = yield* monitor.begin(
+            request.workspace.repo,
+            deadline
+          );
 
           const checkout = yield* exports.checkout(
             request.workspace,
@@ -271,15 +285,6 @@ export class Sandbox extends Context.Service<
           );
           yield* preparation.passed("export");
           yield* preparation.enter("start");
-          const input = promptOf(request);
-
-          if (new TextEncoder().encode(input).byteLength > 8 * 1024 * 1024) {
-            return yield* refusal(
-              "The workspace prompt exceeds 8 MiB. Reduce the input before retrying.",
-              413
-            );
-          }
-
           yield* (yield* Ref.getAndSet(leaderChosen, true))
             ? Deferred.await(primed)
             : Effect.addFinalizer(() => Deferred.succeed(primed, true));

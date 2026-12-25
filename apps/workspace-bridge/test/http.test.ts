@@ -181,7 +181,7 @@ it.effect(
       ] as const) {
         yield* Ref.set(fault, phase);
         expect((yield* post(request)).status).toBe(status);
-        yield* health(1);
+        yield* health(step === "missing_commit" ? 0 : 1);
         expect(errors.flat().at(-1)).toBe(
           JSON.stringify({
             event: "box_prepare_failed",
@@ -192,6 +192,9 @@ it.effect(
       }
 
       expect(errors.flat()).toHaveLength(5);
+      yield* Ref.set(fault, "cat-file");
+      expect((yield* post(request)).status).toBe(400);
+      yield* health(1);
       yield* Ref.set(fault, "no-fault");
       expect(
         (yield* post({

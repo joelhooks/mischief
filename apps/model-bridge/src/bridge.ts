@@ -2,6 +2,7 @@ import { Context, Effect, Layer, Option, Ref, Semaphore } from "effect";
 
 import { BridgeFailure } from "./bridge-failure.js";
 import { runCall } from "./call-machine.js";
+import type { Health } from "./catalogue.js";
 import { PiProcess } from "./pi-process.js";
 import type { Completion, ResponsesRequest } from "./protocol.js";
 
@@ -12,6 +13,7 @@ export const BRIDGE_VERSION = "0.1.0";
 export class Bridge extends Context.Service<
   Bridge,
   {
+    readonly models: Effect.Effect<Health>;
     readonly inFlight: Effect.Effect<number>;
     readonly run: (
       request: ResponsesRequest
@@ -50,10 +52,14 @@ export class Bridge extends Context.Service<
         });
 
       return Bridge.of({
+        models: process.models,
         inFlight: Ref.get(inFlight),
         run: (request) =>
           runCall(request).pipe(
-            Effect.provideService(PiProcess, PiProcess.of({ run: guarded }))
+            Effect.provideService(
+              PiProcess,
+              PiProcess.of({ ...process, run: guarded })
+            )
           ),
       });
     })

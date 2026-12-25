@@ -4,9 +4,12 @@ import { readFileSync, readdirSync } from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- This process fixture reads the child-specific settings path.
 import path from "node:path";
 
-import { Schema } from "effect";
-
 if (process.argv.includes("--list-models")) {
+  if (process.argv.includes("/empty.ts")) {
+    process.stdout.write('No models matching "claude-opus-5-"\n');
+    process.exit(0);
+  }
+
   if (process.argv.includes("/broken.ts")) {
     process.stderr.write("private catalogue diagnostic");
     process.exit(17);
@@ -14,7 +17,11 @@ if (process.argv.includes("--list-models")) {
 
   process.stdout.write("claude-bridge  claude-opus-5-5  1M  128K  yes  yes\n");
 
-  if (!process.argv.includes("/old.ts")) {
+  if (process.argv.includes("/small.ts")) {
+    process.stdout.write(
+      "claude-bridge  claude-opus-5-6  200K  128K  yes  yes\n"
+    );
+  } else if (!process.argv.includes("/old.ts")) {
     process.stdout.write(
       "claude-bridge  claude-opus-5-6  1M  128K  yes  yes\n"
     );
@@ -23,7 +30,16 @@ if (process.argv.includes("--list-models")) {
   process.exit(0);
 }
 
+if (process.argv.includes("/unloaded.ts")) {
+  process.stderr.write(
+    'Error: Model "claude-bridge/claude-opus-5-6" not found. Use --list-models to see available models.\nWarning: No models available.\n'
+  );
+  process.exit(1);
+}
+
 const input = readFileSync(0, "utf-8");
+
+const { Schema } = await import("effect");
 
 const agentDir = Schema.decodeUnknownSync(Schema.String)(
   process.env.PI_CODING_AGENT_DIR
@@ -43,6 +59,12 @@ const text = JSON.stringify({
     readFileSync(path.join(agentDir, "settings.json"), "utf-8")
   ),
 });
+
+if (process.argv.includes("/race.ts")) {
+  process.stderr.write(
+    'Warning: Model "claude-opus-5-6" not found for provider "claude-bridge". Using custom model id.\n'
+  );
+}
 
 process.stderr.write(`diagnostic must not be logged: ${input}`);
 

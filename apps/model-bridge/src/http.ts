@@ -89,9 +89,25 @@ export const bridgeRoutes = (key: Redacted.Redacted) =>
     HttpRouter.add(
       "GET",
       "/healthz",
-      Bridge.use(({ inFlight }) => inFlight).pipe(
-        Effect.map((inFlight) =>
-          HttpServerResponse.jsonUnsafe({ inFlight, version: BRIDGE_VERSION })
+      Bridge.use(({ inFlight, models }) =>
+        Effect.all({ inFlight, models })
+      ).pipe(
+        Effect.map(({ inFlight, models }) =>
+          HttpServerResponse.jsonUnsafe({
+            inFlight,
+            models: Object.fromEntries(
+              Object.entries(models).map(([id, issue]) => [
+                id,
+                issue === null
+                  ? { state: "ready" }
+                  : {
+                      state: issue.status === 400 ? "blocked" : "unknown",
+                      reason: issue.message,
+                    },
+              ])
+            ),
+            version: BRIDGE_VERSION,
+          })
         )
       )
     )

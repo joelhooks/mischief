@@ -93,6 +93,9 @@ export const failureOf = (
   });
 };
 
+const outputLimit =
+  /^API Error: Claude's response exceeded the \d+ output token maximum\. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable\.$/u;
+
 export const completionOf = Effect.fn("Bridge.completionOf")(
   function* completionOf(stdout: string, exitCode: number, stderr: string) {
     let completion: Completion | undefined;
@@ -130,7 +133,13 @@ export const completionOf = Effect.fn("Bridge.completionOf")(
         Schema.fromJsonString(End)
       )(line).pipe(Effect.mapError(malformed));
 
-      if (message.stopReason === "error" || message.stopReason === "aborted") {
+      const truncated =
+        message.stopReason === "error" &&
+        outputLimit.test(message.errorMessage ?? "");
+
+      const stopReason = truncated ? "length" : message.stopReason;
+
+      if (stopReason === "error" || stopReason === "aborted") {
         return yield* failureOf(exitCode, message.errorMessage ?? stderr);
       }
 
@@ -139,8 +148,14 @@ export const completionOf = Effect.fn("Bridge.completionOf")(
       }
 
       completion = {
-        stopReason: message.stopReason,
+        stopReason,
         text: message.content
+          .filter(
+            (part) =>
+              !truncated ||
+              part.type !== "text" ||
+              part.text !== message.errorMessage
+          )
           .flatMap((part) => (part.type === "text" ? [part.text] : []))
           .join(""),
         usage: message.usage,

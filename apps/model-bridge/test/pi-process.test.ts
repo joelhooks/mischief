@@ -49,12 +49,27 @@ it.effect(
         pi: path.join(import.meta.dirname, "fake-pi.ts"),
       };
 
+      const unsupported = yield* PiProcess.use(() => Effect.void).pipe(
+        Effect.provide(PiProcess.layer({ ...config, extension: "/old.ts" })),
+        Effect.flip
+      );
+
+      expect(String(unsupported)).toContain("claude-opus-5-6");
+
       const receipts = yield* Effect.gen(function* childCalls() {
         const pi = yield* PiProcess;
 
         return yield* Effect.forEach([16, 128_000], (max_output_tokens) =>
           pi
-            .run({ ...request, max_output_tokens })
+            .run({
+              ...request,
+              max_output_tokens,
+              model:
+                max_output_tokens === 16
+                  ? "claude-opus-5-5"
+                  : "claude-opus-5-6",
+              reasoning: { effort: "max" },
+            })
             .pipe(
               Effect.flatMap(({ text }) =>
                 Schema.decodeEffect(Schema.fromJsonString(ChildReceipt))(text)
@@ -83,6 +98,14 @@ it.effect(
         expect(receipt.inheritedOwner).toBeNull();
         expect(receipt.debug).toBe("0");
         expect(receipt.maxTokens).toBe(index === 0 ? "16" : "128000");
+        expect(receipt.args[receipt.args.indexOf("--model") + 1]).toBe(
+          index === 0
+            ? "claude-bridge/claude-opus-5-5"
+            : "claude-bridge/claude-opus-5-6"
+        );
+        expect(receipt.args[receipt.args.indexOf("--thinking") + 1]).toBe(
+          "xhigh"
+        );
         expect(receipt.args).toContain("--no-tools");
         expect(receipt.args).toContain("--no-extensions");
         expect(receipt.args).toContain("--no-session");

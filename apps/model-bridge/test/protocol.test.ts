@@ -142,6 +142,36 @@ it.effect.prop(
     })
 );
 
+it.effect(
+  "Claude Code's output ceiling error preserves partial text as length, not a completed verdict",
+  () =>
+    Effect.gen(function* truncated() {
+      const errorMessage =
+        "API Error: Claude's response exceeded the 128000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.";
+
+      const result = yield* completionOf(
+        JSON.stringify({
+          type: "message_end",
+          message: {
+            role: "assistant",
+            stopReason: "error",
+            errorMessage,
+            content: [
+              { type: "text", text: "partial" },
+              { type: "text", text: errorMessage },
+            ],
+            usage: { input: 5, output: 1, cacheRead: 0, cacheWrite: 0 },
+          },
+        }),
+        0,
+        ""
+      );
+
+      expect(result).toMatchObject({ stopReason: "length", text: "partial" });
+      expect(sseOf(result, "cut")).toContain("response.incomplete");
+    })
+);
+
 const Failure = Schema.Struct({
   exit: Schema.Literals([0, 1, 2, 137]),
   status: Schema.Literals([
@@ -202,6 +232,7 @@ it.effect(
       };
 
       for (const extra of [
+        { model: "claude-opus-5-7" },
         { tools: [] },
         { reasoning: { effort: "off" } },
         { reasoning: { effort: "minimal" } },

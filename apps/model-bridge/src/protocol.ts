@@ -36,6 +36,11 @@ const AssistantMessage = Schema.Struct({
   type: Schema.Literal("message"),
 });
 
+export const OpusModel = Schema.Literals([
+  "claude-opus-5-5",
+  "claude-opus-5-6",
+]);
+
 export const ResponsesRequestSchema = Schema.Struct({
   include: Schema.optionalKey(
     Schema.Tuple([Schema.Literal("reasoning.encrypted_content")])
@@ -47,7 +52,7 @@ export const ResponsesRequestSchema = Schema.Struct({
   max_output_tokens: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ maximum: 128_000, minimum: 16 }))
   ),
-  model: Schema.Literal("claude-opus-5-5"),
+  model: OpusModel,
   prompt_cache_key: Schema.optionalKey(
     Schema.String.check(Schema.isMaxLength(64))
   ),
@@ -71,7 +76,7 @@ export const decodeRequest = (body: string) =>
     Effect.mapError(
       (cause) =>
         new BridgeFailure({
-          message: `Invalid Responses request: ${String(cause)}. Send only text messages for claude-opus-5-5 with stream=true and a declared effort (low, medium, high, xhigh, max).`,
+          message: `Invalid Responses request: ${String(cause)}. Send only text messages for claude-opus-5-5 or claude-opus-5-6 with stream=true and a declared effort (low, medium, high, xhigh, max).`,
           status: 400,
         })
     )

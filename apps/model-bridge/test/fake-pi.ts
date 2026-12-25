@@ -6,6 +6,18 @@ import path from "node:path";
 
 import { Schema } from "effect";
 
+if (process.argv.includes("--list-models")) {
+  process.stdout.write("claude-bridge  claude-opus-5-5  1M  128K  yes  yes\n");
+
+  if (!process.argv.includes("/old.ts")) {
+    process.stdout.write(
+      "claude-bridge  claude-opus-5-6  1M  128K  yes  yes\n"
+    );
+  }
+
+  process.exit(0);
+}
+
 const input = readFileSync(0, "utf-8");
 
 const agentDir = Schema.decodeUnknownSync(Schema.String)(

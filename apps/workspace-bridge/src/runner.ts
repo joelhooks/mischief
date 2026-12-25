@@ -19,6 +19,7 @@ export interface Command {
 
 export interface ProcessOutput {
   readonly stderr?: string;
+  readonly stderrTruncated?: boolean;
   readonly exit: number;
   readonly stdout: string;
 }
@@ -57,10 +58,67 @@ export const collectBytes = <E>(
     return joined;
   });
 
-const collect = <E>(stream: Stream.Stream<Uint8Array, E>, limit: number) =>
-  collectBytes(stream, limit).pipe(
+const commandName = (executable: string) => {
+  const name = executable.split("/").at(-1) ?? "";
+
+  return [
+    "git",
+    "docker",
+    "tar",
+    "sha256sum",
+    "du",
+    "chmod",
+    "cp",
+    "stat",
+    "id",
+    "env",
+    "mv",
+    "sync",
+    "sh",
+  ].includes(name)
+    ? name
+    : "host command";
+};
+
+export const collectStdout = (
+  stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>,
+  executable: string
+) =>
+  collectBytes(stream, OUTPUT_LIMIT).pipe(
+    Effect.catchTag("BridgeFailure", () =>
+      Effect.fail(
+        refusal(
+          `${commandName(executable)} stdout exceeded the 16 MiB limit. Reduce command output or the workspace size before retrying.`,
+          400
+        )
+      )
+    ),
     Effect.map((bytes) => new TextDecoder().decode(bytes))
   );
+
+export const drainStderr = Effect.fnUntraced(function* drainStderr(
+  stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>
+) {
+  const prefix = new Uint8Array(64 * 1024);
+  let used = 0;
+  let stderrTruncated = false;
+  yield* Stream.runForEach(stream, (chunk) =>
+    Effect.sync(() => {
+      const length = Math.min(chunk.byteLength, prefix.length - used);
+      prefix.set(chunk.subarray(0, length), used);
+      used += length;
+
+      if (length < chunk.byteLength) {
+        stderrTruncated = true;
+      }
+    })
+  );
+
+  return {
+    stderr: new TextDecoder().decode(prefix.subarray(0, used)),
+    stderrTruncated,
+  };
+});
 
 export class Runner extends Context.Service<
   Runner,
@@ -93,21 +151,21 @@ export class Runner extends Context.Service<
             })
           );
 
-          const [stdout, , exit] = yield* Effect.all(
+          const [stdout, diagnostics, exit] = yield* Effect.all(
             [
-              collect(
+              collectStdout(
                 command.onStdout === undefined
                   ? child.stdout
                   : child.stdout.pipe(Stream.tap(command.onStdout)),
-                OUTPUT_LIMIT
+                command.executable
               ),
-              collect(child.stderr, 64 * 1024),
+              drainStderr(child.stderr),
               child.exitCode,
             ],
             { concurrency: "unbounded" }
           );
 
-          return { exit: Number(exit), stdout };
+          return { exit: Number(exit), stdout, ...diagnostics };
         },
         Effect.scoped,
         Effect.catchTag("PlatformError", () =>
@@ -125,15 +183,32 @@ export class Runner extends Context.Service<
   );
 }
 
-export const checked = (command: Command) =>
+const operation = (command: Command) => {
+  if (command.executable === "git") {
+    const subcommand =
+      command.args[0] === "--git-dir" ? command.args[2] : command.args[0];
+
+    if (subcommand === "clone" || subcommand === "fetch") {
+      return `git ${subcommand}`;
+    }
+
+    if (subcommand === "cat-file") {
+      return "git pinned commit check";
+    }
+  }
+
+  return commandName(command.executable);
+};
+
+export const checked = (command: Command, failureStatus: 400 | 503 = 400) =>
   Runner.use(({ run }) => run(command)).pipe(
     Effect.flatMap((output) =>
       output.exit === 0
         ? Effect.succeed(output.stdout)
         : Effect.fail(
             refusal(
-              `Host ${command.executable} exited ${output.exit}. Check the allowlisted mirror and host installation, then retry the pinned sha.`,
-              400
+              `Host ${operation(command)} exited ${output.exit}. Check the allowlisted mirror and host installation, then retry the pinned sha.`,
+              failureStatus
             )
           )
     )

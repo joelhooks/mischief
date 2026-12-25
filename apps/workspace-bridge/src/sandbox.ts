@@ -18,6 +18,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import { Exports, safePath } from "./exports.js";
 import { workspaceCompletion } from "./pi-output.js";
+import { preparationMonitor } from "./preparation.js";
 import { peonModelOf, refusal } from "./protocol.js";
 import type { WorkspaceRequest } from "./protocol.js";
 import { Runner } from "./runner.js";
@@ -133,6 +134,7 @@ export class Sandbox extends Context.Service<
     readonly run: (
       request: WorkspaceRequest
     ) => Effect.Effect<Completion, BridgeFailure>;
+    readonly prepareFailures: Effect.Effect<number>;
     readonly sweep: Effect.Effect<void, BridgeFailure>;
   }
 >()("@mischief/workspace-bridge/Sandbox") {
@@ -155,6 +157,7 @@ export class Sandbox extends Context.Service<
         const path = yield* Path.Path;
         const crypto = yield* SecureRandom.SecureRandom;
         const exports = yield* Exports;
+        const monitor = yield* preparationMonitor;
         const active = yield* Ref.make(new Set<string>());
         const primed = yield* Deferred.make<boolean>();
         const leaderChosen = yield* Ref.make(false);
@@ -249,7 +252,13 @@ export class Sandbox extends Context.Service<
             );
           }
 
-          const checkout = yield* exports.checkout(request.workspace);
+          const preparation = yield* monitor.begin(request.workspace.repo);
+
+          const checkout = yield* exports.checkout(
+            request.workspace,
+            preparation
+          );
+
           yield* safePath(checkout.path).pipe(
             Effect.provideService(FileSystem.FileSystem, fs),
             Effect.provideService(Path.Path, path),
@@ -260,6 +269,8 @@ export class Sandbox extends Context.Service<
               )
             )
           );
+          yield* preparation.passed("export");
+          yield* preparation.enter("start");
           const input = promptOf(request);
 
           if (new TextEncoder().encode(input).byteLength > 8 * 1024 * 1024) {
@@ -325,6 +336,8 @@ export class Sandbox extends Context.Service<
 
           const onStdout = (chunk: Uint8Array) =>
             Effect.gen(function* observeModelReply() {
+              yield* preparation.started;
+
               const lines = (
                 pendingLine + decoder.decode(chunk, { stream: true })
               ).split("\n");
@@ -363,10 +376,19 @@ export class Sandbox extends Context.Service<
             toolCalls: toolCalls(output.stdout),
           });
 
+          if ([125, 126, 127].includes(output.exit)) {
+            return yield* refusal(
+              `Docker could not start the workspace (exit ${output.exit}). Check the image and Docker service, then retry.`,
+              503
+            );
+          }
+
+          yield* preparation.started;
+
           return yield* workspaceCompletion(output.stdout, output.exit, model);
         }, Effect.scoped);
 
-        return Sandbox.of({ run, sweep });
+        return Sandbox.of({ run, sweep, prepareFailures: monitor.count });
       })
     );
 }

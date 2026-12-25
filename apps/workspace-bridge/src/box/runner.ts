@@ -2,7 +2,7 @@ import { Effect, Layer, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { refusal } from "../protocol.js";
-import { collectBytes, OUTPUT_LIMIT, Runner } from "../runner.js";
+import { collectStdout, drainStderr, Runner } from "../runner.js";
 import type { Command } from "../runner.js";
 
 export const boxRunnerLayer = (searchPath?: string) =>
@@ -44,10 +44,10 @@ export const boxRunnerLayer = (searchPath?: string) =>
             return { exit: Number(exit), stdout: "" };
           }
 
-          const [bytes, stderr, exit] = yield* Effect.all(
+          const [stdout, diagnostics, exit] = yield* Effect.all(
             [
-              collectBytes(child.stdout, OUTPUT_LIMIT),
-              collectBytes(child.stderr, 64 * 1024),
+              collectStdout(child.stdout, command.executable),
+              drainStderr(child.stderr),
               child.exitCode,
             ],
             { concurrency: "unbounded" }
@@ -55,8 +55,8 @@ export const boxRunnerLayer = (searchPath?: string) =>
 
           return {
             exit: Number(exit),
-            stderr: new TextDecoder().decode(stderr),
-            stdout: new TextDecoder().decode(bytes),
+            ...diagnostics,
+            stdout,
           };
         },
         Effect.scoped,

@@ -18,8 +18,21 @@ export type { Caller, ClaimsChange } from "./callers.js";
 export interface Workerd {
   readonly dir: string;
   readonly driver: Caller;
-  readonly port: number;
-  readonly boxPort?: number | undefined;
+  port: number;
+  boxPort?: number | undefined;
+}
+
+const PORT_RETRIES = 3;
+
+const PORT_TAKEN =
+  /Fatal uncaught kj::Exception: [^\n]*bind\(\): Address already in use/u;
+
+export class PortTaken extends Schema.TaggedError<PortTaken>()("PortTaken", {
+  port: Schema.Int,
+}) {
+  override get message() {
+    return `workerd could not listen on ${this.port} because another process took it, and ${PORT_RETRIES} new ports were taken too. Rerun the test when the host is quieter.`;
+  }
 }
 
 const PortSchema = Schema.Struct({ port: Schema.Int });
@@ -35,8 +48,13 @@ const decodeListening = Schema.decodeUnknownOption(
 );
 
 const listening = (child: ChildProcess, port: number) =>
-  Effect.callback<number>((resume) => {
+  Effect.callback<number, PortTaken>((resume) => {
     let pending = "";
+    let errors = "";
+
+    const onErrorOutput = (chunk: Buffer) => {
+      errors += chunk.toString();
+    };
 
     const onData = (chunk: Buffer) => {
       pending += chunk.toString();
@@ -56,26 +74,31 @@ const listening = (child: ChildProcess, port: number) =>
       resume(Effect.die(error));
     };
 
-    const onExit = (code: number | null, signal: string | null) => {
+    const onClose = (code: number | null, signal: string | null) => {
       resume(
-        Effect.die(
-          `workerd exited before listening on ${port}: code=${code}, signal=${signal}; check the test worker bundle and config.capnp, then rerun the test`
-        )
+        PORT_TAKEN.test(errors)
+          ? Effect.fail(new PortTaken({ port }))
+          : Effect.die(
+              `workerd exited before listening on ${port}: code=${code}, signal=${signal}; check the test worker bundle and config.capnp, then rerun the test. It said: ${errors.slice(0, 2000)}`
+            )
       );
     };
 
     child.stdout?.on("data", onData);
     child.once("error", onError);
-    child.once("exit", onExit);
+    child.once("close", onClose);
+    child.stderr?.on("data", onErrorOutput);
 
     return Effect.sync(() => {
       child.stdout?.off("data", onData);
       child.off("error", onError);
-      child.off("exit", onExit);
+      child.off("close", onClose);
+      child.stderr?.off("data", onErrorOutput);
+      child.stderr?.resume();
     });
   }).pipe(Effect.timeout("5 seconds"));
 
-const freePort = Effect.callback<number>((resume) => {
+export const freePort = Effect.callback<number>((resume) => {
   const server = createServer();
 
   server.listen(0, "127.0.0.1", () => {
@@ -454,8 +477,8 @@ const exited = (child: ChildProcess) =>
 export const kill = (child: ChildProcess) =>
   Effect.sync(() => child.kill("SIGKILL")).pipe(Effect.andThen(exited(child)));
 
-export const start = (world: Workerd, logs?: string[]) =>
-  Effect.gen(function* startWorkerd() {
+const launch = (world: Workerd, logs?: string[]) =>
+  Effect.gen(function* launchWorkerd() {
     const path = yield* Path.Path;
     const app = yield* appDir;
 
@@ -463,11 +486,16 @@ export const start = (world: Workerd, logs?: string[]) =>
       Effect.sync(() =>
         spawn(
           path.join(app, "node_modules", ".bin", "workerd"),
-          ["serve", "--control-fd=1", "config.capnp"],
-          {
-            cwd: world.dir,
-            stdio: ["ignore", "pipe", logs === undefined ? "ignore" : "pipe"],
-          }
+          [
+            "serve",
+            "--control-fd=1",
+            `--socket-addr=http=127.0.0.1:${world.port}`,
+            ...(world.boxPort === undefined
+              ? []
+              : [`--socket-addr=box=127.0.0.1:${world.boxPort}`]),
+            "config.capnp",
+          ],
+          { cwd: world.dir, stdio: ["ignore", "pipe", "pipe"] }
         )
       ),
       kill
@@ -478,11 +506,39 @@ export const start = (world: Workerd, logs?: string[]) =>
         logs.push(chunk.toString());
       };
 
-      child.stderr?.on("data", capture);
-      child.stdout?.on("data", capture);
+      child.stderr.on("data", capture);
+      child.stdout.on("data", capture);
     }
 
     yield* listening(child, world.port);
+
+    return child;
+  });
+
+export const start = (
+  world: Workerd,
+  logs?: string[],
+  nextPort: Effect.Effect<number> = freePort
+) =>
+  Effect.gen(function* startWorkerd() {
+    let retries = 0;
+
+    const child = yield* launch(world, logs).pipe(
+      Effect.tapErrorTag("PortTaken", () =>
+        retries === PORT_RETRIES
+          ? Effect.void
+          : Effect.gen(function* movePorts() {
+              retries += 1;
+              world.port = yield* nextPort;
+
+              if (world.boxPort !== undefined) {
+                world.boxPort = yield* nextPort;
+              }
+            })
+      ),
+      Effect.retry({ times: PORT_RETRIES, while: Schema.is(PortTaken) })
+    );
+
     yield* post(world, "inspectRun", {});
 
     return child;

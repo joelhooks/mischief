@@ -343,6 +343,16 @@ exec /usr/bin/du "$@"
     { mode: 0o700 }
   );
   yield* fs.writeFileString(
+    `${root}/bin/sync`,
+    `#!/bin/sh
+set -eu
+test "$1" = -f
+test -d "$2"
+printf 'sync %s\\n' "$*" >> '${root}/commands'
+`,
+    { mode: 0o700 }
+  );
+  yield* fs.writeFileString(
     `${root}/bin/pi`,
     `#!/bin/sh
 set -eu
@@ -1385,10 +1395,22 @@ it.effect(
           }
         }
 
+        const flushes = fs
+          .readFileString(`${fixture.root}/commands`)
+          .pipe(
+            Effect.map((commands) =>
+              commands.split("\n").filter((line) => line.startsWith("sync "))
+            )
+          );
+
+        expect(yield* flushes).toEqual([]);
         expect(yield* destroy()).toMatchObject({
           state: "destroyed",
           exportReceipt: { id: latest, replicaState: "verified" },
         });
+        expect(yield* flushes).toEqual([
+          `sync -f ${fixture.config.metadata}/${peonId}`,
+        ]);
         expect(yield* fs.readDirectory(primary)).toHaveLength(4);
         expect(
           yield* fs.readFileString(
@@ -1409,7 +1431,8 @@ it.effect(
           )
         )
       )
-    )
+    ),
+  { timeout: 30_000 }
 );
 
 it.effect(

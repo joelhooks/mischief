@@ -427,11 +427,22 @@ const objectEnd = (text: string, start: number, stop: number) => {
   return stop < text.length ? SCAN_LIMIT : null;
 };
 
+interface NestedJsonBudget {
+  readonly parsesOnce?: boolean;
+  remaining: number;
+}
+
 const privateJwkTexts = function* privateJwkTexts(
   text: string,
-  budget: { remaining: number }
+  budget: NestedJsonBudget
 ): Generator<Hit | typeof SCAN_LIMIT> {
+  let parsedTo = 0;
+
   for (const { index } of text.matchAll(/\{\s*"/gu)) {
+    if (budget.parsesOnce === true && index < parsedTo) {
+      continue;
+    }
+
     const stop = Math.min(
       text.length,
       index + MAX_SPAN,
@@ -452,6 +463,8 @@ const privateJwkTexts = function* privateJwkTexts(
       end === null ? Option.none() : decodeJsonText(text.slice(index, end));
 
     if (Option.isSome(parsed)) {
+      parsedTo = end ?? 0;
+
       for (const secret of jwkSecrets(parsed.value)) {
         yield { kind: "jwk-private-key", offset: index, text: secret };
       }
@@ -546,7 +559,8 @@ const isParsedKey = ({ kind }: Hit) =>
 
 const credentialFindings = function* credentialFindings(
   submission: Schema.JsonObject,
-  body: string
+  body: string,
+  nestedJsonBudget?: NestedJsonBudget
 ): Generator<Finding> {
   const budget = {
     armor: MAX_ARMOR_CANDIDATES,
@@ -589,7 +603,7 @@ const credentialFindings = function* credentialFindings(
       yield matchIn(field, hit);
     }
 
-    for (const hit of privateJwkTexts(text, budget)) {
+    for (const hit of privateJwkTexts(text, nestedJsonBudget ?? budget)) {
       if (hit === SCAN_LIMIT) {
         yield hit;
       } else if (isNew(hit)) {
@@ -673,28 +687,63 @@ const decodeSubmission = Schema.decodeOption(
   Schema.fromJsonString(Schema.JsonObject)
 );
 
+export const LOGGED_FULL_SCAN_LIMIT = 131_072;
+
+export const LOGGED_TEXT_LIMIT = 262_144;
+
+export const LOGGED_NESTED_JSON_LIMIT = 262_144;
+
+const rawFindings = function* rawFindings(text: string): Generator<Finding> {
+  for (const hit of textHits(text, { armor: MAX_ARMOR_CANDIDATES })) {
+    yield { ...hit, field: "body" };
+  }
+};
+
 export const credentialMatches = (body: string, listed: number) => {
   const matches: CredentialMatch[] = [];
   let total = 0;
+  let nestedLimitHit = false;
+
+  const collect = (findings: Generator<Finding>) => {
+    for (const finding of findings) {
+      if (finding === SCAN_LIMIT) {
+        nestedLimitHit = true;
+      } else {
+        total += 1;
+
+        if (matches.length < listed) {
+          matches.push(finding);
+        }
+      }
+    }
+  };
+
+  if (body.length > LOGGED_FULL_SCAN_LIMIT) {
+    collect(rawFindings(body.slice(0, LOGGED_TEXT_LIMIT)));
+
+    return { matches, outcome: "text-limit" as const, total };
+  }
+
   const submission = decodeSubmission(body);
 
   if (Option.isNone(submission)) {
     return { matches, outcome: "not-json" as const, total };
   }
 
-  for (const finding of credentialFindings(submission.value, body)) {
-    if (finding === SCAN_LIMIT) {
-      return { matches, outcome: "limit" as const, total };
-    }
+  collect(
+    credentialFindings(submission.value, body, {
+      parsesOnce: true,
+      remaining: LOGGED_NESTED_JSON_LIMIT,
+    })
+  );
 
-    total += 1;
-
-    if (matches.length < listed) {
-      matches.push(finding);
-    }
-  }
-
-  return { matches, outcome: "complete" as const, total };
+  return {
+    matches,
+    outcome: nestedLimitHit
+      ? ("nested-json-limit" as const)
+      : ("complete" as const),
+    total,
+  };
 };
 
 const CREDENTIAL_REFUSAL =

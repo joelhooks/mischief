@@ -16,7 +16,10 @@ import {
 import { Clock, Console, Effect, Fiber, Layer, Schedule, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
-import { FLEET_KEY_MARKERS } from "../src/fleet-credential.js";
+import {
+  FLEET_KEY_MARKERS,
+  LOGGED_TEXT_LIMIT,
+} from "../src/fleet-credential.js";
 import {
   LookupCorrelationId,
   LookupEvidenceInspection,
@@ -26,6 +29,11 @@ import { FLEET_MAIL_HEADER } from "../src/fleet-mail-policy.js";
 import { GET_PEER, RESOLVE_NAME } from "../src/fleet-peer.js";
 import { OBJECT_HEADER } from "../src/postbox-mail.js";
 import { staticRoutes } from "../src/static-routes.js";
+import {
+  afterFiller,
+  behindNestedJson,
+  nestedKey,
+} from "./credential-samples.js";
 import { fixtureBundle } from "./fixture-bundle.js";
 import cutover from "./fixtures/rat-king-cutover.json" with { type: "json" };
 import {
@@ -2304,6 +2312,23 @@ it.live.each(["off", "log"] as const)(
         expect(JSON.stringify(refusal.body)).not.toContain(credential);
       }
 
+      for (const brief of [
+        afterFiller(LOGGED_TEXT_LIMIT, credential),
+        behindNestedJson(nestedKey(71)),
+      ]) {
+        expect(
+          yield* postStored(
+            world,
+            "submitPlan",
+            { ...input, docs: { brief } },
+            caller
+          )
+        ).toMatchObject({
+          status: 403,
+          body: { error: "FleetSubmissionRefused" },
+        });
+      }
+
       expect(
         (yield* postStored(world, "inspectRun", { runId }, caller)).status
       ).toBe(422);
@@ -2375,7 +2400,7 @@ it.live.each(["off", "log"] as const)(
         .split("\n")
         .filter((line) => line.includes("Fleet request body refused"));
 
-      expect(audits).toHaveLength(4);
+      expect(audits).toHaveLength(6);
       expect(output.split("Listed submission scan")).toHaveLength(
         listedScan === "log" ? 2 : 1
       );
@@ -2384,6 +2409,8 @@ it.live.each(["off", "log"] as const)(
       );
 
       for (const [index, kind] of [
+        "FleetSubmissionRefused",
+        "FleetSubmissionRefused",
         "FleetSubmissionRefused",
         "FleetCredentialScanLimit",
         "FleetCredentialScanLimit",

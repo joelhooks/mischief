@@ -4,6 +4,7 @@ import type { Cause } from "effect";
 
 import { withDeadline } from "./call-deadline.js";
 import type { CredentialMatch, credentialMatches } from "./fleet-credential.js";
+import { scanEnd } from "./listed-scan-window.js";
 import { LISTED_MATCHES, matchDigest } from "./match-hash.js";
 import type { MatchHashes } from "./match-hash.js";
 
@@ -13,6 +14,11 @@ export interface ListedSubmission {
   readonly body: string;
   readonly capability: string;
   readonly issuer: string;
+}
+
+export interface ListedScanSetting {
+  readonly MISCHIEF_LISTED_SCAN?: string | undefined;
+  readonly MISCHIEF_LISTED_SCAN_UNTIL?: string | undefined;
 }
 
 export type AskForHashes = (
@@ -50,10 +56,14 @@ const hashesFor = Effect.fnUntraced(
   Effect.catchCause(() => Effect.succeedNone)
 );
 
-export const listedScan =
-  (scan: typeof credentialMatches) =>
-  (
-    mode: string | undefined,
+export const listedScan = (scan: typeof credentialMatches) => {
+  let endAnnounced = false;
+
+  return (
+    {
+      MISCHIEF_LISTED_SCAN: mode,
+      MISCHIEF_LISTED_SCAN_UNTIL: until,
+    }: ListedScanSetting,
     submission: ListedSubmission,
     ask: AskForHashes
   ) => {
@@ -107,5 +117,26 @@ export const listedScan =
       Effect.ignoreCause
     );
 
-    return mode === "log" ? logged : Effect.void;
+    if (mode !== "log") {
+      return Effect.void;
+    }
+
+    return Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) => {
+        const end = Option.getOrUndefined(scanEnd(until, now));
+
+        if (end !== undefined && now < end) {
+          return logged;
+        }
+
+        if (end === undefined || endAnnounced) {
+          return Effect.void;
+        }
+
+        endAnnounced = true;
+
+        return Effect.logInfo(`The listed scan window ended at ${until}`);
+      })
+    );
   };
+};

@@ -94679,7 +94679,7 @@ var watchUnavailable = () => watchRefusal(
 );
 
 // src/worker-handler.ts
-import { Effect as Effect107, Layer as Layer43, Option as Option87, Result as Result17, Schema as Schema159 } from "effect";
+import { Effect as Effect107, Layer as Layer43, Option as Option88, Result as Result17, Schema as Schema160 } from "effect";
 
 // src/desk-waker-http.ts
 import { Effect as Effect96, Layer as Layer36, Option as Option77, Schema as Schema145 } from "effect";
@@ -95850,7 +95850,30 @@ var fleetResolver = (env, callers, onResolved, digest, background, refresh) => d
 );
 
 // src/listed-scan.ts
-import { Clock as Clock25, Effect as Effect101, Option as Option83 } from "effect";
+import { Clock as Clock25, Effect as Effect101, Option as Option84 } from "effect";
+
+// src/listed-scan-window.ts
+import { DateTime as DateTime9, Option as Option83, Schema as Schema154 } from "effect";
+var LONGEST_SCAN_DAYS = 21;
+var LONGEST_SCAN_MS = LONGEST_SCAN_DAYS * 864e5;
+var readInstant = Schema154.decodeUnknownOption(IsoInstant);
+var scanEnd = (until, now) => readInstant(until).pipe(
+  Option83.map((instant) => Date.parse(instant)),
+  Option83.filter((end2) => end2 - now <= LONGEST_SCAN_MS)
+);
+var ListedScanEndRefused = class extends Schema154.TaggedError()(
+  "ListedScanEndRefused",
+  { given: Schema154.String, now: Schema154.Finite }
+) {
+  get message() {
+    const latest = DateTime9.formatIso(
+      DateTime9.makeUnsafe(this.now + LONGEST_SCAN_MS)
+    );
+    return `MISCHIEF_LISTED_SCAN_UNTIL="${this.given}" is refused: MISCHIEF_LISTED_SCAN=log slows every submission, so it needs an end time within ${LONGEST_SCAN_DAYS} days. Set MISCHIEF_LISTED_SCAN_UNTIL to a UTC time written like 2027-01-09T04:00:00Z and no later than ${latest}, or set MISCHIEF_LISTED_SCAN=off, then build again`;
+  }
+};
+
+// src/listed-scan.ts
 var CLOCK_TURN = "1 millis";
 var nothingFound = { matches: [], total: 0 };
 var hashesFor = Effect101.fnUntraced(
@@ -95859,7 +95882,7 @@ var hashesFor = Effect101.fnUntraced(
       (match) => match.text === void 0 ? [] : [{ match, text: match.text }]
     );
     if (texts.length === 0) {
-      return Option83.none();
+      return Option84.none();
     }
     const answer2 = yield* Effect101.all(
       texts.map(({ match, text }) => matchDigest(match.kind, text))
@@ -95867,62 +95890,83 @@ var hashesFor = Effect101.fnUntraced(
       Effect101.flatMap((digests) => ask(digests)),
       withDeadline("Postbox.matchHashes")
     );
-    return answer2.ok ? Option83.some({
+    return answer2.ok ? Option84.some({
       hashKey: answer2.hashKey,
       hashOf: new Map(
         texts.map(({ match }, index3) => [match, answer2.hashes[index3]])
       )
-    }) : Option83.none();
+    }) : Option84.none();
   },
   Effect101.catchCause(() => Effect101.succeedNone)
 );
-var listedScan = (scan) => (mode, submission2, ask) => {
-  const { body, capability, issuer } = submission2;
-  const logged = Effect101.gen(function* scanAndLog() {
-    yield* Effect101.sleep(CLOCK_TURN);
-    const caller = {
-      name: Option83.getOrElse(callerName(issuer), () => issuer),
-      capability,
-      bytes: new TextEncoder().encode(body).byteLength
-    };
-    const started = yield* Clock25.currentTimeMillis;
-    const { matches, outcome, total } = yield* Effect101.sync(
-      () => scan(body, LISTED_MATCHES)
-    ).pipe(
-      Effect101.catchCause(
-        () => Effect101.succeed({ ...nothingFound, outcome: "failed" })
-      )
+var listedScan = (scan) => {
+  let endAnnounced = false;
+  return ({
+    MISCHIEF_LISTED_SCAN: mode,
+    MISCHIEF_LISTED_SCAN_UNTIL: until
+  }, submission2, ask) => {
+    const { body, capability, issuer } = submission2;
+    const logged = Effect101.gen(function* scanAndLog() {
+      yield* Effect101.sleep(CLOCK_TURN);
+      const caller = {
+        name: Option84.getOrElse(callerName(issuer), () => issuer),
+        capability,
+        bytes: new TextEncoder().encode(body).byteLength
+      };
+      const started = yield* Clock25.currentTimeMillis;
+      const { matches, outcome, total } = yield* Effect101.sync(
+        () => scan(body, LISTED_MATCHES)
+      ).pipe(
+        Effect101.catchCause(
+          () => Effect101.succeed({ ...nothingFound, outcome: "failed" })
+        )
+      );
+      yield* Effect101.sleep(CLOCK_TURN);
+      const scanMsAtMost = (yield* Clock25.currentTimeMillis) - started;
+      if (outcome === "complete" && total === 0) {
+        return { ...caller, outcome, scanMsAtMost, total };
+      }
+      const hashed = Option84.getOrUndefined(yield* hashesFor(matches, ask));
+      return {
+        ...caller,
+        outcome,
+        scanMsAtMost,
+        total,
+        hashKey: hashed?.hashKey,
+        matches: matches.map((match) => ({
+          kind: match.kind,
+          field: match.field,
+          offset: match.offset,
+          hash: hashed?.hashOf.get(match)
+        }))
+      };
+    }).pipe(
+      Effect101.flatMap(
+        (line) => Effect101.logInfo(`Listed submission scan ${JSON.stringify(line)}`)
+      ),
+      Effect101.ignoreCause
     );
-    yield* Effect101.sleep(CLOCK_TURN);
-    const scanMsAtMost = (yield* Clock25.currentTimeMillis) - started;
-    if (outcome === "complete" && total === 0) {
-      return { ...caller, outcome, scanMsAtMost, total };
+    if (mode !== "log") {
+      return Effect101.void;
     }
-    const hashed = Option83.getOrUndefined(yield* hashesFor(matches, ask));
-    return {
-      ...caller,
-      outcome,
-      scanMsAtMost,
-      total,
-      hashKey: hashed?.hashKey,
-      matches: matches.map((match) => ({
-        kind: match.kind,
-        field: match.field,
-        offset: match.offset,
-        hash: hashed?.hashOf.get(match)
-      }))
-    };
-  }).pipe(
-    Effect101.flatMap(
-      (line) => Effect101.logInfo(`Listed submission scan ${JSON.stringify(line)}`)
-    ),
-    Effect101.ignoreCause
-  );
-  return mode === "log" ? logged : Effect101.void;
+    return Clock25.currentTimeMillis.pipe(
+      Effect101.flatMap((now) => {
+        const end2 = Option84.getOrUndefined(scanEnd(until, now));
+        if (end2 !== void 0 && now < end2) {
+          return logged;
+        }
+        if (end2 === void 0 || endAnnounced) {
+          return Effect101.void;
+        }
+        endAnnounced = true;
+        return Effect101.logInfo(`The listed scan window ended at ${until}`);
+      })
+    );
+  };
 };
 
 // src/peon-http.ts
-import { Clock as Clock26, Effect as Effect103, Layer as Layer39, Schema as Schema154 } from "effect";
+import { Clock as Clock26, Effect as Effect103, Layer as Layer39, Schema as Schema155 } from "effect";
 import { HttpRouter as HttpRouter5, HttpServer as HttpServer5 } from "effect/http";
 import { HttpApiBuilder as HttpApiBuilder6 } from "effect/http-api";
 var peonCommandRpc = (operation) => peonRpc(operation).pipe(
@@ -96023,7 +96067,7 @@ var peonServices = (env, owner) => {
     destroyPeon: (input) => Effect103.gen(function* destroy() {
       const entry3 = yield* entryFor(input.peonId);
       if (entry3.state === "destroyed") {
-        return yield* Schema154.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
+        return yield* Schema155.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
           Effect103.orDie
         );
       }
@@ -96033,7 +96077,7 @@ var peonServices = (env, owner) => {
     inspectPeon: ({ peonId }) => Effect103.gen(function* inspect() {
       const entry3 = yield* entryFor(peonId);
       if (entry3.state === "destroyed") {
-        return yield* Schema154.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
+        return yield* Schema155.decodeUnknownEffect(PeonTombstone)(entry3).pipe(
           Effect103.orDie
         );
       }
@@ -96134,47 +96178,47 @@ var servePeon = async (request2, env, owner, capability) => {
 };
 
 // src/reply-sender.ts
-import { DateTime as DateTime9, Effect as Effect104, Option as Option85, Schema as Schema156 } from "effect";
+import { DateTime as DateTime10, Effect as Effect104, Option as Option86, Schema as Schema157 } from "effect";
 
 // src/run-address.ts
-import { Option as Option84, Schema as Schema155 } from "effect";
-var decodeAddress = Schema155.decodeUnknownOption(
-  Schema155.fromJsonString(
-    Schema155.Struct({
-      replyTo: Schema155.optionalKey(Schema155.String),
-      runId: Schema155.optionalKey(Schema155.String)
+import { Option as Option85, Schema as Schema156 } from "effect";
+var decodeAddress = Schema156.decodeUnknownOption(
+  Schema156.fromJsonString(
+    Schema156.Struct({
+      replyTo: Schema156.optionalKey(Schema156.String),
+      runId: Schema156.optionalKey(Schema156.String)
     })
   )
 );
 var runIdOf = (body) => decodeAddress(body).pipe(
-  Option84.flatMap(
-    ({ replyTo, runId: runId2 }) => Option84.orElse(
-      Option84.fromUndefinedOr(runId2),
-      () => Option84.fromUndefinedOr(
+  Option85.flatMap(
+    ({ replyTo, runId: runId2 }) => Option85.orElse(
+      Option85.fromUndefinedOr(runId2),
+      () => Option85.fromUndefinedOr(
         replyTo?.includes("/") === true ? replyTo.split("/")[0] : void 0
       )
     )
   ),
-  Option84.filter((runId2) => runId2 !== "")
+  Option85.filter((runId2) => runId2 !== "")
 );
 var NO_RUN_ID = "this request names no run. Every run capability takes a JSON body with runId. deliverReply can find its run from replyTo only when replyTo is <runId>/<step>#<visit>; a Rat King message id (an ask sent as real mail, like 3mxoabjvtfwka) has no run in it, so add the run's runId (inspectRun shows the ask under awaiting). Add runId to the body and send it again; GET /openapi.json lists every capability";
 
 // src/reply-sender.ts
-var decodeLine2 = Schema156.decodeUnknownOption(
-  Schema156.fromJsonString(
-    Schema156.Struct({
-      from: Schema156.optionalKey(Schema156.String),
-      replyTo: Schema156.optionalKey(Schema156.String)
+var decodeLine2 = Schema157.decodeUnknownOption(
+  Schema157.fromJsonString(
+    Schema157.Struct({
+      from: Schema157.optionalKey(Schema157.String),
+      replyTo: Schema157.optionalKey(Schema157.String)
     })
   )
 );
-var ownName = (did2) => Option85.map(
-  Option85.orElse(nameFor(did2), () => fleetNameOf(did2)),
+var ownName = (did2) => Option86.map(
+  Option86.orElse(nameFor(did2), () => fleetNameOf(did2)),
   canonicalSender
 );
 var senderComparison = (did2, from4) => {
   const own = ownName(did2);
-  if (Option85.isNone(own)) {
+  if (Option86.isNone(own)) {
     return "no-fleet-name";
   }
   if (from4 === void 0) {
@@ -96194,7 +96238,7 @@ var reasonFor = (comparison, who, from4) => {
   }
   return `this reply says it is from ${from4}, but the authenticated caller is ${who}. Over the Worker a caller can answer only as itself. ${from4} answers by mailing Mischief's Postbox, or by calling deliverReply itself with from set to ${from4}. Nothing changed.`;
 };
-var comparisonOf = (did2, line) => Option85.match(line, {
+var comparisonOf = (did2, line) => Option86.match(line, {
   onNone: () => "undecodable",
   onSome: ({ from: from4 }) => senderComparison(did2, from4)
 });
@@ -96202,34 +96246,34 @@ var replySenderRefusal = (did2, body) => {
   const line = decodeLine2(body);
   const comparison = comparisonOf(did2, line);
   if (comparison === "match") {
-    return Option85.none();
+    return Option86.none();
   }
-  const { from: from4, replyTo = "" } = Option85.getOrElse(line, () => ({
+  const { from: from4, replyTo = "" } = Option86.getOrElse(line, () => ({
     from: void 0,
     replyTo: ""
   }));
-  const who = Option85.getOrElse(ownName(did2), () => did2);
-  return Option85.some(
+  const who = Option86.getOrElse(ownName(did2), () => did2);
+  return Option86.some(
     new ReplyRefused({
       reason: reasonFor(comparison, who, from4),
       replyTo
     })
   );
 };
-var replyRefusedResponse = (refusal3) => Response.json(Schema156.encodeSync(ReplyRefused)(refusal3), { status: 422 });
+var replyRefusedResponse = (refusal3) => Response.json(Schema157.encodeSync(ReplyRefused)(refusal3), { status: 422 });
 var bodyRefusal = (capability, iss, body, env) => {
   if (capability === "submitPlan" || capability === "createSchedule") {
-    return Option85.map(
-      Option85.fromUndefinedOr(
+    return Option86.map(
+      Option86.fromUndefinedOr(
         submitMailReachReason(iss, body, env.MISCHIEF_MAIL_REACH)
       ),
       (reason) => Response.json({ error: reason }, { status: 403 })
     );
   }
   if (capability === "deliverReply") {
-    return Option85.map(replySenderRefusal(iss, body), replyRefusedResponse);
+    return Option86.map(replySenderRefusal(iss, body), replyRefusedResponse);
   }
-  return Option85.none();
+  return Option86.none();
 };
 var replyAuditLine = (entry3) => `deliverReply ${JSON.stringify({
   at: entry3.at,
@@ -96241,29 +96285,29 @@ var replyAuditLine = (entry3) => `deliverReply ${JSON.stringify({
   route: "public",
   runId: entry3.runId ?? null
 })}`;
-var decodeTag = Schema156.decodeUnknownOption(
-  Schema156.fromJsonString(Schema156.Struct({ _tag: Schema156.String }))
+var decodeTag = Schema157.decodeUnknownOption(
+  Schema157.fromJsonString(Schema157.Struct({ _tag: Schema157.String }))
 );
 var resultOf2 = async (response) => {
   if (response.ok) {
     return "accepted";
   }
   const tag = decodeTag(await response.clone().text());
-  return Option85.exists(tag, ({ _tag }) => _tag === "AlreadyJournaled") ? "already-journaled" : "refused";
+  return Option86.exists(tag, ({ _tag }) => _tag === "AlreadyJournaled") ? "already-journaled" : "refused";
 };
 var logReply = Effect104.fn("reply.audit")(function* logReply2(entry3) {
-  const now = yield* DateTime9.now;
+  const now = yield* DateTime10.now;
   const line = decodeLine2(entry3.body);
-  const from4 = Option85.getOrUndefined(line)?.from;
+  const from4 = Option86.getOrUndefined(line)?.from;
   yield* Effect104.logInfo(
     replyAuditLine({
-      at: DateTime9.formatIso(now),
+      at: DateTime10.formatIso(now),
       comparison: comparisonOf(entry3.issuer, line),
       from: from4,
       issuer: entry3.issuer,
       reason: entry3.reason,
       result: entry3.result,
-      runId: Option85.getOrUndefined(runIdOf(entry3.body))
+      runId: Option86.getOrUndefined(runIdOf(entry3.body))
     })
   );
 });
@@ -96277,8 +96321,8 @@ var auditPublicReply = async (capability, issuer, body, response, reason) => {
 };
 
 // src/schedule-address.ts
-import { Option as Option86, Schema as Schema157 } from "effect";
-var ScheduleCapability = Schema157.Literals([
+import { Option as Option87, Schema as Schema158 } from "effect";
+var ScheduleCapability = Schema158.Literals([
   "createSchedule",
   "inspectSchedule",
   "completeSchedule"
@@ -96286,19 +96330,19 @@ var ScheduleCapability = Schema157.Literals([
 var SCHEDULE_CAPABILITIES = new Set(
   ScheduleCapability.literals
 );
-var decodeAddress2 = Schema157.decodeUnknownOption(
-  Schema157.fromJsonString(
-    Schema157.Struct({ scheduleId: Schema157.optionalKey(Schema157.String) })
+var decodeAddress2 = Schema158.decodeUnknownOption(
+  Schema158.fromJsonString(
+    Schema158.Struct({ scheduleId: Schema158.optionalKey(Schema158.String) })
   )
 );
 var scheduleIdOf = (body) => decodeAddress2(body).pipe(
-  Option86.flatMap(({ scheduleId: scheduleId2 }) => Option86.fromUndefinedOr(scheduleId2)),
-  Option86.filter((scheduleId2) => scheduleId2 !== "")
+  Option87.flatMap(({ scheduleId: scheduleId2 }) => Option87.fromUndefinedOr(scheduleId2)),
+  Option87.filter((scheduleId2) => scheduleId2 !== "")
 );
 var NO_SCHEDULE_ID = "this request names no schedule. createSchedule, inspectSchedule and completeSchedule each take a JSON body with scheduleId; add it and send the request again. GET /openapi.json lists every capability";
 
 // src/static-caller-config.ts
-import { Schema as Schema158 } from "effect";
+import { Schema as Schema159 } from "effect";
 
 // src/static-routes.ts
 var openApi = { name: "openApi", path: "/openapi.json" };
@@ -96322,21 +96366,21 @@ var staticRoutes = new Map(
 var staticLxms = new Set(
   Array.from(staticRoutes.keys(), (name) => `${NSID_PREFIX}${name}`)
 );
-var StaticCallerDocuments = Schema158.fromJsonString(
-  Schema158.Array(
-    Schema158.Struct({
+var StaticCallerDocuments = Schema159.fromJsonString(
+  Schema159.Array(
+    Schema159.Struct({
       ...Document2.fields,
-      mischief: Schema158.optionalKey(
-        Schema158.Struct({
-          lxms: Schema158.optionalKey(
-            Schema158.Array(
-              Schema158.String.check(
-                Schema158.makeFilter(
+      mischief: Schema159.optionalKey(
+        Schema159.Struct({
+          lxms: Schema159.optionalKey(
+            Schema159.Array(
+              Schema159.String.check(
+                Schema159.makeFilter(
                   (lxm) => staticLxms.has(lxm) ? void 0 : `Unknown static caller lxm ${JSON.stringify(lxm)}. Use the exact lxm of a routed Mischief capability, then retry the plan.`
                 )
               )
             ).check(
-              Schema158.isMinLength(1, {
+              Schema159.isMinLength(1, {
                 message: "An empty static caller lxm grant would refuse every route. List at least one routed Mischief lxm, then retry the plan."
               })
             )
@@ -96560,7 +96604,7 @@ var fleetDenialMessage = (capability) => {
 };
 var fleetCapabilityRefusal = (env, name, capability) => {
   const grants = fleetGrants(env.MISCHIEF_FLEET_DEFAULTS, name);
-  if (Option87.isNone(grants)) {
+  if (Option88.isNone(grants)) {
     fleetDecision(name, "invalid defaults");
     return Response.json(
       {
@@ -96631,7 +96675,7 @@ var admitBody = async (request2, capability, issuer, fleetName) => {
   const body = await readFleetBody(request2);
   if (body === null) {
     logBodyRefusal(
-      fleetName ?? Option87.getOrElse(callerName(issuer), () => issuer),
+      fleetName ?? Option88.getOrElse(callerName(issuer), () => issuer),
       capability,
       "FleetBodyTooLarge"
     );
@@ -96738,12 +96782,12 @@ var admit = async (request2, env, did2, callers, capability, background) => {
   }
   return await admitBody(request2, capability, issuer, fleetName);
 };
-var requestBodyRefusal = (capability, issuer, body, env, fleet) => fleet && fleetReachChecked(capability) ? Option87.map(
-  Option87.fromUndefinedOr(
+var requestBodyRefusal = (capability, issuer, body, env, fleet) => fleet && fleetReachChecked(capability) ? Option88.map(
+  Option88.fromUndefinedOr(
     submissionReachReason(issuer, body, env.MISCHIEF_MAIL_REACH, true)
   ),
   (reason) => Response.json({ error: reason }, { status: 403 })
-).pipe(Option87.orElse(() => fleetPlanRefusal(body))) : bodyRefusal(capability, issuer, body, env);
+).pipe(Option88.orElse(() => fleetPlanRefusal(body))) : bodyRefusal(capability, issuer, body, env);
 var VERSION_PATH = "/.well-known/rat-king/version";
 var isVersionRequest = (request2) => request2.method === "GET" && new URL(request2.url).pathname === VERSION_PATH;
 var privateEvidenceResponse = async (request2, env, did2, capability) => await serveFleetEvidence(request2, env, capability) ?? (lookupEvidenceConfigured(env) ? ordinaryAuthRequired(did2, capability) : null);
@@ -96754,13 +96798,13 @@ var respond = async (request2, env, background, onBody) => {
       version: __BUNDLE_VERSION__
     });
   }
-  const callers = Schema159.decodeUnknownOption(StaticCallerDocuments)(
+  const callers = Schema160.decodeUnknownOption(StaticCallerDocuments)(
     env.MISCHIEF_CALLERS ?? ""
   );
   const { pathname } = new URL(request2.url);
   const capability = pathname === openApi.path ? openApi.name : pathname.slice(1);
   const route2 = staticRoutes.get(capability);
-  if (env.MISCHIEF_DID === void 0 || env.MISCHIEF_DID === "" || Option87.isNone(callers)) {
+  if (env.MISCHIEF_DID === void 0 || env.MISCHIEF_DID === "" || Option88.isNone(callers)) {
     return Response.json({ error: NOT_CONFIGURED }, { status: 503 });
   }
   if (fleetEvidenceNames.has(capability)) {
@@ -96837,12 +96881,12 @@ var respond = async (request2, env, background, onBody) => {
   const fleetMail = fleetName !== void 0;
   onBody({ body, capability, issuer }, fleetMail);
   const refusal3 = requestBodyRefusal(capability, issuer, body, env, fleetMail);
-  if (Option87.isSome(refusal3)) {
+  if (Option88.isSome(refusal3)) {
     return await auditPublicReply(capability, issuer, body, refusal3.value);
   }
   if (route2 === "schedule") {
     const scheduleId2 = scheduleIdOf(body);
-    if (Option87.isNone(scheduleId2)) {
+    if (Option88.isNone(scheduleId2)) {
       return Response.json({ error: NO_SCHEDULE_ID }, { status: 400 });
     }
     const name = `${issuer}/${scheduleId2.value}`;
@@ -96861,7 +96905,7 @@ var respond = async (request2, env, background, onBody) => {
     );
   }
   const runId2 = runIdOf(body);
-  if (Option87.isNone(runId2)) {
+  if (Option88.isNone(runId2)) {
     return await auditPublicReply(
       capability,
       issuer,
@@ -96909,7 +96953,7 @@ var workerHandler = (scan) => {
           await background(
             Effect107.runPromise(
               scanListed(
-                env.MISCHIEF_LISTED_SCAN,
+                env,
                 listed,
                 (digests) => Effect107.tryPromise(
                   async () => await env.POSTBOX.getByName(POSTBOX_NAME).matchHashes(

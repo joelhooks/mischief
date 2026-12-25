@@ -1385,6 +1385,217 @@ const auditedContentRegex = defineRule({
   },
 });
 
+const DOC_LOOKUP_HOME = "packages/core/src/plans/doc-refs.ts";
+
+const isDocsRead = (node: ESTree.Node | null | undefined): boolean =>
+  node?.type === "CallExpression" &&
+  node.callee.type === "MemberExpression" &&
+  staticPropertyName(node.callee) === "readDocs";
+
+const receivesDocsRead = (fn: ESTree.Node): boolean => {
+  const step = fn.parent;
+
+  if (step?.type !== "CallExpression") {
+    return false;
+  }
+
+  if (step.arguments.some(isDocsRead)) {
+    return true;
+  }
+
+  const pipe = step.parent;
+
+  return (
+    pipe?.type === "CallExpression" &&
+    pipe.arguments[0] === step &&
+    pipe.callee.type === "MemberExpression" &&
+    isDocsRead(pipe.callee.object)
+  );
+};
+
+type ScopeOf = (node: ESTree.Node) => Scope;
+
+const isDocsBinding = (
+  { name, node, type }: Definition,
+  scopeOf: ScopeOf,
+  seen: Set<Variable>
+): boolean => {
+  if (name.type !== "Identifier") {
+    return false;
+  }
+
+  const annotation = name.typeAnnotation?.typeAnnotation;
+
+  if (
+    annotation?.type === "TSTypeReference" &&
+    annotation.typeName.type === "Identifier" &&
+    annotation.typeName.name === "Docs"
+  ) {
+    return true;
+  }
+
+  const property =
+    name.parent.type === "AssignmentPattern" ? name.parent.parent : name.parent;
+
+  if (property.type === "Property") {
+    return (
+      !property.computed &&
+      property.key.type === "Identifier" &&
+      property.key.name === "docs"
+    );
+  }
+
+  if (node.type === "VariableDeclarator") {
+    return (
+      node.id === name &&
+      node.init !== null &&
+      holdsDocs(node.init, scopeOf, seen)
+    );
+  }
+
+  return type === "Parameter" && receivesDocsRead(node);
+};
+
+const holdsDocs = (
+  node: ESTree.Expression,
+  scopeOf: ScopeOf,
+  seen = new Set<Variable>()
+): boolean => {
+  const expression = unwrapExpression(node);
+
+  if (expression.type === "Identifier") {
+    if (expression.name === "docs") {
+      return true;
+    }
+
+    const variable = variableOf(expression.name, scopeOf(expression));
+    const definition = variable?.defs[0];
+
+    if (
+      variable === undefined ||
+      definition === undefined ||
+      seen.has(variable)
+    ) {
+      return false;
+    }
+
+    seen.add(variable);
+
+    return isDocsBinding(definition, scopeOf, seen);
+  }
+
+  if (expression.type === "MemberExpression") {
+    return staticPropertyName(expression) === "docs";
+  }
+
+  if (expression.type === "LogicalExpression") {
+    return (
+      holdsDocs(expression.left, scopeOf, seen) ||
+      holdsDocs(expression.right, scopeOf, seen)
+    );
+  }
+
+  if (expression.type === "ConditionalExpression") {
+    return (
+      holdsDocs(expression.consequent, scopeOf, seen) ||
+      holdsDocs(expression.alternate, scopeOf, seen)
+    );
+  }
+
+  if (expression.type === "ObjectExpression") {
+    return expression.properties.some(
+      (property) =>
+        property.type === "SpreadElement" &&
+        holdsDocs(property.argument, scopeOf, seen)
+    );
+  }
+
+  if (expression.type === "YieldExpression") {
+    return isDocsRead(expression.argument);
+  }
+
+  if (expression.type !== "CallExpression") {
+    return false;
+  }
+
+  const [copied] = expression.arguments;
+
+  return (
+    expression.callee.type === "Identifier" &&
+    expression.callee.name === "structuredClone" &&
+    copied !== undefined &&
+    copied.type !== "SpreadElement" &&
+    holdsDocs(copied, scopeOf, seen)
+  );
+};
+
+const isInsideStoredDoc = (node: ESTree.Node | null): boolean =>
+  node !== null &&
+  ((node.type === "VariableDeclarator" &&
+    node.id.type === "Identifier" &&
+    node.id.name === "storedDoc") ||
+    isInsideStoredDoc(node.parent));
+
+const noRawDocLookup = defineRule({
+  create(context) {
+    const file = workspacePath(context.filename);
+
+    if (!isRuntimeSource(file)) {
+      return {};
+    }
+
+    const scopeOf = (node: ESTree.Node) => context.sourceCode.getScope(node);
+
+    const check = (node: ESTree.Node, docs: ESTree.Expression) => {
+      if (
+        holdsDocs(docs, scopeOf) &&
+        !(file === DOC_LOOKUP_HOME && isInsideStoredDoc(node))
+      ) {
+        context.report({ messageId: "rawLookup", node });
+      }
+    };
+
+    return {
+      BinaryExpression(node) {
+        if (node.operator === "in") {
+          check(node, node.right);
+        }
+      },
+      MemberExpression(node) {
+        const written =
+          node.parent.type === "AssignmentExpression" &&
+          node.parent.operator === "=" &&
+          node.parent.left === node;
+
+        if (node.computed && node.property.type !== "Literal" && !written) {
+          check(node, node.object);
+        }
+      },
+      VariableDeclarator(node) {
+        if (
+          node.id.type === "ObjectPattern" &&
+          node.init !== null &&
+          node.id.properties.some(
+            (property) => property.type === "Property" && property.computed
+          )
+        ) {
+          check(node, node.init);
+        }
+      },
+    };
+  },
+  meta: {
+    docs: {
+      description: "Look docs up by name only through storedDoc.",
+    },
+    messages: {
+      rawLookup:
+        "Look a doc up with storedDoc(docs, name) from plans/doc-refs. docs[name] and `name in docs` also find what every object inherits, so a doc named constructor looks stored when it is not.",
+    },
+    type: "problem",
+  },
+});
+
 export default definePlugin({
   meta: { name: "rat-stack-patterns" },
   rules: {
@@ -1394,6 +1605,7 @@ export default definePlugin({
     "contract-binding-matches-name": contractBindingMatchesName,
     "learn-snippet-idiom": learnSnippetIdiom,
     "no-module-level-mutable-state": noModuleLevelMutableState,
+    "no-raw-doc-lookup": noRawDocLookup,
     "no-shared-pending-cache": noSharedPendingCache,
     "watch-effect-actors": watchEffectActors,
   },

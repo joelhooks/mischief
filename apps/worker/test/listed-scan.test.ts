@@ -5,12 +5,14 @@ import {
   Clock,
   Duration,
   Effect,
+  Fiber,
   Layer,
   Logger,
   Schedule,
   Schema,
 } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { TestClock } from "effect/testing";
 
 import { MAX_FLEET_BODY_BYTES } from "../src/fleet-body.js";
 import {
@@ -20,6 +22,7 @@ import {
   LOGGED_NESTED_JSON_LIMIT,
   LOGGED_TEXT_LIMIT,
 } from "../src/fleet-credential.js";
+import { LONGEST_SCAN_DAYS } from "../src/listed-scan-window.js";
 import { listedScan } from "../src/listed-scan.js";
 import type { AskForHashes } from "../src/listed-scan.js";
 import { LISTED_MATCHES, matchDigest, matchHasher } from "../src/match-hash.js";
@@ -31,7 +34,14 @@ import {
   samples,
 } from "./credential-samples.js";
 import { fixtureBundle } from "./fixture-bundle.js";
-import { bearer, postAs, postStored, prepare, start } from "./workerd.js";
+import {
+  anHourFromNow,
+  bearer,
+  postAs,
+  postStored,
+  prepare,
+  start,
+} from "./workerd.js";
 import type { Workerd } from "./workerd.js";
 
 const PREFIX = "Listed submission scan ";
@@ -92,7 +102,14 @@ const scanned = (
 ) => {
   const output: string[] = [];
 
-  return listedScan(scan)(mode, submission(body), ask).pipe(
+  return anHourFromNow.pipe(
+    Effect.flatMap((until) =>
+      listedScan(scan)(
+        { MISCHIEF_LISTED_SCAN: mode, MISCHIEF_LISTED_SCAN_UNTIL: until },
+        submission(body),
+        ask
+      )
+    ),
     Effect.provide(capturing(output)),
     Effect.map(() => output.join(""))
   );
@@ -385,6 +402,32 @@ describe("a scan the log calls complete", () => {
 
 const matching = JSON.stringify({ docs: { notes: samples[5].brief } });
 
+const windowed = () => {
+  const seen = { output: new Array<string>(), scans: 0 };
+
+  const scan = listedScan((body, listed) => {
+    seen.scans += 1;
+
+    return credentialMatches(body, listed);
+  });
+
+  const submitAt = (now: number, until: string | undefined, mode = "log") =>
+    Effect.gen(function* submitOnce() {
+      yield* TestClock.setTime(now);
+
+      const fiber = yield* scan(
+        { MISCHIEF_LISTED_SCAN: mode, MISCHIEF_LISTED_SCAN_UNTIL: until },
+        submission('{"docs":{}}'),
+        matchHasher()
+      ).pipe(Effect.provide(capturing(seen.output)), Effect.forkChild);
+
+      yield* TestClock.adjust("10 millis");
+      yield* Fiber.join(fiber);
+    });
+
+  return { seen, submitAt };
+};
+
 describe("the listed scan", () => {
   it.live.each(["off", undefined, "", "refuse"])(
     "never calls the scanner when the setting is %s",
@@ -399,7 +442,10 @@ describe("the listed scan", () => {
         };
 
         const silent = yield* listedScan(spy)(
-          mode,
+          {
+            MISCHIEF_LISTED_SCAN: mode,
+            MISCHIEF_LISTED_SCAN_UNTIL: yield* anHourFromNow,
+          },
           submission(matching),
           matchHasher()
         ).pipe(Effect.andThen(Effect.sync(() => calls)));
@@ -408,6 +454,68 @@ describe("the listed scan", () => {
         yield* scanned(spy, matching);
         expect(calls).toBe(1);
       })
+  );
+
+  const END = "2027-01-09T04:00:00Z";
+
+  const ENDED = `The listed scan window ended at ${END}\n`;
+
+  it.effect("stops at its end time and says so once per Worker start", () =>
+    Effect.gen(function* stops() {
+      const end = Date.parse(END);
+      const { seen, submitAt } = windowed();
+
+      yield* submitAt(end - 1, END);
+      expect(seen.scans).toBe(1);
+      expect(seen.output.splice(0)).toEqual([expect.stringContaining(PREFIX)]);
+
+      yield* submitAt(end, END);
+      expect(seen.output.splice(0)).toEqual([ENDED]);
+      yield* submitAt(end + 1, END);
+      yield* submitAt(end + 86_400_000, END);
+      expect(seen).toEqual({ output: [], scans: 1 });
+
+      const restarted = windowed();
+      yield* restarted.submitAt(end + 86_400_000, END);
+      expect(restarted.seen).toEqual({ output: [ENDED], scans: 0 });
+    })
+  );
+
+  it.effect("is off without a word when its end time is unusable", () =>
+    Effect.gen(function* unusable() {
+      const now = Date.parse(END) - LONGEST_SCAN_DAYS * 86_400_000;
+      const { seen, submitAt } = windowed();
+
+      for (const until of [
+        undefined,
+        "",
+        "soon",
+        "2027-01-09",
+        "2027-01-09T04:00:00",
+        "2027-01-09T04:00:00+02:00",
+        "2027-02-30T04:00:00Z",
+        "9999-12-31T00:00:00Z",
+      ]) {
+        yield* submitAt(now, until);
+      }
+
+      yield* submitAt(now - 1, END);
+      expect(seen).toEqual({ output: [], scans: 0 });
+      yield* submitAt(now, END);
+      expect(seen.scans).toBe(1);
+    })
+  );
+
+  it.effect("ignores a leftover end time when it is off", () =>
+    Effect.gen(function* leftover() {
+      const { seen, submitAt } = windowed();
+
+      for (const now of [Date.parse(END) - 1, Date.parse(END)]) {
+        yield* submitAt(now, END, "off");
+      }
+
+      expect(seen).toEqual({ output: [], scans: 0 });
+    })
   );
 
   it.live("logs a scanner that throws, without its error", () =>
@@ -630,13 +738,18 @@ const plan = {
 
 const services = Layer.merge(NodeServices.layer, FetchHttpClient.layer);
 
-const host = (listedScanMode: string, bundle?: string) =>
+const host = (
+  listedScanMode: string,
+  bundle?: string,
+  listedScanUntil?: string
+) =>
   Effect.gen(function* listedHost() {
     const logs: string[] = [];
 
     const world = yield* prepare(30_000, [], undefined, {
       bundle,
       listedScan: listedScanMode,
+      listedScanUntil,
     });
 
     yield* start(world, logs);
@@ -802,6 +915,43 @@ it.live(
       ]);
       expect(linesIn(off.output())).toEqual([]);
       expect(log.output()).not.toContain(samples[5].secret);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  60_000
+);
+
+it.live(
+  "a Worker past its end time stops scanning and says so once",
+  () =>
+    Effect.gen(function* pastEnd() {
+      const until = "2026-01-01T00:00:00.000Z";
+      const { output, world } = yield* host("log", undefined, until);
+
+      for (const runId of ["one", "two", "three"]) {
+        expect(
+          (yield* postStored(world, "submitPlan", {
+            docs: { a: samples[5].brief },
+            plan,
+            runId,
+          })).status
+        ).toBe(200);
+      }
+
+      yield* Effect.sync(output).pipe(
+        Effect.repeat({
+          schedule: Schedule.spaced("10 millis"),
+          while: (text) => !text.includes("window ended"),
+        }),
+        Effect.timeout("10 seconds")
+      );
+      yield* Effect.sleep("200 millis");
+      expect(
+        output()
+          .split("\n")
+          .filter((line) => line.includes("isted scan"))
+      ).toEqual([
+        expect.stringContaining(`The listed scan window ended at ${until}`),
+      ]);
+      expect(linesIn(output())).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(services)),
   60_000
 );

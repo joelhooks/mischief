@@ -88,6 +88,7 @@ export interface Env {
   readonly MISCHIEF_FLEET_DEFAULTS?: string;
   readonly MISCHIEF_FLEET_CALLER_THINKS?: string;
   readonly MISCHIEF_LISTED_SCAN?: string;
+  readonly MISCHIEF_LISTED_SCAN_UNTIL?: string;
   readonly MISCHIEF_ADMISSION_RESERVED_NAMES?: string;
   readonly WATCH?: DurableObjectNamespace<WatchObject>;
   readonly MISCHIEF_WATCH_HTTP_HOSTS?: string;

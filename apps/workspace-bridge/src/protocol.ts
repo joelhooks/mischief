@@ -46,6 +46,9 @@ export const ProxyModel = Schema.Literals([
   ...OpusModel.literals,
 ]);
 
+export const routeForModel = (model: typeof ProxyModel.Type) =>
+  model === "gpt-6.1-sol" ? "/v1/responses" : "/v1/messages";
+
 export const ProxyModels = Schema.Array(ProxyModel).check(
   Schema.makeFilter(
     (models) =>

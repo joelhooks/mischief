@@ -22,13 +22,16 @@ const responses = "/v1/responses";
 
 const messages = "/v1/messages?beta=true";
 
-const model = "fixture-model";
+const fixtureModel = (route: string) =>
+  route === responses ? "gpt-6.1-sol" : "claude-opus-5-5";
 
 const browser = "::ffff:172.30.213.7";
 
 const full = "172.30.212.7";
 
-const harness = Effect.gen(function* makeHarness() {
+const makeHarness = Effect.fnUntraced(function* makeProxy(
+  models: readonly string[]
+) {
   const seen = yield* Ref.make<string[]>([]);
   const admissions = yield* Ref.make<string[]>([]);
 
@@ -50,7 +53,7 @@ const harness = Effect.gen(function* makeHarness() {
     Layer.provideMerge(
       FullProxy.layer({
         key: Redacted.make("fixture-key"),
-        models: [model, ...piCaptures.map(({ body }) => body.model)],
+        models,
         spend: (peer) =>
           Ref.update(admissions, (items) => [...items, peer]).pipe(
             Effect.as(undefined)
@@ -81,6 +84,12 @@ const harness = Effect.gen(function* makeHarness() {
   return { admissions, connect, seen };
 });
 
+const harness = makeHarness([
+  "gpt-6.1-sol",
+  "claude-opus-5-5",
+  "claude-opus-5-6",
+]);
+
 const send = (
   handler: (request: Request) => Promise<Response>,
   route: string,
@@ -99,6 +108,70 @@ const send = (
       })
     )
   );
+
+it.effect.each([
+  { model: "gpt-6.1-sol", expected: "/v1/responses" },
+  { model: "claude-opus-5-5", expected: "/v1/messages" },
+  { model: "claude-opus-5-6", expected: "/v1/messages" },
+])(
+  "full proxy admits $model only on $expected before booking spend, with or without beta",
+  ({ model, expected }) =>
+    Effect.gen(function* modelRoute() {
+      const { admissions, connect, seen } = yield* harness;
+
+      for (const peer of [full, browser]) {
+        const { handler } = yield* connect(peer);
+
+        for (const path of ["/v1/responses", "/v1/messages"]) {
+          for (const suffix of ["", "?beta=true"]) {
+            const wire = JSON.stringify({ model });
+            const response = yield* send(handler, path + suffix, wire);
+            const text = yield* Effect.promise(response.text.bind(response));
+            const accepted = path === expected;
+            expect(response.status).toBe(accepted ? 200 : 403);
+
+            if (!accepted) {
+              expect(text).toContain(model);
+              expect(text).toContain(expected);
+            }
+
+            expect(yield* Ref.getAndSet(admissions, [])).toEqual(
+              accepted ? [peer] : []
+            );
+            expect(yield* Ref.getAndSet(seen, [])).toEqual(
+              accepted ? [wire] : []
+            );
+          }
+        }
+      }
+    }).pipe(Effect.scoped)
+);
+
+it.effect(
+  "a matching Messages route does not enable 5.6 on a legacy allowlist",
+  () =>
+    Effect.gen(function* legacyModels() {
+      const { admissions, connect, seen } = yield* makeHarness([
+        "gpt-6.1-sol",
+        "claude-opus-5-5",
+      ]);
+
+      const { handler } = yield* connect(full);
+
+      const response = yield* send(
+        handler,
+        messages,
+        JSON.stringify({ model: "claude-opus-5-6" })
+      );
+
+      expect(response.status).toBe(403);
+      const text = yield* Effect.promise(response.text.bind(response));
+      expect(text).toContain("claude-opus-5-6");
+      expect(text).toContain("/v1/messages");
+      expect(yield* Ref.get(admissions)).toEqual([]);
+      expect(yield* Ref.get(seen)).toEqual([]);
+    }).pipe(Effect.scoped)
+);
 
 const refused = (
   route: string,
@@ -363,7 +436,7 @@ for (const { body, field, route, type } of cases) {
       Effect.gen(function* browserRefusal() {
         const { admissions, connect, seen } = yield* harness;
         const { handler } = yield* connect(browser);
-        const wire = JSON.stringify({ model, ...body });
+        const wire = JSON.stringify({ model: fixtureModel(route), ...body });
         const response = yield* send(handler, route, wire);
         expect(response.status).toBe(403);
 
@@ -471,7 +544,7 @@ it.effect(
       const wires = [];
 
       for (const { body, route } of allowed) {
-        const wire = JSON.stringify({ model, ...body });
+        const wire = JSON.stringify({ model: fixtureModel(route), ...body });
         wires.push(wire);
         const response = yield* send(handler, route, wire);
         expect(response.status).toBe(200);
@@ -516,7 +589,7 @@ it.effect(
         responses,
         JSON.stringify({
           input: "x".repeat(8 * 1024 * 1024),
-          model,
+          model: "gpt-6.1-sol",
           tools: [{ type: "web_search" }],
         })
       );

@@ -40,7 +40,7 @@ import {
   socketPeer,
 } from "./model-spend.js";
 import type { ModelSpend } from "./model-spend.js";
-import { refusal } from "./protocol.js";
+import { ProxyModel, refusal, routeForModel } from "./protocol.js";
 import { collectBytes } from "./runner.js";
 
 const Input = Schema.Struct({
@@ -120,17 +120,30 @@ export class FullProxy extends Context.Service<
         ) {
           const { model } = input.body;
 
-          if (
-            !Schema.is(Schema.String)(model) ||
-            !config.models.includes(model)
-          ) {
+          if (!Schema.is(ProxyModel)(model)) {
             return yield* refusal(
               `Model is not in MISCHIEF_PEON_FULL_MODELS; unapproved pool use would charge the wrong account. Select one of ${config.models.join(", ")} and retry.`,
               403
             );
           }
 
-          const messages = input.target.startsWith("/v1/messages");
+          const route = routeForModel(model);
+
+          if (!config.models.includes(model)) {
+            return yield* refusal(
+              `Model ${model} on ${route} is not enabled in MISCHIEF_PEON_FULL_MODELS. To avoid unapproved spend, retry with one of ${config.models.join(", ")} on its own route.`,
+              403
+            );
+          }
+
+          if (input.target !== route && input.target !== `${route}?beta=true`) {
+            return yield* refusal(
+              `Model ${model} cannot use ${input.target}; sending it to the wrong provider would misroute the request. Retry POST ${route} with or without ?beta=true.`,
+              403
+            );
+          }
+
+          const messages = route === "/v1/messages";
 
           if (boxNetworkForPeer(input.peer ?? "") === BROWSER_BOX_NETWORK) {
             const rejected = browserToolRefusal(input.body, messages);
@@ -185,8 +198,6 @@ export class FullProxy extends Context.Service<
 
           const requestId = yield* random.uuidV4();
           const began = yield* Clock.currentTimeMillis;
-
-          const route = messages ? "/v1/messages" : "/v1/responses";
 
           const reportFailure = Effect.fnUntraced(function* reportFailure(
             failure:

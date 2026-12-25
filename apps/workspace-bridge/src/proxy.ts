@@ -41,7 +41,13 @@ import {
   socketPeer,
 } from "./model-spend.js";
 import type { ModelSpend } from "./model-spend.js";
-import { invalidModels, ProxyModel, ProxyModels, refusal } from "./protocol.js";
+import {
+  invalidModels,
+  ProxyModel,
+  ProxyModels,
+  refusal,
+  routeForModel,
+} from "./protocol.js";
 import { collectBytes } from "./runner.js";
 
 const MessageBody = ModelBodySchema;
@@ -443,7 +449,8 @@ export class Proxy extends Context.Service<
           if (
             !Schema.is(ProxyModel)(model) ||
             !models.includes(model) ||
-            messages === (model === "gpt-6.1-sol")
+            routeForModel(model) !==
+              (messages ? "/v1/messages" : "/v1/responses")
           ) {
             return yield* refusal(
               `This proxy permits ${models.join(", ")} on their respective Responses and Messages routes. Select the matching peon provider and retry.`,

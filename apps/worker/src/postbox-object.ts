@@ -10,6 +10,7 @@ import type { DeskWake } from "./desk-wake-mail.js";
 import { Mailroom, SendVerdict } from "./mailroom-port.js";
 import type { WatchMail } from "./mailroom-port.js";
 import { openMailroom } from "./mailroom.js";
+import { matchHasher } from "./match-hash.js";
 import { resolvePeonAddress } from "./peon-address.js";
 import { peonMailHost, peonReplies, receivePeonMail } from "./peon-mail.js";
 import { planRunDelivery } from "./plan-run-delivery.js";
@@ -58,6 +59,7 @@ export class Postbox extends DurableObject<Env> {
   private readonly host;
   private readonly mailWired;
   private readonly peonReply;
+  private readonly keyedHashes = matchHasher();
   private readonly scope = Effect.runSync(Scope.make());
   private opened: OpenMailroom | undefined;
 
@@ -347,6 +349,10 @@ export class Postbox extends DurableObject<Env> {
       ...dayTotals(this.ctx.storage, day),
       warning: dayWarning(this.ctx.storage, day),
     };
+  }
+
+  async matchHashes(digests: readonly string[]) {
+    return await Effect.runPromise(this.keyedHashes(digests));
   }
 
   async start() {

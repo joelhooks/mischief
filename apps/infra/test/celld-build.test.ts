@@ -92,6 +92,7 @@ it.effect(
       expect(configuration.migrations).toEqual(migrationsWithWatch);
       expect(configuration.vars.MISCHIEF_PEON_BOXES).toBe("off");
       expect(configuration.vars.MISCHIEF_FLEET_ADMISSION).toBe("off");
+      expect(configuration.vars.MISCHIEF_LISTED_SCAN).toBe("off");
       expect(Object.keys(configuration.vars).toSorted()).toEqual([
         "MISCHIEF_ADMISSION_RESERVED_NAMES",
         "MISCHIEF_CALLERS",
@@ -103,6 +104,7 @@ it.effect(
         "MISCHIEF_GUARD_MS",
         "MISCHIEF_HOLD_ALARM_TO",
         "MISCHIEF_JUDGE",
+        "MISCHIEF_LISTED_SCAN",
         "MISCHIEF_MAILBOX_DID",
         "MISCHIEF_MAILBOX_URL",
         "MISCHIEF_MAIL_REACH",
@@ -139,6 +141,7 @@ it.effect(
         MISCHIEF_ADMISSION_RESERVED_NAMES: reserved,
         MISCHIEF_FLEET_ADMISSION: "on",
         MISCHIEF_FLEET_DEFAULTS: defaults,
+        MISCHIEF_LISTED_SCAN: "log",
       });
 
       const prepared = yield* buildWorker(buildInput).pipe(
@@ -147,6 +150,7 @@ it.effect(
 
       const configuration = yield* decodeConfiguration(prepared.configuration);
       expect(configuration.vars.MISCHIEF_FLEET_ADMISSION).toBe("on");
+      expect(configuration.vars.MISCHIEF_LISTED_SCAN).toBe("log");
       expect(configuration.vars.MISCHIEF_FLEET_DEFAULTS).toBe(defaults);
       expect(configuration.vars.MISCHIEF_ADMISSION_RESERVED_NAMES).toBe(
         reserved
@@ -220,7 +224,7 @@ it.effect(
       ).pipe(Effect.provide(Digest.layerWebCrypto));
 
       expect(offDigest).toBe(
-        "2f39c26b5537046dd1087b9f5b8c82ff06d78cd9a66ea3c6c7b2128958816000"
+        "28abe35e746c83fc1ecbf332ab633eb6a7662a67b97be79fe500eaa47828462c"
       );
       expect(off.configuration).toBe(ordinary.configuration);
       expect(off.bundle).toBe(ordinary.bundle);

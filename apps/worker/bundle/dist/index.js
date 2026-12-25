@@ -67608,8 +67608,16 @@ var failureDigest = (ports) => {
     }
   });
   const clearMail = (prefix) => {
-    sql("DELETE FROM digest_done WHERE notice LIKE ?", `${prefix}%`);
-    sql("DELETE FROM mischief_escalations WHERE notice LIKE ?", `${prefix}%`);
+    sql("DELETE FROM digest_done WHERE notice GLOB ?", `${prefix}*`);
+    sql("DELETE FROM mischief_escalations WHERE notice GLOB ?", `${prefix}*`);
+  };
+  const clearOrphans = () => {
+    sql(SEALED);
+    sql("CREATE TABLE IF NOT EXISTS digest_done (notice TEXT PRIMARY KEY)");
+    const orphan = `notice GLOB ('digest:' || CAST(substr(notice, 8) AS INTEGER) || ':?*')
+      AND CAST(substr(notice, 8) AS INTEGER) NOT IN (SELECT batch FROM failure_digest)`;
+    sql(`DELETE FROM mischief_escalations WHERE ${orphan}`);
+    sql(`DELETE FROM digest_done WHERE ${orphan}`);
   };
   const clearIfEmpty = (batch) => {
     if (!sql("SELECT 1 FROM failure_digest WHERE batch=? LIMIT 1", batch).length) {
@@ -67663,6 +67671,7 @@ var failureDigest = (ports) => {
     yield* schedule;
   });
   const alarm = Effect51.gen(function* alarm2() {
+    clearOrphans();
     const now = yield* Clock9.currentTimeMillis;
     const rows = yield* Schema86.decodeUnknownEffect(Schema86.Array(Row))(
       sql(
@@ -67685,8 +67694,6 @@ var failureDigest = (ports) => {
       fallback2,
       batch
     );
-    sql(SEALED);
-    sql("CREATE TABLE IF NOT EXISTS digest_done (notice TEXT PRIMARY KEY)");
     update(
       Math.min(expires, now + Math.min(6e5, 3e4 * 2 ** attempt)),
       first.fallback

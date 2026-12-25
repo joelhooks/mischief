@@ -23,6 +23,7 @@ const rules = [
   "rat-stack-patterns/contract-binding-matches-name",
   "rat-stack-patterns/learn-snippet-idiom",
   "rat-stack-patterns/no-module-level-mutable-state",
+  "rat-stack-patterns/no-raw-doc-lookup",
   "rat-stack-patterns/no-shared-pending-cache",
   "rat-stack-patterns/watch-effect-actors",
 ];
@@ -74,6 +75,11 @@ const expectRuleSoft = (result: LintResult, message: string) => {
 };
 
 const eagerAcquire = "Build the resource inside acquire";
+
+const rawDocLookup = "Look a doc up with storedDoc(docs, name)";
+
+const lookupsIn = ({ output }: LintResult) =>
+  output.split(rawDocLookup).length - 1;
 
 const moduleState = "Module-level let and var are shared by every request";
 
@@ -335,5 +341,65 @@ describe("rat-stack pattern rules", () => {
     expect(called.status).toBe(0);
     expect(watched.status).toBe(0);
     expect(test.status).toBe(0);
+  });
+
+  it.each(["plans/doc-refs.ts", "runs/session.ts", "schedules/decide.ts"])(
+    "finds every storedDoc call in %s once it is put back to docs[name]",
+    (name) => {
+      const source = readFileSync(
+        path.join(repoRoot, "packages/core/src", name),
+        "utf-8"
+      );
+
+      let replaced = 0;
+
+      const raw = source.replaceAll(
+        /storedDoc\(\s*(?<docs>docs|stored),\s*(?<key>`[^`]*`|\w+\([\w.]+\)|[\w.]+)\s*\)/gu,
+        (_call, docs: string, key: string) => {
+          replaced += 1;
+
+          return `${docs}[${key}]`;
+        }
+      );
+
+      const before = lookupsIn(lintFixture("packages/core/src", source));
+
+      expect(replaced).toBeGreaterThan(0);
+      expect(lookupsIn(lintFixture("packages/core/src", raw))).toBe(
+        before + replaced
+      );
+    }
+  );
+
+  it.each([
+    "export const f = (docs: Docs, name: string) => name in docs;",
+    "export const f = (docs: Docs, name: string) => docs[name];",
+    "export const f = (docs: Docs, name: string) => docs?.[name];",
+    "export const f = (kept: Docs, name: string) => kept[name];",
+    "export const f = (report: Report, name: string) => report.docs[name];",
+    "export const f = (report: Report, name: string) => name in report.docs;",
+    "export const f = (input: Input, name: string) => (input.docs ?? {})[name];",
+    "export const f = ({ docs: kept }: Report, name: string) => kept[name];",
+    "export const f = (report: Report, name: string) => { const kept = report.docs; const again = kept; return again[name]; };",
+    "export const f = (report: Report, name: string) => { const kept = { ...report.docs }; return name in kept; };",
+    "export const f = (report: Report, name: string) => { const kept = structuredClone(report.docs); return kept[name]; };",
+    "export const f = (report: Report, name: string) => { const { [name]: doc } = report.docs; return doc; };",
+    "export const f = function* (store: Store, name: string) { const stored = yield* store.readDocs(name); return stored[name]; };",
+    "export const f = (store: Store, name: string) => store.readDocs(name).pipe(Effect.map((stored) => stored[name]));",
+    "export const f = (store: Store, name: string) => Effect.map(store.readDocs(name), (stored) => stored[name]);",
+  ])("refuses the raw doc lookup in %s", (source) => {
+    expect(lookupsIn(lintFixture("packages/core/src", `${source}\n`))).toBe(1);
+    expect(lintFixture("packages/core/test", `${source}\n`).status).toBe(0);
+  });
+
+  it.each([
+    "export const f = (docs: Docs, name: string) => storedDoc(docs, name);",
+    "export const f = (docs: Docs, name: string) => Object.hasOwn(docs, name);",
+    "export const f = (docs: Record<string, string>, name: string) => { docs[name] = name; };",
+    "export const f = (report: Report) => report.docs.done;",
+    "export const f = (cases: Record<string, string>, name: string) => cases[name];",
+    "export const f = (docs: Docs, names: readonly string[]) => { const count = Object.keys(docs); return count[names.length]; };",
+  ])("leaves %s alone", (source) => {
+    expect(lookupsIn(lintFixture("packages/core/src", `${source}\n`))).toBe(0);
   });
 });

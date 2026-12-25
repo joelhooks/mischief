@@ -90559,15 +90559,19 @@ var PeonTemplates = class extends DurableObject5 {
         const [row2] = this.ctx.storage.sql.exec("SELECT value FROM peon_registry WHERE id = ?", valid.peonId).toArray();
         if (row2 !== void 0) {
           const previous2 = decodeEntry(decodeRow(row2).value);
+          const reserved = () => registryFailure(
+            `Peon id ${valid.peonId} is already reserved; overwriting it would expose another caller's workspace. Retry spawnPeon with a different peonId.`
+          );
+          if (previous2.owner !== valid.owner) {
+            return yield* reserved();
+          }
           if (previous2.state === "destroyed") {
             return yield* registryFailure(
               `Peon ${valid.peonId} was destroyed at ${previous2.destroyedAt}; reusing its id would revive old mail and workspace requests. Use spawnPeon or clonePeon with a fresh id; its template was ${previous2.template.name}@${previous2.template.version}.`
             );
           }
-          if (previous2.owner !== valid.owner || previous2.creationKey !== valid.creationKey) {
-            return yield* registryFailure(
-              `Peon id ${valid.peonId} is already reserved; overwriting it would expose another caller's workspace. Retry spawnPeon with a different peonId.`
-            );
+          if (previous2.creationKey !== valid.creationKey) {
+            return yield* reserved();
           }
           return previous2;
         }

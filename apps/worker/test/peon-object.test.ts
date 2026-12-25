@@ -802,7 +802,12 @@ it.live(
   () =>
     Effect.gen(function* lifecycle() {
       const other = yield* freshCaller("other");
-      const world = yield* prepare(200, [other], undefined, { peons: true });
+
+      const world = yield* prepare(200, [other], undefined, {
+        peons: true,
+        peonCloners: [other.did],
+      });
+
       yield* start(world);
 
       const ungranted = yield* post(world, "listPeonTemplates", {}, other);
@@ -990,6 +995,44 @@ it.live(
         exportReceipt: { id: "worker-a/archive", replicaState: "verified" },
       });
       expect(JSON.stringify(tombstone.body)).not.toContain("Remember the task");
+
+      const source = yield* post(
+        world,
+        "spawnPeon",
+        {
+          peonId: "foreign-source",
+          template: "full",
+          overrides: { workspace },
+        },
+        other
+      );
+
+      expect(source.status, JSON.stringify(source.body)).toBe(200);
+      const beforeClaims = yield* readCalls(world);
+      const target = { newPeonId: "worker-a", requestId: "claim-tombstone" };
+
+      const foreign = yield* post(
+        world,
+        "clonePeon",
+        { ...target, peonId: "foreign-source" },
+        other
+      );
+
+      expect(foreign.status).toBe(422);
+      expect(JSON.stringify(foreign.body)).toContain("already reserved");
+      expect(JSON.stringify(foreign.body)).not.toMatch(
+        /warm-worker|destroyed at/u
+      );
+
+      const own = yield* post(world, "clonePeon", {
+        ...target,
+        peonId: "worker-b",
+      });
+
+      expect(own.status).toBe(422);
+      expect(JSON.stringify(own.body)).toContain("was destroyed at");
+      expect(JSON.stringify(own.body)).toContain("warm-worker@1");
+      expect(yield* readCalls(world)).toEqual(beforeClaims);
 
       const listed = yield* post(world, "listPeons", { state: "all" });
       expect(listed.body).toMatchObject({

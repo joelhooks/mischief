@@ -230,19 +230,23 @@ export class PeonTemplates extends DurableObject<Env> {
         if (row !== undefined) {
           const previous = decodeEntry(decodeRow(row).value);
 
+          const reserved = () =>
+            registryFailure(
+              `Peon id ${valid.peonId} is already reserved; overwriting it would expose another caller's workspace. Retry spawnPeon with a different peonId.`
+            );
+
+          if (previous.owner !== valid.owner) {
+            return yield* reserved();
+          }
+
           if (previous.state === "destroyed") {
             return yield* registryFailure(
               `Peon ${valid.peonId} was destroyed at ${previous.destroyedAt}; reusing its id would revive old mail and workspace requests. Use spawnPeon or clonePeon with a fresh id; its template was ${previous.template.name}@${previous.template.version}.`
             );
           }
 
-          if (
-            previous.owner !== valid.owner ||
-            previous.creationKey !== valid.creationKey
-          ) {
-            return yield* registryFailure(
-              `Peon id ${valid.peonId} is already reserved; overwriting it would expose another caller's workspace. Retry spawnPeon with a different peonId.`
-            );
+          if (previous.creationKey !== valid.creationKey) {
+            return yield* reserved();
           }
 
           return previous;

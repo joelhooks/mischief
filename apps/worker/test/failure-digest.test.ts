@@ -74,6 +74,148 @@ const fixture = Effect.gen(function* fixture() {
 });
 
 it.effect(
+  "a run remembers a reported hold after the collector prunes it, even outside the next ten samples",
+  () =>
+    Effect.gen(function* pruned() {
+      const world = yield* fixture;
+      const notices: FailureItem[] = [];
+
+      const ports = {
+        storage: nodeSqlStorage(":memory:"),
+        objectName: () => Option.some(entry(23).name),
+        postbox: world.postbox,
+        // @effect-diagnostics-next-line asyncFunction:off -- Collector RPC returns a Promise.
+        collect: async (_did: string, item: FailureItem) => {
+          await Promise.resolve();
+          notices.push(item);
+        },
+      };
+
+      const held = alarmOnHolds(ports, [])("run-23", [], 6, "hold-alarm");
+
+      const terminal = alarmOnFailure(ports)(
+        "run-23",
+        [{ key: "work", reason: "terminal" }],
+        "failure"
+      );
+
+      yield* held;
+
+      for (const item of notices.splice(0)) {
+        yield* world.restart().collect(item);
+      }
+
+      yield* world.fire;
+      yield* TestClock.adjust(300_001);
+
+      for (let i = 0; i < 13; i += 1) {
+        yield* world.restart().collect(entry(i));
+      }
+
+      yield* world.fire;
+      yield* terminal;
+      yield* held;
+      yield* terminal;
+      expect(notices).toHaveLength(1);
+
+      for (const item of notices) {
+        yield* world.restart().collect(item);
+      }
+
+      yield* world.fire;
+      expect(world.seals.at(-1)?.body).toContain("Failed after hold: run-23");
+      expect(world.seals.at(-1)?.body).toContain("13 further");
+    })
+);
+
+const failed = (i: number) => ({
+  ...entry(i),
+  hold: false,
+  reason: "terminal",
+  text: `run-${i} failed`,
+});
+
+it.effect.each([true, false])(
+  "a replayed terminal update replaces a hold, first notice already sent: %s",
+  (sent) =>
+    Effect.gen(function* transition() {
+      const world = yield* fixture;
+      yield* world.restart().collect(entry(0));
+      yield* world.fire;
+      const i = sent ? 0 : 1;
+
+      for (const item of [entry(i), entry(i), failed(i), failed(i), entry(i)]) {
+        yield* world.restart().collect(item);
+      }
+
+      yield* world.fire;
+      expect(world.seals).toHaveLength(2);
+      const text = world.seals[1]?.body;
+      expect(text).toContain("1 further");
+      expect(text).toContain("1 × terminal");
+      expect(text).toContain(`Failed after hold: run-${i}`);
+      expect(text).not.toContain(entry(i).reason);
+    })
+);
+
+it.effect(
+  "an overdue retry cannot hide a final failure or send it to a fallback desk as stuck",
+  () =>
+    Effect.gen(function* overdue() {
+      const world = yield* fixture;
+      yield* world.restart().collect(entry(0));
+      yield* world.fire;
+      yield* world.restart().collect(entry(1));
+      world.outcomes.set("one/desk", "uncertain");
+      yield* world.fire;
+      yield* TestClock.adjust(1);
+
+      for (const item of [entry(1), failed(1), failed(1), entry(1)]) {
+        yield* world.restart().collect(item);
+      }
+
+      world.outcomes.clear();
+      yield* world.fire;
+      expect(world.seals.map((s) => s.body)).toEqual([
+        entry(0).text,
+        expect.stringContaining("1 × full"),
+        failed(1).text,
+      ]);
+      world.outcomes.set("one/desk", "the mailbox refused the message: gone");
+      yield* TestClock.adjust(60_000);
+      yield* world.restart().alarm;
+      expect(world.attempts).toHaveLength(3);
+    })
+);
+
+it.effect(
+  "a mixed frozen retry keeps sealed bytes but newly sealed fallback excludes a later failure",
+  () =>
+    Effect.gen(function* mixed() {
+      const world = yield* fixture;
+      yield* world.restart().collect(entry(0));
+      yield* world.fire;
+      yield* world.restart().collect(entry(1));
+      yield* world.restart().collect(entry(2));
+      world.outcomes.set("one/desk", "uncertain");
+      yield* world.fire;
+      yield* world.restart().collect(failed(1));
+      world.outcomes.clear();
+      yield* world.fire;
+      expect(world.seals[2]?.body).toBe(failed(1).text);
+      world.outcomes.set("one/desk", "the mailbox refused the message: gone");
+      yield* world.fire;
+      expect(world.attempts[3]).toBe(world.attempts[1]);
+      expect(world.seals.slice(3)).toHaveLength(2);
+
+      for (const mail of world.seals.slice(3)) {
+        expect(mail.body).toContain("run-2");
+        expect(mail.body).not.toContain("run-1");
+      }
+    })
+);
+
+it.effect(
   "a failed direct escalation to a fallback desk still gets the grouped hold alarm",
   () =>
     Effect.gen(function* overlap() {

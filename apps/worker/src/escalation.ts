@@ -357,7 +357,10 @@ const grouped = Effect.fn("Mischief.collectFailures")(function* grouped(
   const { sql } = ports.storage;
   sql.exec("CREATE TABLE IF NOT EXISTS grouped (id TEXT PRIMARY KEY)");
 
-  if (sql.exec("SELECT 1 FROM grouped WHERE id=?", notice).toArray().length) {
+  const recorded = (id: string) =>
+    sql.exec("SELECT 1 FROM grouped WHERE id=?", id).toArray().length > 0;
+
+  if (recorded(notice)) {
     return true;
   }
 
@@ -367,6 +370,7 @@ const grouped = Effect.fn("Mischief.collectFailures")(function* grouped(
     reason,
     selfOnly: ports.selfOnly?.() === true,
     hold: notice === "hold-alarm",
+    previouslyHeld: recorded("hold-alarm"),
   };
 
   const result = yield* Effect.tryPromise(async () => {

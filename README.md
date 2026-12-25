@@ -30,7 +30,7 @@ Any caller with the `armWatch` grant can use `listWatches` across owners.
 
 ## Run it
 
-Node `24.18.0` and pnpm `11.3.0` are required.
+Node `24.22.1` and pnpm `11.3.0` are required.
 
 ```sh
 nvm use

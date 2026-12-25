@@ -15,16 +15,23 @@ const isText = Schema.is(Schema.String);
 export const docText = (doc: Schema.Json) =>
   isText(doc) ? doc : JSON.stringify(doc);
 
+export const storedDoc = (
+  docs: Readonly<Record<string, Schema.Json>>,
+  name: string
+) => (Object.hasOwn(docs, name) ? docs[name] : undefined);
+
 export const interpolate = (
   text: string,
   docs: Readonly<Record<string, Schema.Json>>
 ) => {
-  const missing = docRefs(text).filter((name) => !(name in docs));
+  const missing = docRefs(text).filter(
+    (name) => storedDoc(docs, name) === undefined
+  );
 
   return {
     missing: [...new Set(missing)],
     text: text.replaceAll(DOC_REF, (whole, name: string) => {
-      const doc = docs[name];
+      const doc = storedDoc(docs, name);
 
       return doc === undefined ? whole : docText(doc);
     }),

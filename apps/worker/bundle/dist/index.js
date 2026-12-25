@@ -57857,12 +57857,13 @@ var DOC_REF = /\{\{docs\.(?<name>[a-z][a-z0-9_-]{0,63})\}\}/gu;
 var docRefs = (text) => [...text.matchAll(DOC_REF)].flatMap((match) => match.groups?.name === void 0 ? [] : [match.groups.name]);
 var isText = Schema3.is(Schema3.String);
 var docText = (doc) => isText(doc) ? doc : JSON.stringify(doc);
+var storedDoc = (docs, name) => Object.hasOwn(docs, name) ? docs[name] : void 0;
 var interpolate = (text, docs) => {
-  const missing = docRefs(text).filter((name) => !(name in docs));
+  const missing = docRefs(text).filter((name) => storedDoc(docs, name) === void 0);
   return {
     missing: [...new Set(missing)],
     text: text.replaceAll(DOC_REF, (whole, name) => {
-      const doc = docs[name];
+      const doc = storedDoc(docs, name);
       return doc === void 0 ? whole : docText(doc);
     })
   };
@@ -62906,8 +62907,8 @@ var shown = (ask, docs) => {
   if (ask === void 0) {
     return null;
   }
-  const asked = docs[askedDocName(ask.key)];
-  const reason = docs[reasonDocName(ask.key)];
+  const asked = storedDoc(docs, askedDocName(ask.key));
+  const reason = storedDoc(docs, reasonDocName(ask.key));
   const question = {
     ...ask,
     question: isText3(asked) ? asked : interpolate(ask.question, docs).text
@@ -63048,7 +63049,10 @@ var driveSession = (runId2, opened, watch2, automatic = false) => Effect31.gen(f
     return yield* Effect31.fail(failure6);
   });
   const printOf = (step2) => store.readDocs(runId2).pipe(Effect31.flatMap((docs) => fingerprintOf(crypto2, {
-    docs: Object.fromEntries(docsRead(step2).map((name) => [name, docs[name] ?? null])),
+    docs: Object.fromEntries(docsRead(step2).map((name) => [
+      name,
+      storedDoc(docs, name) ?? null
+    ])),
     step: step2
   })));
   const recordJournal = (key, value) => Effect31.suspend(() => {
@@ -63197,7 +63201,7 @@ var driveSession = (runId2, opened, watch2, automatic = false) => Effect31.gen(f
   });
   const branchOn = (input) => Effect31.gen(function* switchStep() {
     const docs = yield* store.readDocs(runId2);
-    const value = docs[input.reads];
+    const value = storedDoc(docs, input.reads);
     if (value === void 0) {
       return yield* step(input.key, Effect31.fail(failed(input.key, `it switches on doc "${input.reads}", which no step has written on this run's path yet. Make the writing step run before this switch, or seed the doc at submit`)));
     }
@@ -63215,11 +63219,11 @@ var driveSession = (runId2, opened, watch2, automatic = false) => Effect31.gen(f
       return source.input ?? null;
     }
     const docs = yield* store.readDocs(runId2);
-    const missing = source.reads.filter((name) => !(name in docs));
+    const missing = source.reads.filter((name) => storedDoc(docs, name) === void 0);
     if (missing.length > 0) {
       return yield* failed(key, `it reads ${missing.map((name) => `doc "${name}"`).join(", ")}, which no step has written on this run's path yet. Make the writing step run before this one, or seed the doc at submit`);
     }
-    return Object.fromEntries(source.reads.map((name) => [name, docs[name] ?? null]));
+    return Object.fromEntries(source.reads.map((name) => [name, storedDoc(docs, name) ?? null]));
   });
   const capabilityNamed = (key, capability) => Effect31.suspend(() => {
     const found = registry.get(capability);
@@ -63331,7 +63335,10 @@ ${docText(text)}`
       visit: visitOf(input.key)
     };
     const reply2 = Option17.fromNullishOr(run2.state.replies.find(({ key }) => key === input.key));
-    const docs = Object.fromEntries((input.reads ?? []).flatMap((name) => name in stored2 ? [[name, stored2[name] ?? null]] : []));
+    const docs = Object.fromEntries((input.reads ?? []).flatMap((name) => {
+      const doc = storedDoc(stored2, name);
+      return doc === void 0 ? [] : [[name, doc]];
+    }));
     const { probabilities, usage, why } = yield* step(input.key, judge.choose({
       ...call,
       criteria: input.criteria,
@@ -63559,7 +63566,7 @@ ${docText(text)}`
     return (run2.state.revision === null || !run2.state.revision.diverged) && isText3(answer2) ? answer2 : void 0;
   };
   const awaitsHere = () => factsHere().flatMap((fact) => fact.kind === "await" ? [fact] : []);
-  const awaitingOf = (docs) => awaitsHere().flatMap((fact) => Option17.toArray(decodeSent(docs[`__sent:${fact.key}`])).map(({ message, messageId }) => ({
+  const awaitingOf = (docs) => awaitsHere().flatMap((fact) => Option17.toArray(decodeSent(storedDoc(docs, `__sent:${fact.key}`))).map(({ message, messageId }) => ({
     key: fact.key,
     message: message ?? null,
     messageId,
@@ -63745,7 +63752,7 @@ ${docText(text)}`
   });
   const elaborated = (point) => Effect31.gen(function* applyAmendment() {
     const docs = yield* store.readDocs(runId2);
-    const raw = docs[`__amendment:${point.path.join(".")}`] ?? null;
+    const raw = storedDoc(docs, `__amendment:${point.path.join(".")}`) ?? null;
     const amendment = yield* refuseCode(raw).pipe(Effect31.andThen(decodeAmendment(raw)), Effect31.option);
     if (Option17.isNone(amendment)) {
       return false;
@@ -64493,7 +64500,7 @@ var carried = (state3, report2) => {
   return Result7.succeed({
     ...state3.docs,
     ...Object.fromEntries(state3.carry.flatMap((name) => {
-      const doc = docs[name];
+      const doc = storedDoc(docs, name);
       return doc === void 0 ? [] : [[name, doc]];
     }))
   });

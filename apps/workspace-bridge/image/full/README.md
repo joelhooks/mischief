@@ -1,6 +1,6 @@
 # Full peon boxes
 
-This image runs a persistent, writable peon workspace. The existing read-only workspace image and proxy are unchanged.
+This image runs a persistent, writable peon workspace. Both workspace images share the same pinned Pi, bridge and native CLI.
 
 ## Build contract
 
@@ -11,11 +11,11 @@ DOCKER_BUILDKIT=0 docker build \
   --file apps/workspace-bridge/image/full/Dockerfile \
   --build-arg NODE_IMAGE='<node image>@sha256:<digest>' \
   --build-arg CLAUDE_BRIDGE_IMAGE='<bridge image>@sha256:<digest>' \
-  --build-arg PI_VERSION='0.86.1' \
+  --build-arg PI_VERSION='1.11.0' \
   --tag mischief-peon-full:review .
 ```
 
-The bridge image must contain `/opt/claude-bridge`, its installed dependencies, a 40-hex `COMMIT` file, and an executable native Claude Code binary at `node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude` on x86_64 or `node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64/claude` on aarch64/arm64. The build selects the package with `uname -m`, refuses a missing binary with its path, and links it as `/usr/local/bin/claude`. The build checks both image digests, `pi --version`, the bridge commit file and `claude --version`. There are no BuildKit-only mounts or external `COPY --from` references.
+Follow the [shared image recipe and rollout order](../rollout.md). The build checks the bridge revision, SDK 0.3.321 and the checksum of native Claude Code 2.1.358 before use. `/usr/local/bin/claude` points at the architecture-specific executable.
 
 `models.json` and `settings.json` are the image's defaults. The manager copies them into a new box's agent directory through its isolated preparation container. Clone and restore retain the existing settings and session. The model's zero cost entries are placeholders, not a price claim; actual token counts come from Pi events.
 

@@ -44,7 +44,7 @@ import {
   escalate,
   escalationText,
   fixEscalationAtFirstSubmit,
-  failedText,
+  alarmOnFailure,
   heldText,
   holdAlarmTargets,
   alarmOnHolds,
@@ -375,7 +375,9 @@ export class PlanRun extends DurableObject<Env> {
             `${runId} failed at ${failures.map(({ key }) => key).join(", ")}`
           ).pipe(
             Effect.andThen(
-              mailEscalation(runId, notice, failedText(runId, failures))
+              mailWired
+                ? alarmOnFailure(mailPorts)(runId, failures, notice)
+                : Effect.void
             )
           ),
         held: (runId, held, notice) =>

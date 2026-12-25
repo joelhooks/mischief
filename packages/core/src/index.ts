@@ -203,7 +203,10 @@ export {
   type CallSpec,
 } from "./steps/call-registry.js";
 
-export { AnswerProvenanceSchema } from "./runs/answer-provenance.js";
+export {
+  AnswerProvenanceSchema,
+  IsoInstant,
+} from "./runs/answer-provenance.js";
 
 export { AnswerRefused } from "./runs/answer-refused.js";
 

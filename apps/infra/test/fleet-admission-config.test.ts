@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { ConfigProvider, Effect, Result } from "effect";
+import { TestClock } from "effect/testing";
 
 import { fleetAdmissionVars } from "../fleet-admission-config.ts";
 
@@ -71,11 +72,12 @@ it.effect("the listed-caller scan takes only off, the default, or log", () =>
       (yield* vars({ MISCHIEF_LISTED_SCAN: "" })).MISCHIEF_LISTED_SCAN
     ).toBe("off");
 
-    for (const mode of ["off", "log"]) {
-      expect(
-        (yield* vars({ MISCHIEF_LISTED_SCAN: mode })).MISCHIEF_LISTED_SCAN
-      ).toBe(mode);
-    }
+    expect(
+      (yield* vars({
+        MISCHIEF_LISTED_SCAN: "log",
+        MISCHIEF_LISTED_SCAN_UNTIL: "1970-01-02T00:00:00Z",
+      })).MISCHIEF_LISTED_SCAN
+    ).toBe("log");
 
     for (const mode of ["refuse", "on", "LOG"]) {
       expect(
@@ -85,5 +87,48 @@ it.effect("the listed-caller scan takes only off, the default, or log", () =>
         mode
       ).toBe(true);
     }
+  })
+);
+
+it.effect("the listed-caller scan needs an end time within 21 days", () =>
+  Effect.gen(function* scanEndTime() {
+    yield* TestClock.setTime(Date.parse("2026-12-24T12:00:00Z"));
+
+    const withUntil = (until: string, mode = "log") =>
+      vars({ MISCHIEF_LISTED_SCAN: mode, MISCHIEF_LISTED_SCAN_UNTIL: until });
+
+    for (const until of [
+      "2027-01-14T12:00:00Z",
+      "2027-01-09T04:00:00.500Z",
+      "2026-12-24T12:00:00Z",
+      "2020-01-01T00:00:00Z",
+    ]) {
+      expect(yield* withUntil(until)).toMatchObject({
+        MISCHIEF_LISTED_SCAN: "log",
+        MISCHIEF_LISTED_SCAN_UNTIL: until,
+      });
+    }
+
+    for (const until of [
+      "",
+      "soon",
+      "2027-01-09",
+      "2027-01-09T04:00:00",
+      "2027-01-09T04:00:00+02:00",
+      "2027-02-30T04:00:00Z",
+      "2027-01-14T12:00:00.001Z",
+    ]) {
+      const { message } = yield* Effect.flip(withUntil(until));
+
+      expect(message).toContain(`MISCHIEF_LISTED_SCAN_UNTIL="${until}"`);
+      expect(message).toContain("no later than 2027-01-14T12:00:00.000Z");
+      expect(yield* withUntil(until, "off")).not.toHaveProperty(
+        "MISCHIEF_LISTED_SCAN_UNTIL"
+      );
+    }
+
+    const missing = yield* Effect.flip(vars({ MISCHIEF_LISTED_SCAN: "log" }));
+
+    expect(missing.message).toContain('MISCHIEF_LISTED_SCAN_UNTIL=""');
   })
 );

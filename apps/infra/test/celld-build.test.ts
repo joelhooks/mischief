@@ -142,6 +142,7 @@ it.effect(
         MISCHIEF_FLEET_ADMISSION: "on",
         MISCHIEF_FLEET_DEFAULTS: defaults,
         MISCHIEF_LISTED_SCAN: "log",
+        MISCHIEF_LISTED_SCAN_UNTIL: "1970-01-02T00:00:00Z",
       });
 
       const prepared = yield* buildWorker(buildInput).pipe(
@@ -151,6 +152,9 @@ it.effect(
       const configuration = yield* decodeConfiguration(prepared.configuration);
       expect(configuration.vars.MISCHIEF_FLEET_ADMISSION).toBe("on");
       expect(configuration.vars.MISCHIEF_LISTED_SCAN).toBe("log");
+      expect(configuration.vars.MISCHIEF_LISTED_SCAN_UNTIL).toBe(
+        "1970-01-02T00:00:00Z"
+      );
       expect(configuration.vars.MISCHIEF_FLEET_DEFAULTS).toBe(defaults);
       expect(configuration.vars.MISCHIEF_ADMISSION_RESERVED_NAMES).toBe(
         reserved

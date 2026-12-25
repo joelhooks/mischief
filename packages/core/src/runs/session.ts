@@ -23,7 +23,7 @@ import {
   replyEvent,
 } from "../plans/compile.js";
 import type { Ask } from "../plans/compile.js";
-import { docRefs, docText, interpolate } from "../plans/doc-refs.js";
+import { docRefs, docText, interpolate, storedDoc } from "../plans/doc-refs.js";
 import { decodeAmendment } from "../plans/schema.js";
 import type {
   AgentConfig,
@@ -178,8 +178,8 @@ const shown = (ask: Ask | undefined, docs: Docs) => {
     return null;
   }
 
-  const asked = docs[askedDocName(ask.key)];
-  const reason = docs[reasonDocName(ask.key)];
+  const asked = storedDoc(docs, askedDocName(ask.key));
+  const reason = storedDoc(docs, reasonDocName(ask.key));
 
   const question = {
     ...ask,
@@ -435,7 +435,10 @@ export const driveSession = (
         Effect.flatMap((docs) =>
           fingerprintOf(crypto, {
             docs: Object.fromEntries(
-              docsRead(step).map((name) => [name, docs[name] ?? null])
+              docsRead(step).map((name) => [
+                name,
+                storedDoc(docs, name) ?? null,
+              ])
             ),
             step,
           })
@@ -787,7 +790,7 @@ export const driveSession = (
     const branchOn = (input: SwitchInput) =>
       Effect.gen(function* switchStep() {
         const docs = yield* store.readDocs(runId);
-        const value = docs[input.reads];
+        const value = storedDoc(docs, input.reads);
 
         if (value === undefined) {
           return yield* step(
@@ -827,7 +830,10 @@ export const driveSession = (
         }
 
         const docs = yield* store.readDocs(runId);
-        const missing = source.reads.filter((name) => !(name in docs));
+
+        const missing = source.reads.filter(
+          (name) => storedDoc(docs, name) === undefined
+        );
 
         if (missing.length > 0) {
           return yield* failed(
@@ -837,7 +843,7 @@ export const driveSession = (
         }
 
         return Object.fromEntries(
-          source.reads.map((name) => [name, docs[name] ?? null])
+          source.reads.map((name) => [name, storedDoc(docs, name) ?? null])
         );
       });
 
@@ -1065,9 +1071,11 @@ export const driveSession = (
         );
 
         const docs = Object.fromEntries(
-          (input.reads ?? []).flatMap((name) =>
-            name in stored ? [[name, stored[name] ?? null]] : []
-          )
+          (input.reads ?? []).flatMap((name) => {
+            const doc = storedDoc(stored, name);
+
+            return doc === undefined ? [] : [[name, doc]];
+          })
         );
 
         const { probabilities, usage, why } = yield* step(
@@ -1515,7 +1523,7 @@ export const driveSession = (
       docs: Readonly<Record<string, Schema.Json>>
     ): Awaiting[] =>
       awaitsHere().flatMap((fact) =>
-        Option.toArray(decodeSent(docs[`__sent:${fact.key}`])).map(
+        Option.toArray(decodeSent(storedDoc(docs, `__sent:${fact.key}`))).map(
           ({ message, messageId }) => ({
             key: fact.key,
             message: message ?? null,
@@ -1828,7 +1836,9 @@ export const driveSession = (
     const elaborated = (point: AmendPoint) =>
       Effect.gen(function* applyAmendment() {
         const docs = yield* store.readDocs(runId);
-        const raw = docs[`__amendment:${point.path.join(".")}`] ?? null;
+
+        const raw =
+          storedDoc(docs, `__amendment:${point.path.join(".")}`) ?? null;
 
         const amendment = yield* refuseCode(raw).pipe(
           Effect.andThen(decodeAmendment(raw)),

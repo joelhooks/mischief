@@ -1,5 +1,6 @@
 import { Cron, Data, Predicate, Result } from "effect";
 
+import { storedDoc } from "../plans/doc-refs.js";
 import type { Docs, RunReport } from "../runs/schema.js";
 import { terminalStatuses } from "../runs/schema.js";
 import { HISTORY, wakeRunId } from "./schema.js";
@@ -121,7 +122,7 @@ const carried = (
     ...state.docs,
     ...Object.fromEntries(
       state.carry.flatMap((name) => {
-        const doc = docs[name];
+        const doc = storedDoc(docs, name);
 
         return doc === undefined ? [] : [[name, doc] as const];
       })

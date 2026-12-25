@@ -42,6 +42,8 @@ Rebuild any derived browser image against the new full digest and repeat `verify
 
 ## Switch order and recovery
 
+**Do not merge the Worker switch (packet B) until step 3 is complete.** Any Worker release from main, even an unrelated one, would otherwise start sending workspace `opus` jobs to 5.6 before the boxes can serve them. Packet A changes only the workspace bridge, proxies, image recipes and their checks. Keep the existing Worker through the image rollout.
+
 1. Save both proxy environments and current image references. Install both new proxies with the legacy model sets. Check Sol and exact 5.5 from old images. If either fails, restore the old proxy before changing env or images.
 2. Add `claude-opus-5-6` to both `MISCHIEF_PEON_MODELS` and `MISCHIEF_PEON_FULL_MODELS`, keeping `gpt-6.1-sol` and `claude-opus-5-5` exactly once. Restart and check the two old models again plus exact 5.6 against a stand-in. Restore the old lists if needed. Never give an old proxy the expanded set.
 3. Switch new boxes to the verified digests, keep existing boxes and sessions intact. Check Sol, then 5.5, then 5.6 through each proxy. Verify tools and response model, output cap, effort and spend. Switch back to previous digests on failure. Keep the compatible proxies until all new images have drained, including Sol-only boxes.

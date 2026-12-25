@@ -110,7 +110,7 @@ Approved additions to the original fixed template:
 | Fixed `--log-driver none` | Keeps attached stdout streaming without retaining repository text in daemon logs |
 | `--thinking` | Closed Responses enum mapped to supported Pi levels; none/minimal become low (Sol disables off), and low/medium/high/xhigh/max pass through using the explicit Sol thinking map; requested and applied levels are recorded |
 
-Sol's reviewed argv remains byte-identical. The second Servo snapshot adds only `-e /opt/claude-bridge/src/index.ts` after `--no-extensions` and selects `--model claude-bridge/claude-opus-5-6` for `opus`, preserving exact 5.5 and 5.6. Sandbox flags, tools, skills, templates and system prompt stay unchanged.
+Sol's reviewed argv remains byte-identical. The second Servo snapshot adds only `-e /opt/claude-bridge/src/index.ts` after `--no-extensions` and selects the requested exact Opus ID under `claude-bridge`. Sandbox flags, tools, skills, templates and system prompt stay unchanged.
 
 The gateway contract is exercised through the real `gatewayThinkerOptions` workspace path in `test/gateway-contract.test.ts`, for every planner thinking level. At `off`, the worker sends effort `none`; omitted reasoning also defaults to `none`. Both become Pi `--thinking low`, Sol's minimum wire effort. The planner's `minimal` level arrives as effort `minimal` and also becomes `low`. The worker's existing Sol metadata clamps xhigh/max to high before sending; direct bridge requests can use xhigh/max because the image declares them. Unknown fields remain errors, and the ordinary Opus bridge request schema is unchanged.
 
@@ -118,7 +118,7 @@ V1 requires exactly the five shell tools in the request. A subset or duplicate s
 
 The system prompt, tool list, cwd and agent-directory paths are fixed across leaves. The first admitted leaf becomes the cache leader once per bridge process start; there is no re-election. Followers wait for its first successful assistant `message_end` on stdout, which follows the first model response, or for that leaf's cleanup if it fails. Split stdout chunks are supported. No timer guesses cache readiness.
 
-The gateway resolves planner alias `sol` to model ID `gpt-6.1-sol` before building the workspace request. The bridge accepts these two aliases and records `peon/gpt-6.1-sol`. `opus` selects `claude-opus-5-6`; both exact Opus IDs keep their version. Opus effort never exceeds xhigh. Other models fail before export or Docker work, including other Claude IDs. Provider errors name the provider and observed HTTP status and include a credential-redacted diagnostic capped at 512 characters; a provider 4xx is not labelled a model refusal.
+The gateway resolves planner alias `sol` to model ID `gpt-6.1-sol` before building the workspace request. The bridge accepts these two aliases and records `peon/gpt-6.1-sol`. The current Worker still sends workspace `opus` as exact 5.5 and refuses workspace 5.6. This bridge can serve either exact ID once the proxies and images are ready. The Worker switch ships separately. Opus effort never exceeds xhigh. Other models fail before export or Docker work, including other Claude IDs. Provider errors name the provider and observed HTTP status and include a credential-redacted diagnostic capped at 512 characters; a provider 4xx is not labelled a model refusal.
 
 Pi 1.11.0 lists both Opus IDs without a custom-model fallback. Verify the observed effort at the proxy before rollout.
 

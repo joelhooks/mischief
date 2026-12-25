@@ -76,6 +76,7 @@ const Effort = Schema.optionalKey(Schema.Struct({ effort: Schema.String }));
 
 const Wire = Schema.Struct({
   model: Schema.String,
+  max_output_tokens: Schema.optionalKey(Schema.Finite),
   max_tokens: Schema.optionalKey(Schema.Number),
   output_config: Effort,
   reasoning: Effort,
@@ -360,6 +361,7 @@ const verify = async (model: string) => {
     assert.equal(request.body.output_config?.effort, "xhigh");
   } else {
     assert.equal(request.path, "/v1/responses");
+    assert.equal(request.body.max_output_tokens, 128_000);
     assert.equal(request.body.reasoning?.effort, "xhigh");
     assert.ok(Schema.is(Schema.NonEmptyString)(request.session));
   }

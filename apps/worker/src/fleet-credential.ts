@@ -359,6 +359,31 @@ const jwkSecrets = function* jwkSecrets(value: Schema.Json): Generator<string> {
   }
 };
 
+const filledObjects = (value: Schema.Json): number => {
+  if (
+    Predicate.isNull(value) ||
+    Predicate.isString(value) ||
+    Predicate.isNumber(value) ||
+    Predicate.isBoolean(value)
+  ) {
+    return 0;
+  }
+
+  const children = Object.values(value);
+  let count = Arr.isArray(value) || children.length === 0 ? 0 : 1;
+
+  for (const child of children) {
+    count += filledObjects(child);
+  }
+
+  return count;
+};
+
+const OBJECT_START = /\{\s*"/gu;
+
+const holdsEveryObject = (value: Schema.Json, source: string) =>
+  source.split(OBJECT_START).length - 1 === filledObjects(value);
+
 const decodeJsonText = Schema.decodeOption(Schema.fromJsonString(Schema.Json));
 
 const MAX_SPAN = 262_144;
@@ -368,6 +393,8 @@ const MAX_DEPTH = 128;
 const MAX_SUBMISSION_SCAN = 1_048_576;
 
 const SCAN_LIMIT = "limit";
+
+const MARKER_LIMIT = "marker-limit";
 
 const KEY_MARKERS = "key-markers";
 
@@ -383,7 +410,7 @@ export interface CredentialMatch extends Hit {
   readonly field: SubmissionField;
 }
 
-type Finding = CredentialMatch | typeof SCAN_LIMIT;
+type Finding = CredentialMatch | typeof MARKER_LIMIT | typeof SCAN_LIMIT;
 
 const quotedEnd = (text: string, start: number, stop: number) => {
   let cursor = start;
@@ -438,8 +465,8 @@ const privateJwkTexts = function* privateJwkTexts(
 ): Generator<Hit | typeof SCAN_LIMIT> {
   let parsedTo = 0;
 
-  for (const { index } of text.matchAll(/\{\s*"/gu)) {
-    if (budget.parsesOnce === true && index < parsedTo) {
+  for (const { index } of text.matchAll(OBJECT_START)) {
+    if (index < parsedTo) {
       continue;
     }
 
@@ -459,11 +486,20 @@ const privateJwkTexts = function* privateJwkTexts(
 
     budget.remaining -= (end ?? stop) - index;
 
-    const parsed =
-      end === null ? Option.none() : decodeJsonText(text.slice(index, end));
+    if (end === null) {
+      continue;
+    }
+
+    const source = text.slice(index, end);
+    const parsed = decodeJsonText(source);
 
     if (Option.isSome(parsed)) {
-      parsedTo = end ?? 0;
+      if (
+        budget.parsesOnce === true &&
+        holdsEveryObject(parsed.value, source)
+      ) {
+        parsedTo = end;
+      }
 
       for (const secret of jwkSecrets(parsed.value)) {
         yield { kind: "jwk-private-key", offset: index, text: secret };
@@ -475,7 +511,7 @@ const privateJwkTexts = function* privateJwkTexts(
 const armorHits = function* armorHits(
   text: string,
   budget: { armor: number }
-): Generator<Hit> {
+): Generator<Hit | typeof MARKER_LIMIT> {
   const candidates: number[] = [];
 
   for (const { index } of text.matchAll(new RegExp(ARMOR_START, "gu"))) {
@@ -483,6 +519,7 @@ const armorHits = function* armorHits(
 
     if (budget.armor < 0) {
       yield { kind: KEY_MARKERS, offset: index };
+      yield MARKER_LIMIT;
 
       return;
     }
@@ -532,7 +569,7 @@ const SHORTEST_FINDING = ARMOR_START.length;
 const textHits = function* textHits(
   text: string,
   budget: { armor: number }
-): Generator<Hit> {
+): Generator<Hit | typeof MARKER_LIMIT> {
   if (text.length < SHORTEST_FINDING) {
     return;
   }
@@ -600,7 +637,7 @@ const credentialFindings = function* credentialFindings(
     }
 
     for (const hit of textHits(text, budget)) {
-      yield matchIn(field, hit);
+      yield hit === MARKER_LIMIT ? hit : matchIn(field, hit);
     }
 
     for (const hit of privateJwkTexts(text, nestedJsonBudget ?? budget)) {
@@ -622,7 +659,9 @@ const credentialFindings = function* credentialFindings(
     seen.add(text);
 
     for (const hit of textHits(text, budget)) {
-      if (isNew(hit)) {
+      if (hit === MARKER_LIMIT) {
+        yield hit;
+      } else if (isNew(hit)) {
         yield matchIn("body", hit);
       }
     }
@@ -695,19 +734,23 @@ export const LOGGED_NESTED_JSON_LIMIT = 262_144;
 
 const rawFindings = function* rawFindings(text: string): Generator<Finding> {
   for (const hit of textHits(text, { armor: MAX_ARMOR_CANDIDATES })) {
-    yield { ...hit, field: "body" };
+    yield hit === MARKER_LIMIT ? hit : { ...hit, field: "body" };
   }
 };
 
 export const credentialMatches = (body: string, listed: number) => {
   const matches: CredentialMatch[] = [];
   let total = 0;
-  let nestedLimitHit = false;
+
+  let outcome: "complete" | "key-marker-limit" | "nested-json-limit" =
+    "complete";
 
   const collect = (findings: Generator<Finding>) => {
     for (const finding of findings) {
       if (finding === SCAN_LIMIT) {
-        nestedLimitHit = true;
+        outcome = "nested-json-limit";
+      } else if (finding === MARKER_LIMIT) {
+        outcome = "key-marker-limit";
       } else {
         total += 1;
 
@@ -737,13 +780,7 @@ export const credentialMatches = (body: string, listed: number) => {
     })
   );
 
-  return {
-    matches,
-    outcome: nestedLimitHit
-      ? ("nested-json-limit" as const)
-      : ("complete" as const),
-    total,
-  };
+  return { matches, outcome, total };
 };
 
 const CREDENTIAL_REFUSAL =
@@ -760,7 +797,9 @@ const refusalFor = (finding: Finding) => {
     return FLEET_SCAN_LIMIT;
   }
 
-  return finding.kind === KEY_MARKERS ? FLEET_KEY_MARKERS : CREDENTIAL_REFUSAL;
+  return finding === MARKER_LIMIT || finding.kind === KEY_MARKERS
+    ? FLEET_KEY_MARKERS
+    : CREDENTIAL_REFUSAL;
 };
 
 export const fleetScanUnfinished = (refusal: string) =>

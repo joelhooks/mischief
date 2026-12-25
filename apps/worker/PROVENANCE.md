@@ -23,9 +23,10 @@ Listed submission scan {"name":"example/desk","capability":"submitPlan","bytes":
 ```
 
 - `outcome` is one of:
-  - `complete`: everything was scanned.
+  - `complete`: everything was scanned. Nothing the refusing scan would find is missing from the count.
   - `text-limit`: the submission is over 131,072 characters. Only the first 262,144 characters of its JSON text were scanned, so every match has the field `body`. Its decoded strings were not scanned: a whole private key may show as `key-markers`, and a key inside JSON inside a doc may be missed. A value cut at the end may be missed or get a different hash.
   - `nested-json-limit`: some JSON inside a doc or another string was not searched for private JWKs. Either the search used up its budget of 262,144 characters of JSON for the submission, or the JSON nests more than 128 levels deep. Everything else was scanned.
+  - `key-marker-limit`: the submission has more than 256 BEGIN markers, counting each scanned copy. The scan stopped reading key markers there and logged `key-markers`, so a whole private key may be missed. Every other detector ran. If the nested JSON limit was hit too, the line names whichever came last.
   - `not-json`, `too-large` (over 1 MiB, not scanned) or `failed` (the scanner threw).
 - `total` counts every match; `matches` holds the first 20. The scanner reads each different decoded string once, and a value counts once for each place it appears there. If the same string appears twice, such as two docs with identical text, a key in it still counts once. The scanner also reads the JSON text itself, and a match it has already seen there doesn't count again. Two detectors can match the same text, and both count.
 - `kind` is the detector. `key-markers` means private-key markers near text that could be a key.
@@ -34,7 +35,7 @@ Listed submission scan {"name":"example/desk","capability":"submitPlan","bytes":
 - `hash` tells one repeated test constant from many different secrets. Under one `hashKey`, the same kind and text always give the same hash. Hashes with different `hashKey` values can't be compared. Key markers have no hash, because no single text matched.
 - `scanMsAtMost` is an upper bound. On celld and workerd the clock stands still while code runs, so the scan reads it again after a 1 ms timer. The figure includes that timer and any other work the Worker did in between.
 
-The limits keep a slow scan from holding up other callers, because production runs one Worker copy on one CPU. The logged scan also parses each JSON document inside a string once and skips the objects within it. The scan that refuses directory callers has neither these limits nor that skip: it reads the whole submission, and refuses one it can't finish.
+The limits keep a slow scan from holding up other callers, because production runs one Worker copy on one CPU. The logged scan also parses each JSON document inside a string once and skips the objects within it. It first checks that the parsed value has as many objects as the text shows. If not, it searches the inner objects one by one, within the same budget. The counts differ when an object starts inside a string, or when two values share a name and parsing drops the first. The scan that refuses directory callers has neither these limits nor that skip: it reads the whole submission, and refuses one it can't finish.
 
 The line never holds text from the submission, a doc name, a key name or an error message.
 

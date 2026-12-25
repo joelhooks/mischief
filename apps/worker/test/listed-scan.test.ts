@@ -15,6 +15,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { MAX_FLEET_BODY_BYTES } from "../src/fleet-body.js";
 import {
   credentialMatches,
+  fleetCredentialRefusal,
   LOGGED_FULL_SCAN_LIMIT,
   LOGGED_NESTED_JSON_LIMIT,
   LOGGED_TEXT_LIMIT,
@@ -250,6 +251,23 @@ describe("the limits of the logged scan", () => {
     expect(new Set(matches.map(({ text }) => text))).toEqual(new Set(tokens));
   });
 
+  it("says so when it stops reading key markers", () => {
+    const [token] = tokens;
+
+    const { matches, outcome } = credentialMatches(
+      JSON.stringify({
+        docs: `${`${"-".repeat(5)}BEGIN CERTIFICATE${"-".repeat(5)} `.repeat(300)}${String(token)}`,
+      }),
+      LISTED_MATCHES
+    );
+
+    expect(outcome).toBe("key-marker-limit");
+    expect(matches.map(({ kind }) => kind)).toEqual([
+      "key-markers",
+      "github-token",
+    ]);
+  });
+
   it("parses each JSON document in a text once, so a deep one is still read whole", () => {
     let deep = `[${nestedKey(55)}, "${"plain words ".repeat(1000)}"]`;
 
@@ -269,6 +287,100 @@ describe("the limits of the logged scan", () => {
       total: 2,
     });
   });
+});
+
+const AROUND_A_KEY = {
+  "a brace in a string beside it": ['{"{": 1, "a": ', "}"],
+  "a brace in a string that hides where it starts": ['{"a": "{"}": ', "}"],
+  "a later value under its name": ['{"a": ', ', "a": 1}'],
+  "an array": ["[", ", 1]"],
+  "an earlier value under its name": ['{"a": 1, "a": ', "}"],
+  "an object": ['{ "a": ', "}"],
+  "an unfinished object before it": ['{"a": {"b": 1, ', ""],
+} as const;
+
+const wrappings = Object.values(AROUND_A_KEY);
+
+const holdsSecret = (
+  { matches, outcome }: ReturnType<typeof credentialMatches>,
+  secret: string
+) => outcome !== "complete" || matches.some(({ text }) => text === secret);
+
+describe("a scan the log calls complete", () => {
+  const seed = Schema.Int.check(
+    Schema.isBetween({ maximum: 1_000_000, minimum: 1 })
+  );
+
+  it.prop(
+    "found the private JWK, whatever JSON is around it",
+    {
+      layers: Schema.Array(
+        Schema.Int.check(
+          Schema.isBetween({ maximum: wrappings.length - 1, minimum: 0 })
+        )
+      ).check(Schema.isMaxLength(12)),
+      seed,
+    },
+    ({ layers, seed: chosen }) => {
+      let text = nestedKey(chosen);
+
+      for (const layer of layers) {
+        const [before = "", after = ""] = wrappings[layer] ?? [];
+        text = `${before}${text}${after}`;
+      }
+
+      const body = JSON.stringify({ docs: { notes: text } });
+
+      expect(fleetCredentialRefusal(body)).toContain("carries a credential");
+      expect(
+        holdsSecret(
+          credentialMatches(body, LISTED_MATCHES),
+          madeUp(chosen, 32)
+        ),
+        text
+      ).toBe(true);
+    }
+  );
+
+  it.prop(
+    "found the private JWK that starts inside another object's string",
+    {
+      empties: Schema.Int.check(Schema.isBetween({ maximum: 3, minimum: 0 })),
+      seed,
+    },
+    ({ empties, seed: chosen }) => {
+      const beside = "{}, ".repeat(empties);
+      const text = `{"e": [${beside}0], "a": "{"}": 0, ${nestedKey(chosen).slice(1)}`;
+      const body = JSON.stringify({ docs: { notes: text } });
+
+      expect(fleetCredentialRefusal(body)).toContain("carries a credential");
+      expect(
+        holdsSecret(credentialMatches(body, LISTED_MATCHES), madeUp(chosen, 32))
+      ).toBe(true);
+    }
+  );
+
+  it.prop(
+    "found the PEM key, however many markers come before it",
+    {
+      markers: Schema.Int.check(Schema.isBetween({ maximum: 400, minimum: 0 })),
+    },
+    ({ markers }) => {
+      expect(
+        holdsSecret(
+          credentialMatches(
+            JSON.stringify({
+              docs: {
+                notes: `${`${"-".repeat(5)}BEGIN CERTIFICATE${"-".repeat(5)}\n`.repeat(markers)}${samples[2].brief}`,
+              },
+            }),
+            LISTED_MATCHES
+          ),
+          samples[2].secret
+        )
+      ).toBe(true);
+    }
+  );
 });
 
 const matching = JSON.stringify({ docs: { notes: samples[5].brief } });

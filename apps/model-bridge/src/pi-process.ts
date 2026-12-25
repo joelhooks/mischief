@@ -14,7 +14,7 @@ import { BridgeFailure } from "./bridge-failure.js";
 import { catalogueFailure, monitorCatalogue } from "./catalogue.js";
 import type { Health } from "./catalogue.js";
 import { completionOf } from "./pi-output.js";
-import { OpusModel, promptOf } from "./protocol.js";
+import { promptOf } from "./protocol.js";
 import type { Completion, ResponsesRequest } from "./protocol.js";
 
 export const CALL_TIMEOUT_MS = 1_380_000;
@@ -185,20 +185,7 @@ export class PiProcess extends Context.Service<
               );
             }
 
-            const rows = stdout
-              .split("\n")
-              .map((line) => line.trim().split(/\s+/u));
-
-            return OpusModel.literals.filter((id) =>
-              rows.some(
-                ([provider, model, context, output, thinking]) =>
-                  provider === "claude-bridge" &&
-                  model === id &&
-                  context === "1M" &&
-                  output === "128K" &&
-                  thinking === "yes"
-              )
-            );
+            return stdout;
           }).pipe(
             Effect.timeoutOrElse({
               duration: "30 seconds",
@@ -266,6 +253,16 @@ export class PiProcess extends Context.Service<
               stderrBytes: new TextEncoder().encode(stderr).byteLength,
               stdoutBytes: new TextEncoder().encode(stdout).byteLength,
             });
+
+            if (
+              stderr.includes(
+                `Model "claude-bridge/${request.model}" not found. Use --list-models to see available models.`
+              )
+            ) {
+              return yield* catalogueFailure(
+                `Pi could not resolve claude-bridge/${request.model} when the call started.`
+              );
+            }
 
             yield* refuseCustom(request.model, stderr);
 

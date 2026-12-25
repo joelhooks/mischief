@@ -33,21 +33,54 @@ const ChildReceipt = Schema.Struct({
   }),
 });
 
-it.effect(
-  "real child calls get fresh empty directories, no identity or tools, disabled retries, stdin prompts, and metadata-only logs",
-  () =>
-    Effect.gen(function* processSeam() {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const logged: string[] = [];
+const fakeConfig = Path.Path.use((path) =>
+  Effect.succeed({
+    claude: "/unused/claude",
+    cliproxyKey: Redacted.make("private-cliproxy-key"),
+    cliproxyUrl: "https://cliproxy.invalid",
+    extension: "/only/claude-bridge.ts",
+    pi: path.join(import.meta.dirname, "fake-pi.ts"),
+  })
+);
 
-      const config = {
-        claude: "/unused/claude",
-        cliproxyKey: Redacted.make("private-cliproxy-key"),
-        cliproxyUrl: "https://cliproxy.invalid",
-        extension: "/only/claude-bridge.ts",
-        pi: path.join(import.meta.dirname, "fake-pi.ts"),
-      };
+it.effect(
+  "an unloaded extension parks only the matching request without permanently disabling either ID",
+  () =>
+    Effect.gen(function* catalogueSeam() {
+      const config = yield* fakeConfig;
+
+      for (const extension of ["/empty.ts", "/unloaded.ts"]) {
+        const unavailable = yield* PiProcess.use(({ run }) =>
+          run({ ...request, model: "claude-opus-5-6" })
+        ).pipe(
+          Effect.provide(PiProcess.layer({ ...config, extension })),
+          Effect.flip
+        );
+
+        expect(unavailable).toMatchObject({ status: 503, retryAfter: 120 });
+        expect(unavailable.message).toContain("MISCHIEF_OPUS_EXTENSION");
+      }
+
+      yield* PiProcess.use(({ run, models }) =>
+        Effect.gen(function* otherModel() {
+          const other = yield* Effect.flip(run(request));
+          expect(other.status).toBe(500);
+          yield* Effect.flip(run({ ...request, model: "claude-opus-5-6" }));
+          expect((yield* models)["claude-opus-5-6"]).toBeNull();
+        })
+      ).pipe(
+        Effect.provide(
+          PiProcess.layer({ ...config, extension: "/unloaded.ts" })
+        )
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+);
+
+it.effect(
+  "Pi distinguishes an old catalogue, wrong limits, a failed check and a custom-ID fallback",
+  () =>
+    Effect.gen(function* catalogueSeam() {
+      const config = yield* fakeConfig;
 
       const unsupported = yield* PiProcess.use(({ run }) =>
         run({ ...request, model: "claude-opus-5-6" })
@@ -91,6 +124,17 @@ it.effect(
       ).pipe(
         Effect.provide(PiProcess.layer({ ...config, extension: "/race.ts" }))
       );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+);
+
+it.effect(
+  "real child calls get fresh empty directories, no identity or tools, disabled retries, stdin prompts, and metadata-only logs",
+  () =>
+    Effect.gen(function* processSeam() {
+      const fs = yield* FileSystem.FileSystem;
+      const logged: string[] = [];
+
+      const config = yield* fakeConfig;
 
       const receipts = yield* Effect.gen(function* childCalls() {
         const pi = yield* PiProcess;

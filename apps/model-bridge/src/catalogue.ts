@@ -20,10 +20,39 @@ const missing = (id: Id) =>
 
 export type Health = Readonly<Record<Id, BridgeFailure | null>>;
 
+const listedModels = (stdout: string) => {
+  const rows = stdout
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/u))
+    .filter(
+      ([provider, model]) =>
+        provider === "claude-bridge" &&
+        model?.startsWith("claude-opus-5-") === true
+    );
+
+  if (rows.length === 0) {
+    return Effect.fail(
+      catalogueFailure(
+        "Pi returned no claude-bridge Opus rows. Its extension may not have loaded."
+      )
+    );
+  }
+
+  return Effect.succeed(
+    OpusModel.literals.filter((id) =>
+      rows.some(
+        ([, model, context, output, thinking]) =>
+          model === id &&
+          context === "1M" &&
+          output === "128K" &&
+          thinking === "yes"
+      )
+    )
+  );
+};
+
 export const monitorCatalogue = Effect.fn("PiProcess.monitorCatalogue")(
-  function* monitorCatalogue(
-    probe: Effect.Effect<readonly Id[], BridgeFailure>
-  ) {
+  function* monitorCatalogue(probe: Effect.Effect<string, BridgeFailure>) {
     const pending = catalogueFailure(
       "Waiting for the first Pi catalogue check."
     );
@@ -65,7 +94,15 @@ export const monitorCatalogue = Effect.fn("PiProcess.monitorCatalogue")(
 
     const check = (initial: boolean) =>
       Effect.gen(function* probeOnce() {
-        const result = yield* Effect.result(probe);
+        const result = yield* probe.pipe(
+          Effect.flatMap(listedModels),
+          Effect.catchDefect(() =>
+            Effect.fail(
+              catalogueFailure("Unexpected Pi catalogue check failure.")
+            )
+          ),
+          Effect.result
+        );
 
         if (Result.isFailure(result)) {
           const consecutive = yield* Ref.updateAndGet(failures, (n) => n + 1);

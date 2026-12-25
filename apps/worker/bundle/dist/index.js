@@ -66863,7 +66863,8 @@ var grouped = Effect42.fn("Mischief.collectFailures")(function* grouped2(ports, 
   const { did: did2 } = submitterOf(ports);
   const { sql } = ports.storage;
   sql.exec("CREATE TABLE IF NOT EXISTS grouped (id TEXT PRIMARY KEY)");
-  if (sql.exec("SELECT 1 FROM grouped WHERE id=?", notice).toArray().length) {
+  const recorded = (id) => sql.exec("SELECT 1 FROM grouped WHERE id=?", id).toArray().length > 0;
+  if (recorded(notice)) {
     return true;
   }
   const item = {
@@ -66871,7 +66872,8 @@ var grouped = Effect42.fn("Mischief.collectFailures")(function* grouped2(ports, 
     text,
     reason,
     selfOnly: ports.selfOnly?.() === true,
-    hold: notice === "hold-alarm"
+    hold: notice === "hold-alarm",
+    previouslyHeld: recorded("hold-alarm")
   };
   const result = yield* Effect42.tryPromise(async () => {
     await collect(did2, item);
@@ -67556,6 +67558,7 @@ var hashPeonText = (text) => Digest7.Digest.use(
 
 // src/failure-digest.ts
 var WINDOW = 3e5;
+var FAILED_AFTER_HOLD = 2;
 var Row = Schema86.Struct({
   name: Schema86.String,
   reason: Schema86.String,
@@ -67568,11 +67571,16 @@ var Row = Schema86.Struct({
   fallback: Schema86.String
 });
 var clip = (s, n) => s.length <= n ? s : `${s.slice(0, n).replace(/[\uD800-\uDBFF]$/u, "")} [cut]`;
-var ids = (rows) => rows.slice(0, 10).map((row2) => row2.name.slice(row2.name.lastIndexOf("/") + 1));
+var digestRunId = ({ name }) => name.slice(name.lastIndexOf("/") + 1);
+var ids = (rows) => rows.slice(0, 10).map(digestRunId);
 var summary = (rows) => {
   const reasons = /* @__PURE__ */ new Map();
+  const changed = [];
   for (const row2 of rows) {
     reasons.set(row2.reason, (reasons.get(row2.reason) ?? 0) + 1);
+    if (row2.hold === FAILED_AFTER_HOLD) {
+      changed.push(digestRunId(row2));
+    }
   }
   const ranked = [...reasons].toSorted((a, b) => b[1] - a[1]);
   const other = ranked.slice(10);
@@ -67582,6 +67590,7 @@ var summary = (rows) => {
     `${rows.length} further failed or stuck Mischief runs in five minutes.`,
     ...ranked.slice(0, 10).map(([reason, n]) => `${n} \xD7 ${reason}`),
     ...other.length ? [`${other.length} other reasons in ${omitted} runs`] : [],
+    ...changed.length ? [`Failed after hold: ${changed.join(", ")}`] : [],
     `Run IDs${sample}: ${ids(rows).join(", ")}. Use inspectRun for details.`
   ].join("\n");
 };
@@ -67598,6 +67607,10 @@ var failureDigest = (ports) => {
       yield* ports.arm(next);
     }
   });
+  const clearMail = (prefix) => {
+    sql("DELETE FROM digest_done WHERE notice LIKE ?", `${prefix}%`);
+    sql("DELETE FROM mischief_escalations WHERE notice LIKE ?", `${prefix}%`);
+  };
   const collect = Effect51.fn("FailureDigest.collect")(function* collect2(item) {
     const { reason } = item;
     const hash = reason.length > 160 ? (yield* hashPeonText(reason)).slice(0, 16) : "";
@@ -67607,17 +67620,43 @@ var failureDigest = (ports) => {
     const end2 = sql("SELECT max(deadline) d FROM failure_digest")[0]?.d;
     const first = !Schema86.is(Schema86.Finite)(end2) || end2 <= now;
     const deadline = first ? now + WINDOW : end2;
-    sql(
-      "INSERT OR IGNORE INTO failure_digest (name,reason,body,hold,own,batch,deadline,wake) VALUES (?,?,?,?,?,?,?,?)",
-      item.name,
-      key,
-      first ? clip(item.text, 8192) : "",
-      Number(item.hold),
-      Number(item.selfOnly),
-      first ? -deadline : deadline,
-      deadline,
-      first ? now : deadline
-    );
+    const body = clip(item.text, 8192);
+    ports.storage.transactionSync(() => {
+      const [previous2] = item.hold ? [] : sql(
+        "SELECT batch,attempt FROM failure_digest WHERE name=? AND hold=1",
+        item.name
+      );
+      const promote = previous2 !== void 0 || item.previouslyHeld === true;
+      if (previous2?.attempt === 0) {
+        sql(
+          "UPDATE failure_digest SET reason=?,body=CASE WHEN batch<0 THEN ? ELSE '' END,hold=?,own=? WHERE name=?",
+          key,
+          body,
+          FAILED_AFTER_HOLD,
+          Number(item.selfOnly),
+          item.name
+        );
+        return;
+      }
+      const batch = previous2?.batch;
+      if (Schema86.is(Schema86.Number)(batch)) {
+        sql("DELETE FROM failure_digest WHERE name=?", item.name);
+        if (!sql("SELECT 1 FROM failure_digest WHERE batch=? LIMIT 1", batch).length) {
+          clearMail(`digest:${batch}:`);
+        }
+      }
+      sql(
+        "INSERT OR IGNORE INTO failure_digest (name,reason,body,hold,own,batch,deadline,wake) VALUES (?,?,?,?,?,?,?,?)",
+        item.name,
+        key,
+        first ? body : "",
+        promote ? FAILED_AFTER_HOLD : Number(item.hold),
+        Number(item.selfOnly),
+        first ? -deadline : deadline,
+        deadline,
+        first ? now : deadline
+      );
+    });
     yield* schedule;
   });
   const alarm = Effect51.gen(function* alarm2() {
@@ -67643,13 +67682,13 @@ var failureDigest = (ports) => {
       fallback2,
       batch
     );
+    sql(SEALED);
+    sql("CREATE TABLE IF NOT EXISTS digest_done (notice TEXT PRIMARY KEY)");
     update(
       Math.min(expires, now + Math.min(6e5, 3e4 * 2 ** attempt)),
       first.fallback
     );
     yield* schedule;
-    sql(SEALED);
-    sql("CREATE TABLE IF NOT EXISTS digest_done (notice TEXT PRIMARY KEY)");
     const outbox = { ...ports, objectName: () => Option33.some(name) };
     const send3 = (toName, body, count = 0) => mailConfirmed(outbox, name, toName, prefix + toName, body).pipe(
       Effect51.tapError(
@@ -67705,10 +67744,15 @@ var failureDigest = (ports) => {
         update(Math.min(expires, now + 3e4), fallback);
       }
       let pending = false;
-      const stuck = rows.filter((row2) => row2.hold === 1);
-      const skip2 = (host) => !stuck.length || host === to || sql("SELECT 1 FROM digest_done WHERE notice=?", prefix + host).length > 0;
+      const skip2 = (host, stuck) => !stuck.length || host === to || sql("SELECT 1 FROM digest_done WHERE notice=?", prefix + host).length > 0;
       for (const host of new Set(ports.targets)) {
-        if (skip2(host)) {
+        const stuck = yield* Schema86.decodeUnknownEffect(Schema86.Array(Row))(
+          sql(
+            "SELECT * FROM failure_digest WHERE batch=? AND hold=1 ORDER BY rowid",
+            batch
+          )
+        );
+        if (skip2(host, stuck)) {
           continue;
         }
         const label = `Fallback for ${to ?? did2}: ${fallback}.`;
@@ -67729,8 +67773,7 @@ ${body}`, stuck.length);
     ports.storage.transactionSync(() => {
       update(null, fallback);
       sql("DELETE FROM failure_digest WHERE wake IS NULL AND deadline<=?", now);
-      sql("DELETE FROM digest_done WHERE notice LIKE ?", `${prefix}%`);
-      sql("DELETE FROM mischief_escalations WHERE notice LIKE ?", `${prefix}%`);
+      clearMail(prefix);
     });
     return yield* schedule;
   });

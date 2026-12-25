@@ -9,12 +9,15 @@ import { hashPeonText } from "./peon-crypto.js";
 
 const WINDOW = 300_000;
 
+const FAILED_AFTER_HOLD = 2;
+
 export interface FailureItem {
   readonly name: string;
   readonly text: string;
   readonly reason: string;
   readonly hold: boolean;
   readonly selfOnly: boolean;
+  readonly previouslyHeld?: boolean;
 }
 
 const Row = Schema.Struct({
@@ -34,14 +37,20 @@ type Item = typeof Row.Type;
 const clip = (s: string, n: number) =>
   s.length <= n ? s : `${s.slice(0, n).replace(/[\uD800-\uDBFF]$/u, "")} [cut]`;
 
-const ids = (rows: readonly Item[]) =>
-  rows.slice(0, 10).map((row) => row.name.slice(row.name.lastIndexOf("/") + 1));
+const digestRunId = ({ name }: Item) => name.slice(name.lastIndexOf("/") + 1);
+
+const ids = (rows: readonly Item[]) => rows.slice(0, 10).map(digestRunId);
 
 const summary = (rows: readonly Item[]) => {
   const reasons = new Map<string, number>();
+  const changed: string[] = [];
 
   for (const row of rows) {
     reasons.set(row.reason, (reasons.get(row.reason) ?? 0) + 1);
+
+    if (row.hold === FAILED_AFTER_HOLD) {
+      changed.push(digestRunId(row));
+    }
   }
 
   const ranked = [...reasons].toSorted((a, b) => b[1] - a[1]);
@@ -55,6 +64,7 @@ const summary = (rows: readonly Item[]) => {
     ...(other.length
       ? [`${other.length} other reasons in ${omitted} runs`]
       : []),
+    ...(changed.length ? [`Failed after hold: ${changed.join(", ")}`] : []),
     `Run IDs${sample}: ${ids(rows).join(", ")}. Use inspectRun for details.`,
   ].join("\n");
 };
@@ -87,6 +97,11 @@ export const failureDigest = (
     }
   });
 
+  const clearMail = (prefix: string) => {
+    sql("DELETE FROM digest_done WHERE notice LIKE ?", `${prefix}%`);
+    sql("DELETE FROM mischief_escalations WHERE notice LIKE ?", `${prefix}%`);
+  };
+
   const collect = Effect.fn("FailureDigest.collect")(function* collect(
     item: FailureItem
   ) {
@@ -103,17 +118,55 @@ export const failureDigest = (
 
     const first = !Schema.is(Schema.Finite)(end) || end <= now;
     const deadline = first ? now + WINDOW : end;
-    sql(
-      "INSERT OR IGNORE INTO failure_digest (name,reason,body,hold,own,batch,deadline,wake) VALUES (?,?,?,?,?,?,?,?)",
-      item.name,
-      key,
-      first ? clip(item.text, 8192) : "",
-      Number(item.hold),
-      Number(item.selfOnly),
-      first ? -deadline : deadline,
-      deadline,
-      first ? now : deadline
-    );
+    const body = clip(item.text, 8192);
+    ports.storage.transactionSync(() => {
+      const [previous] = item.hold
+        ? []
+        : sql(
+            "SELECT batch,attempt FROM failure_digest WHERE name=? AND hold=1",
+            item.name
+          );
+
+      const promote = previous !== undefined || item.previouslyHeld === true;
+
+      if (previous?.attempt === 0) {
+        sql(
+          "UPDATE failure_digest SET reason=?,body=CASE WHEN batch<0 THEN ? ELSE '' END,hold=?,own=? WHERE name=?",
+          key,
+          body,
+          FAILED_AFTER_HOLD,
+          Number(item.selfOnly),
+          item.name
+        );
+
+        return;
+      }
+
+      const batch = previous?.batch;
+
+      if (Schema.is(Schema.Number)(batch)) {
+        sql("DELETE FROM failure_digest WHERE name=?", item.name);
+
+        if (
+          !sql("SELECT 1 FROM failure_digest WHERE batch=? LIMIT 1", batch)
+            .length
+        ) {
+          clearMail(`digest:${batch}:`);
+        }
+      }
+
+      sql(
+        "INSERT OR IGNORE INTO failure_digest (name,reason,body,hold,own,batch,deadline,wake) VALUES (?,?,?,?,?,?,?,?)",
+        item.name,
+        key,
+        first ? body : "",
+        promote ? FAILED_AFTER_HOLD : Number(item.hold),
+        Number(item.selfOnly),
+        first ? -deadline : deadline,
+        deadline,
+        first ? now : deadline
+      );
+    });
     yield* schedule;
   });
 
@@ -147,13 +200,13 @@ export const failureDigest = (
         batch
       );
 
+    sql(SEALED);
+    sql("CREATE TABLE IF NOT EXISTS digest_done (notice TEXT PRIMARY KEY)");
     update(
       Math.min(expires, now + Math.min(600_000, 30_000 * 2 ** attempt)),
       first.fallback
     );
     yield* schedule;
-    sql(SEALED);
-    sql("CREATE TABLE IF NOT EXISTS digest_done (notice TEXT PRIMARY KEY)");
 
     const outbox = { ...ports, objectName: () => Option.some(name) };
 
@@ -225,16 +278,21 @@ export const failureDigest = (
 
       let pending = false;
 
-      const stuck = rows.filter((row) => row.hold === 1);
-
-      const skip = (host: string) =>
+      const skip = (host: string, stuck: readonly Item[]) =>
         !stuck.length ||
         host === to ||
         sql("SELECT 1 FROM digest_done WHERE notice=?", prefix + host).length >
           0;
 
       for (const host of new Set(ports.targets)) {
-        if (skip(host)) {
+        const stuck = yield* Schema.decodeUnknownEffect(Schema.Array(Row))(
+          sql(
+            "SELECT * FROM failure_digest WHERE batch=? AND hold=1 ORDER BY rowid",
+            batch
+          )
+        );
+
+        if (skip(host, stuck)) {
           continue;
         }
 
@@ -258,8 +316,7 @@ export const failureDigest = (
     ports.storage.transactionSync(() => {
       update(null, fallback);
       sql("DELETE FROM failure_digest WHERE wake IS NULL AND deadline<=?", now);
-      sql("DELETE FROM digest_done WHERE notice LIKE ?", `${prefix}%`);
-      sql("DELETE FROM mischief_escalations WHERE notice LIKE ?", `${prefix}%`);
+      clearMail(prefix);
     });
 
     return yield* schedule;

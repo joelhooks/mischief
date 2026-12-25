@@ -93,6 +93,12 @@ const collect = <E>(stream: Stream.Stream<Uint8Array, E>, limit: number) =>
     return new TextDecoder().decode(joined);
   });
 
+const catalogueFailure = (reason: string) =>
+  new BridgeFailure({
+    message: `${reason} Check MISCHIEF_OPUS_PI_BIN and MISCHIEF_OPUS_EXTENSION with --list-models claude-opus-5- and restart the bridge.`,
+    status: 503,
+  });
+
 export class PiProcess extends Context.Service<
   PiProcess,
   {
@@ -175,13 +181,18 @@ export class PiProcess extends Context.Service<
               { concurrency: "unbounded" }
             );
 
+            if (Number(exit) !== 0) {
+              return yield* catalogueFailure(
+                `Pi catalogue check exited with code ${Number(exit)}.`
+              );
+            }
+
             const rows = stdout
               .split("\n")
               .map((line) => line.trim().split(/\s+/u));
 
             for (const id of OpusModel.literals) {
               if (
-                Number(exit) !== 0 ||
                 !rows.some(
                   ([provider, model, context, output, thinking]) =>
                     provider === "claude-bridge" &&
@@ -191,15 +202,24 @@ export class PiProcess extends Context.Service<
                     thinking === "yes"
                 )
               ) {
-                return yield* new BridgeFailure({
-                  message: `Pi did not list claude-bridge/${id} with 1M context, 128K output and thinking. Custom IDs can inherit the wrong settings. Check MISCHIEF_OPUS_PI_BIN and MISCHIEF_OPUS_EXTENSION with --list-models claude-opus-5- and restart the bridge.`,
-                  status: 503,
-                });
+                return yield* catalogueFailure(
+                  `Pi did not list claude-bridge/${id} with 1M context, 128K output and thinking. Custom IDs can inherit the wrong settings.`
+                );
               }
             }
 
             return yield* Effect.void;
-          }).pipe(Effect.timeout("30 seconds"))
+          }).pipe(
+            Effect.timeoutOrElse({
+              duration: "30 seconds",
+              orElse: () =>
+                Effect.fail(
+                  catalogueFailure(
+                    "Pi catalogue check timed out after 30 seconds."
+                  )
+                ),
+            })
+          )
         );
 
         const run = Effect.fn("PiProcess.run")(

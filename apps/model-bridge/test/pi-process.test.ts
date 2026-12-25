@@ -56,6 +56,14 @@ it.effect(
 
       expect(String(unsupported)).toContain("claude-opus-5-6");
 
+      const failed = yield* PiProcess.use(() => Effect.void).pipe(
+        Effect.provide(PiProcess.layer({ ...config, extension: "/broken.ts" })),
+        Effect.flip
+      );
+
+      expect(String(failed)).toContain("exited with code 17");
+      expect(String(failed)).not.toContain("private catalogue diagnostic");
+
       const receipts = yield* Effect.gen(function* childCalls() {
         const pi = yield* PiProcess;
 

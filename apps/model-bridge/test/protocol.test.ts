@@ -168,7 +168,13 @@ it.effect(
       );
 
       expect(result).toMatchObject({ stopReason: "length", text: "partial" });
-      expect(sseOf(result, "cut")).toContain("response.incomplete");
+      const events = sseOf(result, "cut");
+
+      expect(events).toContain("response.incomplete");
+      expect(events).toContain(
+        '"incomplete_details":{"reason":"max_output_tokens"}'
+      );
+      expect(events).not.toContain("response.completed");
     })
 );
 

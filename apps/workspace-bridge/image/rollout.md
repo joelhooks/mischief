@@ -40,12 +40,27 @@ Rebuild any derived browser image against the new full digest and repeat `verify
 - Pi 1.11.0 `dist/main.js`, `utils/version-check.js`, `utils/tools-manager.js` and `core/package-manager.js` use offline mode. Keep version checks, auto-update and telemetry disabled. Local traces showed settings locks, auth and model storage, and a Node compile cache; no external connections were needed. Keep agent files, Claude state and temporary output off the checkout. Check actual image writes and egress during the confined proof; disabling telemetry is not a firewall.
 - Limits and per-million prices for both IDs: 1M context, 128K output, $4 input, $20 output, $0.20 cache read and $5 cache write, from `@earendil-works/pi-ai@1.11.0` `dist/providers/data/anthropic.json`. Use the provider response and proxy receipt for live identity and spend, not model prose.
 
+## Proxy model alarms
+
+On the box host, poll unauthenticated `GET /healthz` on both proxy listeners: read-only at `172.30.211.1:28012` (`MISCHIEF_PEON_MODELS`) and full at `172.30.212.1:28013` (`MISCHIEF_PEON_FULL_MODELS`). Both return HTTP 200 for a running proxy. Alarm on an unreachable listener, invalid response or `status` other than `ok`. Check the actual served list too: 5.6 is optional until step 2. A healthy legacy response is:
+
+```json
+{
+  "status": "ok",
+  "models": ["gpt-6.1-sol", "claude-opus-5-5"],
+  "dropped": 0,
+  "missing": []
+}
+```
+
+Watch each proxy's startup error log for `peon_proxy_models_degraded`. One event names the `setting`, zero-based `positions` of discarded entries, `missing` baseline models (Sol or 5.5), and served `models`. The proxy discards unknowns, non-strings and later duplicates without printing their values. It serves the remaining IDs, reports `degraded` and a `dropped` count, and returns 403 for unserved IDs. Invalid JSON, a non-array or no usable ID stops startup. Restore the affected list, restart that proxy and verify health and the expected IDs again. Health checks never book spend or contact the provider.
+
 ## Switch order and recovery
 
 **Do not merge the Worker switch (packet B) until step 3 is complete.** Any Worker release from main, even an unrelated one, would otherwise start sending workspace `opus` jobs to 5.6 before the boxes can serve them. Packet A changes only the workspace bridge, proxies, image recipes and their checks. Keep the existing Worker through the image rollout.
 
 1. Save both proxy environments and current image references. Install both new proxies with the legacy model sets. Check Sol and exact 5.5 from old images. If either fails, restore the old proxy before changing env or images.
-2. Before widening either model list, verify both proxies enforce model-specific routes. Sol uses `/v1/responses`; both Opus IDs use `/v1/messages`. On the full proxy a mismatched pair must return 403 with no manager admission or upstream request, including with `?beta=true`. Add `claude-opus-5-6` to both `MISCHIEF_PEON_MODELS` and `MISCHIEF_PEON_FULL_MODELS`, keeping `gpt-6.1-sol` and `claude-opus-5-5` exactly once. Restart and check the two old models again plus exact 5.6 against a stand-in. Restore the old lists if needed. Never give an old proxy the expanded set.
+2. Before widening either model list, verify both proxies enforce model-specific routes. Sol uses `/v1/responses`; both Opus IDs use `/v1/messages`. On the full proxy a mismatched pair must return 403 with no manager admission or upstream request, including with `?beta=true`. Add `claude-opus-5-6` to both `MISCHIEF_PEON_MODELS` and `MISCHIEF_PEON_FULL_MODELS`, keeping `gpt-6.1-sol` and `claude-opus-5-5` exactly once. Restart and require both health responses to show `ok` and all three IDs. Check the two old models again plus exact 5.6 against a stand-in. Restore the old lists if needed. Never give an old proxy the expanded set.
 3. Record the verified image digests and test the switch back to the previous digests once. Switch new boxes to the verified digests, keep existing boxes and sessions intact. Run at least one real box job per model before declaring this step complete. Check Sol, then 5.5, then 5.6 through each proxy. Verify tools and response model, output cap, effort and spend. Switch back to previous digests on failure. Keep the compatible proxies until all new images have drained, including Sol-only boxes.
 4. Switch the workspace bridge, then the Worker. The previous bridge refuses exact 5.6; an old image can fall back to a custom ID. Neither is an acceptable pairing for new 5.6 work. Check that a frozen 5.5 review stays on 5.5 and a new `opus` checkout uses 5.6. On failure stop new 5.6 submissions and restore the preceding Worker first. Keep compatible dependencies for already frozen jobs; never relabel them.
 5. Only then change Peons submission and cost reporting. Preserve exact and qualified 5.5, freeze new aliases at submission, and price both IDs. Long-lived `spawnPeon` has separate compatibility rules; do not infer support from a workspace think.

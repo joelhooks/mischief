@@ -9,7 +9,6 @@ import { FetchHttpClient, HttpClient, HttpRouter } from "effect/http";
 
 import { FullProxy, fullProxyRoutes } from "./full-proxy.js";
 import { managerKey, modelSpend } from "./model-spend.js";
-import { configuredModels } from "./protocol.js";
 
 const program = Effect.gen(function* serveFullProxy() {
   const enabled = yield* Config.Literals(
@@ -24,11 +23,8 @@ const program = Effect.gen(function* serveFullProxy() {
   const key = yield* Config.Redacted("MISCHIEF_PEON_CLIPROXY_KEY");
   const upstream = yield* Config.String("MISCHIEF_PEON_CLIPROXY_URL");
 
-  const models = yield* configuredModels(
-    "MISCHIEF_PEON_FULL_MODELS",
-    yield* Config.String("MISCHIEF_PEON_FULL_MODELS").pipe(
-      Config.withDefault('["gpt-6.1-sol","claude-opus-5-5"]')
-    )
+  const models = yield* Config.String("MISCHIEF_PEON_FULL_MODELS").pipe(
+    Config.withDefault('["gpt-6.1-sol","claude-opus-5-5"]')
   );
 
   const manager = yield* managerKey;

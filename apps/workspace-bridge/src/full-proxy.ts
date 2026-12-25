@@ -40,7 +40,14 @@ import {
   socketPeer,
 } from "./model-spend.js";
 import type { ModelSpend } from "./model-spend.js";
-import { ProxyModel, refusal, routeForModel } from "./protocol.js";
+import {
+  configuredModels,
+  ProxyModel,
+  refusal,
+  routeForModel,
+} from "./protocol.js";
+import type { ProxyHealth } from "./protocol.js";
+import { proxyHealthRoute } from "./proxy-health.js";
 import { collectBytes } from "./runner.js";
 
 const Input = Schema.Struct({
@@ -68,7 +75,7 @@ const FullProxyFailure = Schema.Union([BridgeFailure, BrowserToolRefused]);
 
 export interface FullProxyConfig {
   readonly key: Redacted.Redacted;
-  readonly models: readonly string[];
+  readonly models: string | readonly unknown[];
   readonly upstream: string;
   readonly spend?: ModelSpend;
 }
@@ -76,6 +83,7 @@ export interface FullProxyConfig {
 export class FullProxy extends Context.Service<
   FullProxy,
   {
+    readonly health: typeof ProxyHealth.Type;
     readonly forward: (
       input: typeof Input.Type
     ) => Effect.Effect<
@@ -93,6 +101,13 @@ export class FullProxy extends Context.Service<
         const random = yield* SecureRandom.SecureRandom;
         const count = yield* Ref.make(0);
 
+        const health = yield* configuredModels(
+          "MISCHIEF_PEON_FULL_MODELS",
+          config.models
+        );
+
+        const { models } = health;
+
         const endpoint = yield* Effect.try({
           catch: () =>
             refusal(
@@ -107,8 +122,7 @@ export class FullProxy extends Context.Service<
           endpoint.password ||
           endpoint.search ||
           endpoint.hash ||
-          Redacted.value(config.key).trim() === "" ||
-          config.models.length === 0
+          Redacted.value(config.key).trim() === ""
         ) {
           return yield* refusal(
             "Invalid full proxy configuration could leak credentials or route work nowhere. Set a credential-free HTTP base URL, a nonempty host key and MISCHIEF_PEON_FULL_MODELS, then restart."
@@ -122,16 +136,16 @@ export class FullProxy extends Context.Service<
 
           if (!Schema.is(ProxyModel)(model)) {
             return yield* refusal(
-              `Model is not in MISCHIEF_PEON_FULL_MODELS; unapproved pool use would charge the wrong account. Select one of ${config.models.join(", ")} and retry.`,
+              `Model is not in MISCHIEF_PEON_FULL_MODELS; unapproved pool use would charge the wrong account. Select one of ${models.join(", ")} and retry.`,
               403
             );
           }
 
           const route = routeForModel(model);
 
-          if (!config.models.includes(model)) {
+          if (!models.includes(model)) {
             return yield* refusal(
-              `Model ${model} on ${route} is not enabled in MISCHIEF_PEON_FULL_MODELS. To avoid unapproved spend, retry with one of ${config.models.join(", ")} on its own route.`,
+              `Model ${model} on ${route} is not enabled in MISCHIEF_PEON_FULL_MODELS. To avoid unapproved spend, retry with one of ${models.join(", ")} on its own route.`,
               403
             );
           }
@@ -339,7 +353,7 @@ export class FullProxy extends Context.Service<
           };
         });
 
-        return FullProxy.of({ forward });
+        return FullProxy.of({ forward, health });
       })
     ).pipe(Layer.provide(SecureRandom.layerWebCrypto));
 }
@@ -412,6 +426,7 @@ const route = Effect.gen(function* fullProxyRoute() {
 );
 
 export const fullProxyRoutes = Layer.mergeAll(
+  proxyHealthRoute(FullProxy.use(({ health }) => Effect.succeed(health))),
   HttpRouter.add("POST", "/v1/messages", route),
   HttpRouter.add("POST", "/v1/responses", route),
   HttpRouter.add(

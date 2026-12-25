@@ -42,12 +42,13 @@ import {
 } from "./model-spend.js";
 import type { ModelSpend } from "./model-spend.js";
 import {
-  invalidModels,
+  configuredModels,
   ProxyModel,
-  ProxyModels,
   refusal,
   routeForModel,
 } from "./protocol.js";
+import type { ProxyHealth } from "./protocol.js";
+import { proxyHealthRoute } from "./proxy-health.js";
 import { collectBytes } from "./runner.js";
 
 const MessageBody = ModelBodySchema;
@@ -390,7 +391,7 @@ const transportDiagnostic = (error: Error, key: Redacted.Redacted) => {
 
 export interface ProxyConfig {
   readonly key: Redacted.Redacted;
-  readonly models: readonly string[];
+  readonly models: string | readonly unknown[];
   readonly upstream: string;
   readonly spend?: ModelSpend;
 }
@@ -398,6 +399,7 @@ export interface ProxyConfig {
 export class Proxy extends Context.Service<
   Proxy,
   {
+    readonly health: typeof ProxyHealth.Type;
     readonly forward: (
       request: typeof ProxyInput.Type
     ) => Effect.Effect<typeof ProxyOutput.Type, BridgeFailure, Scope.Scope>;
@@ -413,9 +415,12 @@ export class Proxy extends Context.Service<
         const client = yield* HttpClient.HttpClient;
         const count = yield* Ref.make(0);
 
-        const models = yield* Schema.decodeUnknownEffect(ProxyModels)(
+        const health = yield* configuredModels(
+          "MISCHIEF_PEON_MODELS",
           config.models
-        ).pipe(Effect.mapError(() => invalidModels("MISCHIEF_PEON_MODELS")));
+        );
+
+        const { models } = health;
 
         const endpoint = yield* Effect.try({
           catch: () =>
@@ -632,7 +637,7 @@ export class Proxy extends Context.Service<
           );
         });
 
-        return Proxy.of({ forward });
+        return Proxy.of({ forward, health });
       })
     );
 }
@@ -709,6 +714,7 @@ const refused = HttpServerResponse.jsonUnsafe(
 );
 
 export const proxyRoutes = Layer.mergeAll(
+  proxyHealthRoute(Proxy.use(({ health }) => Effect.succeed(health))),
   HttpRouter.add("POST", "/v1/responses", proxyRoute),
   HttpRouter.add("POST", "/v1/messages", proxyRoute),
   HttpRouter.add("*", "/*", Effect.succeed(refused))

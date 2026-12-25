@@ -9,7 +9,6 @@ import { Config, Context, Effect, Layer, Redacted } from "effect";
 import { FetchHttpClient, HttpClient, HttpRouter } from "effect/http";
 
 import { managerKey, modelSpend } from "./model-spend.js";
-import { configuredModels } from "./protocol.js";
 import { Proxy, proxyRoutes } from "./proxy.js";
 
 const program = Effect.gen(function* serveWorkspaceProxy() {
@@ -23,11 +22,8 @@ const program = Effect.gen(function* serveWorkspaceProxy() {
 
   const upstream = yield* Config.String("MISCHIEF_PEON_CLIPROXY_URL");
 
-  const models = yield* configuredModels(
-    "MISCHIEF_PEON_MODELS",
-    yield* Config.String("MISCHIEF_PEON_MODELS").pipe(
-      Config.withDefault('["gpt-6.1-sol","claude-opus-5-5"]')
-    )
+  const models = yield* Config.String("MISCHIEF_PEON_MODELS").pipe(
+    Config.withDefault('["gpt-6.1-sol","claude-opus-5-5"]')
   );
 
   const enabled = yield* Config.Literals(

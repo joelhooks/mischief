@@ -65928,6 +65928,10 @@ var attemptId = (call, attempt) => attempt === 1 ? addressOf(call) : `${addressO
 var THINKER_OWNS_PROVIDER_RETRIES = {
   retry: { enabled: false }
 };
+var workspaceError = Schema73.decodeOption(Schema73.fromJsonString(Schema73.Struct({
+  message: Schema73.NonEmptyString,
+  type: Schema73.Literal("workspace_bridge_error")
+})));
 var failureOf = (settled2, messages) => {
   const failed3 = messages.find(({ stopReason }) => stopReason === "error");
   const message = failed3?.errorMessage ?? settled2.reason ?? "no error message";
@@ -66158,18 +66162,19 @@ var thinkerOf = (options2) => {
         });
       }
       const failure6 = failureOf(settled2, yield* failedMessagesOf(call, conversation, settled2));
+      const bridge = model2.provider.startsWith("workspace-") ? Option26.getOrUndefined(workspaceError(failure6.message.slice(failure6.message.indexOf("{")))) : void 0;
       const held = new ProviderUnavailable({
         cause: causeOf(failure6.status),
-        error: failure6.message,
+        error: bridge?.message ?? failure6.message,
         key: call.key,
-        provider: `${model2.provider}/${model2.modelId}`,
+        provider: bridge === void 0 ? `${model2.provider}/${model2.modelId}` : "workspace bridge",
         retryAfter: retryAfterOf(failure6.message, failure6.status, yield* Clock5.currentTimeMillis),
         status: failure6.status
       });
       const outcomes = {
         fail: () => Effect39.fail(new StepFailed({
           key: call.key,
-          reason: `the model proxy refused the think with ${failure6.status === null ? "no HTTP status" : `HTTP ${failure6.status}`}: ${failure6.message}. Check the request, the model mapping (${model2.provider}/${model2.modelId}) and the key binding, then resume the run`
+          reason: bridge === void 0 ? `the model proxy refused the think with ${failure6.status === null ? "no HTTP status" : `HTTP ${failure6.status}`}: ${failure6.message}. Check the request, the model mapping (${model2.provider}/${model2.modelId}) and the key binding, then resume the run` : `Workspace bridge (HTTP ${failure6.status ?? "unknown"}): ${bridge.message}`
         })),
         hold: () => Effect39.fail(held),
         retryThenHold: () => retried || held.retryAfter !== void 0 ? Effect39.fail(held) : settle4(call, conversation, model2, { ...attempt, fresh: true, n: attempt.n + 1 }, content, seen, true)
@@ -66263,7 +66268,7 @@ var piThinker = (options2) => Layer17.merge(thinkerOf(options2), Layer17.succeed
 
 // src/caller-think-object.ts
 import { DurableObject as DurableObject2 } from "cloudflare:workers";
-import { Effect as Effect67, Option as Option56, Result as Result11 } from "effect";
+import { Effect as Effect67, Option as Option56, Result as Result12 } from "effect";
 
 // src/caller-think-host.ts
 import { Clock as Clock6, Effect as Effect40 } from "effect";
@@ -66501,7 +66506,7 @@ var callerThinkHost = (ports) => ({
 });
 
 // src/escalation.ts
-import { Effect as Effect42, Option as Option28, Schema as Schema77 } from "effect";
+import { Effect as Effect42, Option as Option28, Result as Result10, Schema as Schema77 } from "effect";
 
 // src/call-deadline.ts
 import { Effect as Effect41, Schema as Schema75 } from "effect";
@@ -66703,7 +66708,7 @@ var holdAlarmText = (runId2, held, attempts) => [
   ...held.map(
     ({ error, key, provider: provider2, status }) => `State ${key}: ${provider2}, HTTP ${status ?? "unknown"}. Last error: ${error === "" ? "not available in this older run" : error}`
   ),
-  `Fix the model proxy, then call resumeRun {"runId":"${runId2}"} under the identity that submitted the run. The automatic attempt budget will not reset.`
+  `Resolve the reported error, then call resumeRun {"runId":"${runId2}"} under the identity that submitted the run. The automatic attempt budget will not reset.`
 ].join("\n");
 var failedText = (runId2, failures) => [
   `Mischief run ${runId2} failed${failures[0] === void 0 ? "" : ` at ${failures[0].key}`}. It will not continue on its own.`,
@@ -66718,8 +66723,9 @@ var holdAlarmTargets = (text) => [
     (text ?? "").split(",").map((name) => name.trim()).filter((name) => name !== "")
   )
 ].map((name) => Schema77.decodeUnknownSync(EscalateToSchema)(name));
-var heldText = (runId2, { cause, key, provider: provider2, resumeAfter: resumeAfter2, since, status }) => [
+var heldText = (runId2, { cause, error, key, provider: provider2, resumeAfter: resumeAfter2, since, status }) => [
   `Mischief run ${runId2} is held at state ${key}: its model provider ${provider2} is unavailable (${cause}${status === null ? "" : `, HTTP ${status}`}). The run is waiting-for-provider, not failed.`,
+  ...error === "" ? [] : [`Last error: ${error}`],
   "",
   JSON.stringify({
     cause,
@@ -66831,29 +66837,84 @@ var callerMailOnce = (ports) => (runId2, to, notice, text) => Effect42.suspend((
     `${runId2} refused caller notice ${notice}: ${reason}`
   );
 });
-var alarmOnHolds = (ports, targets) => (runId2, held, attempts, notice) => Effect42.forEach(
-  [...new Set(targets)],
-  (to) => mailConfirmed(
-    ports,
-    runId2,
-    to,
-    `${notice}:${to}`,
-    holdAlarmText(runId2, held, attempts)
-  ),
-  { discard: true }
-).pipe(
-  Effect42.andThen(
-    Option28.match(escalationTargetOf(ports.storage), {
-      onNone: () => Effect42.void,
-      onSome: (to) => callerMailOnce(ports)(
-        runId2,
-        to,
-        `${notice}:${to}`,
-        holdAlarmText(runId2, held, attempts)
-      )
-    })
-  )
-);
+var submitterOf = (ports) => {
+  const did2 = Option28.getOrElse(
+    Option28.map(
+      ports.objectName(),
+      (name) => name.slice(0, name.lastIndexOf("/"))
+    ),
+    () => "unknown"
+  );
+  return { did: did2, mailbox: Option28.getOrUndefined(fleetNameOf(did2)) };
+};
+var alarmOnFailure = (ports) => (runId2, failures, notice) => Effect42.gen(function* announceFailure() {
+  const { mailbox } = submitterOf(ports);
+  const target = escalationTargetOf(ports.storage);
+  const text = failedText(runId2, failures);
+  if (mailbox !== void 0 && !Option28.contains(target, mailbox)) {
+    yield* callerMailOnce(ports)(
+      runId2,
+      mailbox,
+      `${notice}:${mailbox}`,
+      text
+    );
+  }
+  yield* escalate(ports)(runId2, notice, text);
+});
+var alarmOnHolds = (ports, targets) => (runId2, held, attempts, notice) => Effect42.gen(function* announceHold() {
+  const { did: did2, mailbox } = submitterOf(ports);
+  const target = Option28.getOrUndefined(escalationTargetOf(ports.storage));
+  const text = holdAlarmText(runId2, held, attempts);
+  const deliver = (to, body) => mailConfirmed(ports, runId2, to, `${notice}:${to}`, body);
+  const fallback = Effect42.gen(function* trySubmitter() {
+    if (mailbox === void 0) {
+      return "no mailbox for the submitting identity";
+    }
+    if (recipientReachReason(
+      did2,
+      notice,
+      mailbox,
+      ports.mailReach?.(),
+      ports.selfOnly?.() === true
+    ) !== void 0) {
+      return "the submitter's mail reach excludes its mailbox";
+    }
+    const outcome = yield* Effect42.result(deliver(mailbox, text));
+    if (Result10.isSuccess(outcome)) {
+      return null;
+    }
+    return outcome.failure.startsWith("the mailbox refused the message:") ? "the mailbox refused delivery" : "delivery was not confirmed; the submitter may already have the message";
+  });
+  const reason = yield* fallback;
+  const hosts = new Set(reason === null ? [] : targets);
+  if (target !== void 0 && target !== mailbox && !hosts.has(target)) {
+    yield* callerMailOnce(ports)(
+      runId2,
+      target,
+      `${notice}:${target}`,
+      text
+    );
+  }
+  if (reason === null) {
+    return yield* Effect42.void;
+  }
+  const explanation = `Fallback for ${mailbox ?? did2}: ${reason}.`;
+  if (hosts.size === 0) {
+    return yield* Effect42.fail(
+      `${explanation} Configure MISCHIEF_HOLD_ALARM_TO and redeliver the alarm for ${runId2}.`
+    );
+  }
+  const results = yield* Effect42.forEach(
+    [...hosts],
+    (to) => Effect42.result(deliver(to, `${explanation}
+
+${text}`))
+  );
+  for (const result of results) {
+    yield* Effect42.fromResult(result);
+  }
+  return yield* Effect42.void;
+});
 var escalate = (ports) => (runId2, notice, text) => {
   ports.storage.sql.exec(SEALED);
   return Option28.match(escalationTargetOf(ports.storage), {
@@ -78958,7 +79019,7 @@ import { Effect as Effect310 } from "effect";
 import { Effect as Effect210 } from "effect";
 import { Effect as Effect44, Schema as Schema610 } from "effect";
 import { Schema as Schema82 } from "effect";
-import { Context as Context210, Effect as Effect102, Layer as Layer18, Result as Result10, Schema as Schema262 } from "effect";
+import { Context as Context210, Effect as Effect102, Layer as Layer18, Result as Result11, Schema as Schema262 } from "effect";
 import { Effect as Effect62, Schema as Schema112 } from "effect";
 import { Schema as Schema92 } from "effect";
 import { Schema as Schema102, SchemaGetter as SchemaGetter2 } from "effect";
@@ -81327,7 +81388,7 @@ var responseBody = Effect102.fn("lexicon.responseBody")(function* responseBody2(
     const result = yield* Schema262.decodeUnknownEffect(XrpcErrorBody)(
       response.body
     ).pipe(Effect102.result);
-    if (Result10.isSuccess(result)) {
+    if (Result11.isSuccess(result)) {
       return yield* new XrpcFailure({
         error: result.success.error,
         status: response.status,
@@ -87524,7 +87585,7 @@ var CallerThinks = class extends DurableObject2 {
   constructor(ctx, env) {
     super(ctx, env);
     const configured = callerThinksFrom(env.MISCHIEF_CALLER_THINKS);
-    if (Result11.isFailure(configured)) {
+    if (Result12.isFailure(configured)) {
       throw configured.failure;
     }
     this.fleetShare = callerThinksFrom(
@@ -87560,7 +87621,7 @@ var CallerThinks = class extends DurableObject2 {
     });
   }
   async acquire(caller, id, objectName, key, fleet = false) {
-    const share = fleet ? Result11.getOrThrow(this.fleetShare) : void 0;
+    const share = fleet ? Result12.getOrThrow(this.fleetShare) : void 0;
     return await Effect67.runPromise(
       this.host.acquire({
         caller,
@@ -87610,7 +87671,7 @@ var CallerThinks = class extends DurableObject2 {
 
 // src/fleet-directory-object.ts
 import { DurableObject as DurableObject3 } from "cloudflare:workers";
-import { Clock as Clock16, Effect as Effect73, Option as Option59, Result as Result12 } from "effect";
+import { Clock as Clock16, Effect as Effect73, Option as Option59, Result as Result13 } from "effect";
 import * as SecureRandom8 from "effect/crypto/SecureRandom";
 
 // src/fleet-directory-admission.ts
@@ -88710,7 +88771,7 @@ var FleetDirectory = class extends DurableObject3 {
         Effect73.provide(this.registration),
         Effect73.result,
         Effect73.map(
-          (result) => Result12.isSuccess(result) ? { document: result.success } : {
+          (result) => Result13.isSuccess(result) ? { document: result.success } : {
             code: result.failure.code,
             reason: result.failure.reason,
             status: result.failure.status
@@ -92887,7 +92948,7 @@ var PlanRun = class extends DurableObject6 {
           `${runId2} failed at ${failures.map(({ key }) => key).join(", ")}`
         ).pipe(
           Effect88.andThen(
-            mailEscalation(runId2, notice, failedText(runId2, failures))
+            mailWired ? alarmOnFailure(mailPorts)(runId2, failures, notice) : Effect88.void
           )
         ),
         held: (runId2, held, notice) => Effect88.logWarning(
@@ -93322,7 +93383,7 @@ var ServiceTokenLedger = class extends DurableObject8 {
 
 // src/watch-object.ts
 import { DurableObject as DurableObject9 } from "cloudflare:workers";
-import { DateTime as DateTime8, Effect as Effect95, Result as Result14, Schema as Schema143, Semaphore as Semaphore7 } from "effect";
+import { DateTime as DateTime8, Effect as Effect95, Result as Result15, Schema as Schema143, Semaphore as Semaphore7 } from "effect";
 
 // src/watch-budget.ts
 var MAX_DAILY_WAKES = 20;
@@ -93621,7 +93682,7 @@ var checkPeon = ({ expect }, observation) => {
 };
 
 // src/watch-engine.ts
-import { Clock as Clock20, Effect as Effect94, Option as Option75, Result as Result13, Schema as Schema141 } from "effect";
+import { Clock as Clock20, Effect as Effect94, Option as Option75, Result as Result14, Schema as Schema141 } from "effect";
 
 // src/watch-machine.ts
 import { Schema as Schema140 } from "effect";
@@ -93965,15 +94026,15 @@ var watchEngine = (ports) => {
           )
         }),
         Effect94.result
-      ) : Result13.succeed(delivery.envelope);
+      ) : Result14.succeed(delivery.envelope);
       const beforeSend = yield* Clock20.currentTimeMillis;
       if (beforeSend >= deadline) {
         yield* expire(latest, beforeSend);
         return;
       }
-      const sealedDelivery = Result13.isFailure(sealed) ? inFlight : { ...inFlight, envelope: sealed.success };
+      const sealedDelivery = Result14.isFailure(sealed) ? inFlight : { ...inFlight, envelope: sealed.success };
       let outcome = "uncertain";
-      if (Result13.isSuccess(sealed)) {
+      if (Result14.isSuccess(sealed)) {
         yield* savePending(
           [...delayed, sealedDelivery, ...rest],
           guarded2.nextAt
@@ -94153,7 +94214,7 @@ var reply = async (effect) => await Effect95.runPromise(
   effect.pipe(
     Effect95.result,
     Effect95.map(
-      (result) => Result14.isSuccess(result) ? { value: result.success } : { refusal: readRefusal(result.failure) }
+      (result) => Result15.isSuccess(result) ? { value: result.success } : { refusal: readRefusal(result.failure) }
     )
   )
 );
@@ -94291,7 +94352,7 @@ var watchUnavailable = () => watchRefusal(
 );
 
 // src/worker-handler.ts
-import { Effect as Effect107, Layer as Layer43, Option as Option86, Result as Result16, Schema as Schema159 } from "effect";
+import { Effect as Effect107, Layer as Layer43, Option as Option86, Result as Result17, Schema as Schema159 } from "effect";
 
 // src/desk-waker-http.ts
 import { Effect as Effect96, Layer as Layer36, Option as Option76, Schema as Schema145 } from "effect";
@@ -94935,7 +94996,7 @@ var fleetGrants = (config, name) => Schema148.decodeOption(FleetDefaults)(
 );
 
 // src/fleet-evidence-http.ts
-import { Effect as Effect99, Layer as Layer38, Result as Result15, Schema as Schema151 } from "effect";
+import { Effect as Effect99, Layer as Layer38, Result as Result16, Schema as Schema151 } from "effect";
 import { HttpRouter as HttpRouter4, HttpServer as HttpServer4 } from "effect/http";
 import { HttpApiBuilder as HttpApiBuilder5 } from "effect/http-api";
 
@@ -95249,7 +95310,7 @@ var serveFleetEvidence = async (request2, env, capability) => {
       Effect99.result
     )
   );
-  if (Result15.isFailure(verified2) || verified2.success.iss !== LOOKUP_OPERATOR_DID || env.MISCHIEF_DID === void 0 || env.MISCHIEF_DID === "") {
+  if (Result16.isFailure(verified2) || verified2.success.iss !== LOOKUP_OPERATOR_DID || env.MISCHIEF_DID === void 0 || env.MISCHIEF_DID === "") {
     return null;
   }
   const operator = lookupOperatorConfig(env);
@@ -96160,7 +96221,7 @@ var fleetCapabilityRefusal = (env, name, capability) => {
     env.MISCHIEF_FLEET_CALLER_THINKS,
     FLEET_CALLER_THINKS_VAR
   );
-  if (Result16.isFailure(share)) {
+  if (Result17.isFailure(share)) {
     fleetDecision(name, "invalid directory think share");
     return Response.json(
       {
@@ -96263,9 +96324,9 @@ var admit = async (request2, env, did2, callers, capability, background) => {
   );
   const first = await attempt();
   const cachedFor = resolved?.cachedFor;
-  const caller = Result16.isFailure(first) && first.failure instanceof CachedKeyRejected && cachedFor !== void 0 ? await attempt(cachedFor) : first;
+  const caller = Result17.isFailure(first) && first.failure instanceof CachedKeyRejected && cachedFor !== void 0 ? await attempt(cachedFor) : first;
   const fleetName = resolved?.name;
-  if (Result16.isFailure(caller)) {
+  if (Result17.isFailure(caller)) {
     if (fleetName !== void 0) {
       fleetDecision(fleetName, "service authentication failed");
     }

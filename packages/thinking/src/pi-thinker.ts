@@ -218,6 +218,15 @@ interface ModelFailure {
   readonly transient: boolean;
 }
 
+const workspaceError = Schema.decodeOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      message: Schema.NonEmptyString,
+      type: Schema.Literal("workspace_bridge_error"),
+    })
+  )
+);
+
 const failureOf = (
   settled: SettledSubmissionRecord,
   messages: readonly AssistantMessage[]
@@ -744,11 +753,22 @@ const thinkerOf = (options: PiThinkerOptions) => {
             yield* failedMessagesOf(call, conversation, settled)
           );
 
+          const bridge = model.provider.startsWith("workspace-")
+            ? Option.getOrUndefined(
+                workspaceError(
+                  failure.message.slice(failure.message.indexOf("{"))
+                )
+              )
+            : undefined;
+
           const held = new ProviderUnavailable({
             cause: causeOf(failure.status),
-            error: failure.message,
+            error: bridge?.message ?? failure.message,
             key: call.key,
-            provider: `${model.provider}/${model.modelId}`,
+            provider:
+              bridge === undefined
+                ? `${model.provider}/${model.modelId}`
+                : "workspace bridge",
             retryAfter: retryAfterOf(
               failure.message,
               failure.status,
@@ -770,7 +790,10 @@ const thinkerOf = (options: PiThinkerOptions) => {
               Effect.fail(
                 new StepFailed({
                   key: call.key,
-                  reason: `the model proxy refused the think with ${failure.status === null ? "no HTTP status" : `HTTP ${failure.status}`}: ${failure.message}. Check the request, the model mapping (${model.provider}/${model.modelId}) and the key binding, then resume the run`,
+                  reason:
+                    bridge === undefined
+                      ? `the model proxy refused the think with ${failure.status === null ? "no HTTP status" : `HTTP ${failure.status}`}: ${failure.message}. Check the request, the model mapping (${model.provider}/${model.modelId}) and the key binding, then resume the run`
+                      : `Workspace bridge (HTTP ${failure.status ?? "unknown"}): ${bridge.message}`,
                 })
               ),
             hold: () => Effect.fail(held),

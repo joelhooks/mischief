@@ -540,6 +540,68 @@ it.effect.prop(
   { arbitrary: { runs: 12 } }
 );
 
+it.effect.each([400, 503])(
+  "workspace HTTP %i keeps the bridge reason and distinguishes bad requests from outages",
+  (status) =>
+    Effect.gen(function* workspaceFailure() {
+      const message =
+        status === 400
+          ? "git stdout exceeded the 16 MiB limit. Reduce command output or the workspace size before retrying."
+          : "Host git fetch exited 128. Check the allowlisted mirror and host installation, then retry the pinned sha.";
+
+      const endpoint = {
+        apiKey: Redacted.make("fixture"),
+        baseUrl: "https://workspace.invalid/v1/responses",
+        // @effect-diagnostics-next-line asyncFunction:off -- Synthetic Responses transport implements fetch.
+        fetch: async () => {
+          await Promise.resolve();
+
+          return Response.json(
+            { error: { message, type: "workspace_bridge_error" } },
+            { status }
+          );
+        },
+      };
+
+      const options = gatewayThinkerOptions(
+        () => Effect.succeed(new MemoryStorage()),
+        { ...endpoint, workspaceBridge: endpoint }
+      );
+
+      const failure = yield* Thinker.use(({ think }) =>
+        think({
+          agent: {
+            model: "sol",
+            thinking: "high",
+            tools: ["read", "grep", "find", "ls", "bash"],
+            workspace: { repo: "example/project", sha: "a".repeat(40) },
+          },
+          ceiling: "high",
+          epoch: 0,
+          key: "review",
+          prompt: "read fixture",
+          runId: "error-seam",
+          visit: 1,
+        })
+      ).pipe(Effect.flip, Effect.provide(piThinker(options)));
+
+      expect(failure._tag).toBe(
+        status === 400 ? "StepFailed" : "ProviderUnavailable"
+      );
+      expect(failure).toMatchObject(
+        status === 400
+          ? {
+              reason: `Workspace bridge (HTTP 400): ${message}`,
+            }
+          : {
+              status,
+              error: message,
+              provider: "workspace bridge",
+            }
+      );
+    })
+);
+
 it("workspace aliases stay on Sol 6.1 and Opus 5.5; unsupported exact versions never downgrade", () => {
   const options = gatewayThinkerOptions(
     () => Effect.succeed(new MemoryStorage()),

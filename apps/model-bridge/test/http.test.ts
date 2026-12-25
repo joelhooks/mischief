@@ -28,6 +28,10 @@ it.effect(
       let starts = 0;
 
       const process = PiProcess.of({
+        models: Effect.succeed({
+          "claude-opus-5-5": null,
+          "claude-opus-5-6": null,
+        }),
         run: (input) => {
           starts += 1;
 
@@ -85,6 +89,10 @@ it.effect(
       const health = yield* HttpClient.get("/healthz");
       expect(yield* health.json).toMatchObject({
         inFlight: 0,
+        models: {
+          "claude-opus-5-5": { state: "ready" },
+          "claude-opus-5-6": { state: "ready" },
+        },
         version: "0.1.0",
       });
       expect(logs.length).toBeGreaterThan(0);

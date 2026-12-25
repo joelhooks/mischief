@@ -4,12 +4,15 @@ import {
   FileSystem,
   Layer,
   Path,
+  Predicate,
   Redacted,
   Stream,
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { BridgeFailure } from "./bridge-failure.js";
+import { catalogueFailure, monitorCatalogue } from "./catalogue.js";
+import type { Health } from "./catalogue.js";
 import { completionOf } from "./pi-output.js";
 import { OpusModel, promptOf } from "./protocol.js";
 import type { Completion, ResponsesRequest } from "./protocol.js";
@@ -93,15 +96,10 @@ const collect = <E>(stream: Stream.Stream<Uint8Array, E>, limit: number) =>
     return new TextDecoder().decode(joined);
   });
 
-const catalogueFailure = (reason: string) =>
-  new BridgeFailure({
-    message: `${reason} Check MISCHIEF_OPUS_PI_BIN and MISCHIEF_OPUS_EXTENSION with --list-models claude-opus-5- and restart the bridge.`,
-    status: 503,
-  });
-
 export class PiProcess extends Context.Service<
   PiProcess,
   {
+    readonly models: Effect.Effect<Health>;
     readonly run: (
       request: ResponsesRequest
     ) => Effect.Effect<Completion, BridgeFailure>;
@@ -148,7 +146,7 @@ export class PiProcess extends Context.Service<
           { mode: 0o600 }
         );
 
-        yield* Effect.scoped(
+        const probe = Effect.scoped(
           Effect.gen(function* verifyCatalogue() {
             const child = yield* spawner.spawn(
               ChildProcess.make(
@@ -191,24 +189,16 @@ export class PiProcess extends Context.Service<
               .split("\n")
               .map((line) => line.trim().split(/\s+/u));
 
-            for (const id of OpusModel.literals) {
-              if (
-                !rows.some(
-                  ([provider, model, context, output, thinking]) =>
-                    provider === "claude-bridge" &&
-                    model === id &&
-                    context === "1M" &&
-                    output === "128K" &&
-                    thinking === "yes"
-                )
-              ) {
-                return yield* catalogueFailure(
-                  `Pi did not list claude-bridge/${id} with 1M context, 128K output and thinking. Custom IDs can inherit the wrong settings.`
-                );
-              }
-            }
-
-            return yield* Effect.void;
+            return OpusModel.literals.filter((id) =>
+              rows.some(
+                ([provider, model, context, output, thinking]) =>
+                  provider === "claude-bridge" &&
+                  model === id &&
+                  context === "1M" &&
+                  output === "128K" &&
+                  thinking === "yes"
+              )
+            );
           }).pipe(
             Effect.timeoutOrElse({
               duration: "30 seconds",
@@ -222,8 +212,22 @@ export class PiProcess extends Context.Service<
           )
         );
 
+        const { models, refuseCustom, admit } = yield* monitorCatalogue(
+          probe.pipe(
+            Effect.mapError((error) =>
+              Predicate.isTagged(error, "BridgeFailure") && error.status === 503
+                ? error
+                : catalogueFailure(
+                    "Pi catalogue check could not start or read Pi."
+                  )
+            )
+          )
+        );
+
         const run = Effect.fn("PiProcess.run")(
           function* run(request: ResponsesRequest) {
+            yield* admit(request.model);
+
             const cwd = yield* fs.makeTempDirectoryScoped({
               prefix: "mischief-opus-call-",
             });
@@ -263,6 +267,8 @@ export class PiProcess extends Context.Service<
               stdoutBytes: new TextEncoder().encode(stdout).byteLength,
             });
 
+            yield* refuseCustom(request.model, stderr);
+
             return yield* completionOf(stdout, Number(exit), stderr);
           },
           Effect.scoped,
@@ -277,7 +283,7 @@ export class PiProcess extends Context.Service<
           )
         );
 
-        return PiProcess.of({ run });
+        return PiProcess.of({ models, run });
       })
     );
 }

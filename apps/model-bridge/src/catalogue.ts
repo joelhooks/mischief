@@ -1,0 +1,115 @@
+import { Deferred, Effect, Ref, Result } from "effect";
+
+import { BridgeFailure } from "./bridge-failure.js";
+import { OpusModel } from "./protocol.js";
+import type { ResponsesRequest } from "./protocol.js";
+
+type Id = ResponsesRequest["model"];
+
+export const catalogueFailure = (reason: string, status: 400 | 503 = 503) =>
+  new BridgeFailure({
+    message: `${reason} Check MISCHIEF_OPUS_PI_BIN and MISCHIEF_OPUS_EXTENSION with --list-models claude-opus-5-. Restore the catalogue and retry after the next check.${status === 503 ? " Retry-After: 120" : ""}`,
+    ...(status === 503 ? { retryAfter: 120, status } : { status }),
+  });
+
+const missing = (id: Id) =>
+  catalogueFailure(
+    `Pi did not list claude-bridge/${id} with 1M context, 128K output and thinking. Custom IDs can inherit the wrong settings.`,
+    400
+  );
+
+export type Health = Readonly<Record<Id, BridgeFailure | null>>;
+
+export const monitorCatalogue = Effect.fn("PiProcess.monitorCatalogue")(
+  function* monitorCatalogue(
+    probe: Effect.Effect<readonly Id[], BridgeFailure>
+  ) {
+    const pending = catalogueFailure(
+      "Waiting for the first Pi catalogue check."
+    );
+
+    const state = yield* Ref.make<Health>({
+      "claude-opus-5-5": pending,
+      "claude-opus-5-6": pending,
+    });
+
+    const failures = yield* Ref.make(0);
+
+    const update = (id: Id, issue: BridgeFailure | null, transient = false) =>
+      Ref.modify(state, (prior) => {
+        const current = prior[id];
+        const next = transient && current?.status === 400 ? current : issue;
+
+        return [
+          current === pending
+            ? next !== null
+            : current?.status !== next?.status,
+          { ...prior, [id]: next },
+        ] as const;
+      }).pipe(
+        Effect.flatMap((changed) => {
+          if (!changed) {
+            return Effect.void;
+          }
+
+          return issue === null
+            ? Effect.logInfo({ event: "opus_restored", model: id })
+            : Effect.logWarning({
+                event: "opus_blocked",
+                model: id,
+                status: issue.status,
+                reason: issue.message,
+              });
+        })
+      );
+
+    const check = (initial: boolean) =>
+      Effect.gen(function* probeOnce() {
+        const result = yield* Effect.result(probe);
+
+        if (Result.isFailure(result)) {
+          const consecutive = yield* Ref.updateAndGet(failures, (n) => n + 1);
+
+          if (initial || consecutive >= 2) {
+            for (const id of OpusModel.literals) {
+              yield* update(id, result.failure, true);
+            }
+          }
+        } else {
+          yield* Ref.set(failures, 0);
+
+          for (const id of OpusModel.literals) {
+            yield* update(id, result.success.includes(id) ? null : missing(id));
+          }
+        }
+      });
+
+    const first = yield* Deferred.make<boolean>();
+    yield* check(true).pipe(
+      Effect.andThen(Deferred.succeed(first, true)),
+      Effect.andThen(
+        Effect.forever(
+          Effect.sleep("2 minutes").pipe(Effect.andThen(check(false)))
+        )
+      ),
+      Effect.forkScoped
+    );
+    yield* Deferred.await(first).pipe(Effect.timeoutOption("2 seconds"));
+
+    return {
+      models: Ref.get(state),
+      admit: (id: Id) =>
+        Ref.get(state).pipe(
+          Effect.flatMap((models) => models[id] ?? Effect.void)
+        ),
+      refuseCustom: (id: Id, stderr: string) =>
+        stderr.includes(
+          `Model "${id}" not found for provider "claude-bridge". Using custom model id.`
+        )
+          ? update(id, missing(id)).pipe(
+              Effect.andThen(Effect.fail(missing(id)))
+            )
+          : Effect.void,
+    };
+  }
+);

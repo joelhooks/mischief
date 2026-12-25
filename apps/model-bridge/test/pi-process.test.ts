@@ -49,20 +49,48 @@ it.effect(
         pi: path.join(import.meta.dirname, "fake-pi.ts"),
       };
 
-      const unsupported = yield* PiProcess.use(() => Effect.void).pipe(
+      const unsupported = yield* PiProcess.use(({ run }) =>
+        run({ ...request, model: "claude-opus-5-6" })
+      ).pipe(
         Effect.provide(PiProcess.layer({ ...config, extension: "/old.ts" })),
         Effect.flip
       );
 
+      expect(unsupported).toMatchObject({ status: 400 });
       expect(String(unsupported)).toContain("claude-opus-5-6");
 
-      const failed = yield* PiProcess.use(() => Effect.void).pipe(
+      const small = yield* PiProcess.use(({ run }) =>
+        run({ ...request, model: "claude-opus-5-6" })
+      ).pipe(
+        Effect.provide(PiProcess.layer({ ...config, extension: "/small.ts" })),
+        Effect.flip
+      );
+
+      expect(small).toMatchObject({ status: 400 });
+      expect(small.message).toContain("1M context");
+
+      const failed = yield* PiProcess.use(({ run }) => run(request)).pipe(
         Effect.provide(PiProcess.layer({ ...config, extension: "/broken.ts" })),
         Effect.flip
       );
 
+      expect(failed).toMatchObject({ status: 503, retryAfter: 120 });
       expect(String(failed)).toContain("exited with code 17");
       expect(String(failed)).not.toContain("private catalogue diagnostic");
+
+      yield* PiProcess.use(({ run, models }) =>
+        Effect.gen(function* race() {
+          const response = yield* Effect.flip(
+            run({ ...request, model: "claude-opus-5-6" })
+          );
+
+          expect(response.status).toBe(400);
+          expect((yield* models)["claude-opus-5-6"]?.status).toBe(400);
+          expect((yield* run(request)).stopReason).toBe("stop");
+        })
+      ).pipe(
+        Effect.provide(PiProcess.layer({ ...config, extension: "/race.ts" }))
+      );
 
       const receipts = yield* Effect.gen(function* childCalls() {
         const pi = yield* PiProcess;

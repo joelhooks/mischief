@@ -14,7 +14,11 @@ if (process.argv.includes("--list-models")) {
 
   process.stdout.write("claude-bridge  claude-opus-5-5  1M  128K  yes  yes\n");
 
-  if (!process.argv.includes("/old.ts")) {
+  if (process.argv.includes("/small.ts")) {
+    process.stdout.write(
+      "claude-bridge  claude-opus-5-6  200K  128K  yes  yes\n"
+    );
+  } else if (!process.argv.includes("/old.ts")) {
     process.stdout.write(
       "claude-bridge  claude-opus-5-6  1M  128K  yes  yes\n"
     );
@@ -43,6 +47,12 @@ const text = JSON.stringify({
     readFileSync(path.join(agentDir, "settings.json"), "utf-8")
   ),
 });
+
+if (process.argv.includes("/race.ts")) {
+  process.stderr.write(
+    'Warning: Model "claude-opus-5-6" not found for provider "claude-bridge". Using custom model id.\n'
+  );
+}
 
 process.stderr.write(`diagnostic must not be logged: ${input}`);
 

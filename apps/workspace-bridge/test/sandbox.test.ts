@@ -119,9 +119,11 @@ it.effect.prop(
 
       const generated = call.args[call.args.indexOf("--name") + 1];
       expect(generated).toMatch(/^mischief-peon-[0-9a-f-]{36}$/u);
-      expect(call.args[call.args.indexOf("--thinking") + 1]).toBe("max");
+      expect(call.args[call.args.indexOf("--thinking") + 1]).toBe(
+        model === "sol" ? "max" : "xhigh"
+      );
       expect(call.args[call.args.indexOf("--model") + 1]).toBe(
-        model === "sol" ? "peon/gpt-6.1-sol" : "claude-bridge/claude-opus-5-5"
+        model === "sol" ? "peon/gpt-6.1-sol" : "claude-bridge/claude-opus-5-6"
       );
       expect(call.args.includes("/opt/claude-bridge/src/index.ts")).toBe(
         model === "opus"

@@ -41,7 +41,7 @@ import {
   socketPeer,
 } from "./model-spend.js";
 import type { ModelSpend } from "./model-spend.js";
-import { refusal } from "./protocol.js";
+import { invalidModels, ProxyModel, ProxyModels, refusal } from "./protocol.js";
 import { collectBytes } from "./runner.js";
 
 const MessageBody = ModelBodySchema;
@@ -84,6 +84,7 @@ const PI_HEADERS = new Set([
   "host",
   "user-agent",
   "session_id",
+  "session-id",
   "x-client-request-id",
   "x-stainless-lang",
   "x-stainless-package-version",
@@ -406,21 +407,9 @@ export class Proxy extends Context.Service<
         const client = yield* HttpClient.HttpClient;
         const count = yield* Ref.make(0);
 
-        const models = yield* Schema.decodeUnknownEffect(
-          Schema.Array(
-            Schema.Literals(["gpt-6.1-sol", "claude-opus-5-5"])
-          ).check(
-            Schema.isMinLength(2),
-            Schema.isMaxLength(2),
-            Schema.makeFilter((entries) => new Set(entries).size === 2)
-          )
-        )(config.models).pipe(
-          Effect.mapError(() =>
-            refusal(
-              "MISCHIEF_PEON_MODELS must contain exactly gpt-6.1-sol and claude-opus-5-5, once each. Correct the allowlist and restart the proxy."
-            )
-          )
-        );
+        const models = yield* Schema.decodeUnknownEffect(ProxyModels)(
+          config.models
+        ).pipe(Effect.mapError(() => invalidModels("MISCHIEF_PEON_MODELS")));
 
         const endpoint = yield* Effect.try({
           catch: () =>
@@ -448,23 +437,23 @@ export class Proxy extends Context.Service<
           const target = request.target ?? "/v1/responses";
           const messages = target !== "/v1/responses";
 
-          const provider = messages
-            ? "claude-bridge/claude-opus-5-5"
-            : "peon/gpt-6.1-sol";
-
           const upstream = `${config.upstream.replace(/\/$/u, "")}${target}`;
+          const { model } = request.body;
 
           if (
-            !Schema.is(
-              Schema.Literal(messages ? "claude-opus-5-5" : "gpt-6.1-sol")
-            )(request.body.model) ||
-            !models.includes(request.body.model)
+            !Schema.is(ProxyModel)(model) ||
+            !models.includes(model) ||
+            messages === (model === "gpt-6.1-sol")
           ) {
             return yield* refusal(
               `This proxy permits ${models.join(", ")} on their respective Responses and Messages routes. Select the matching peon provider and retry.`,
               403
             );
           }
+
+          const provider = messages
+            ? `claude-bridge/${model}`
+            : "peon/gpt-6.1-sol";
 
           const appliedThinking = messages
             ? yield* validateMessages(request.body, request.headers ?? {})

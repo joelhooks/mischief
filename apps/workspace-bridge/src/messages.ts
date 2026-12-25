@@ -1,3 +1,4 @@
+import { OpusModel } from "@mischief/model-bridge/protocol";
 import { Effect, Schema } from "effect";
 
 import { refusal } from "./protocol.js";
@@ -105,7 +106,7 @@ const ClaudeOptions = Schema.Struct({
     Schema.isBetween({ maximum: 128_000, minimum: 16 })
   ),
   metadata: Schema.optionalKey(Schema.Struct({ user_id: Schema.String })),
-  model: Schema.Literal("claude-opus-5-5"),
+  model: OpusModel,
   stream: Schema.Literal(true),
   temperature: Schema.optionalKey(
     Schema.Finite.check(Schema.isBetween({ maximum: 1, minimum: 0 }))
@@ -148,7 +149,7 @@ export const validateMessages = Effect.fn("PeonProxy.validateMessages")(
     yield* Schema.decodeUnknownEffect(ClaudeOptions)(body).pipe(
       Effect.mapError(() =>
         refusal(
-          "Unsupported Claude Messages model, token ceiling or tools. Send claude-opus-5-5 with stream=true, max_tokens 16..128000, metadata.user_id only, and the five custom-tools MCP tools or DeferredToolPlaceholder. Typed server tools and connectors are not permitted; use the pinned claude-bridge provider and retry.",
+          "Unsupported Claude Messages model, token ceiling or tools. Send claude-opus-5-5 or claude-opus-5-6 with stream=true, max_tokens 16..128000, metadata.user_id only, and the five custom-tools MCP tools or DeferredToolPlaceholder. Typed server tools and connectors are not permitted; use the pinned claude-bridge provider and retry.",
           403
         )
       )
@@ -202,6 +203,6 @@ export const validateMessages = Effect.fn("PeonProxy.validateMessages")(
       )
     );
 
-    return output?.effort ?? null;
+    return output?.effort === "max" ? "xhigh" : (output?.effort ?? null);
   }
 );

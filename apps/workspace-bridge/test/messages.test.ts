@@ -57,7 +57,9 @@ it.effect.prop(
       const services = yield* Layer.build(
         Proxy.layer({
           key: Redacted.make("host-only-key"),
-          models: ["claude-opus-5-5", "gpt-6.1-sol"],
+          models: compressed
+            ? ["claude-opus-5-5", "gpt-6.1-sol"]
+            : ["gpt-6.1-sol", "claude-opus-5-5", "claude-opus-5-6"],
           upstream: "http://192.0.2.2",
         }).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client)))
       );
@@ -222,6 +224,29 @@ it.effect.prop(
       }
 
       expect(yield* Ref.get(seen)).toHaveLength(2);
+
+      const current = {
+        ...capturedBody,
+        model: "claude-opus-5-6",
+        output_config: { effort: "max" },
+      };
+
+      const reply = yield* post(
+        "/v1/messages",
+        JSON.stringify(current),
+        capturedHeaders
+      );
+
+      expect(reply.status).toBe(compressed ? 403 : 200);
+
+      if (!compressed) {
+        const sent = (yield* Ref.get(seen)).at(-1)?.body;
+        expect(
+          sent?._tag === "Uint8Array" ? new TextDecoder().decode(sent.body) : ""
+        ).toBe(
+          JSON.stringify({ ...current, output_config: { effort: "xhigh" } })
+        );
+      }
     }).pipe(Effect.scoped)
 );
 

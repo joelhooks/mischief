@@ -3,8 +3,45 @@ import { Effect, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 
 import { workspaceCompletion } from "../src/pi-output.js";
-import { decodeRequest, peonModelOf } from "../src/protocol.js";
+import {
+  configuredModels,
+  decodeRequest,
+  peonModelOf,
+} from "../src/protocol.js";
 import { completion, request } from "./fixtures.js";
+
+it.effect.prop(
+  "both proxy environments require Sol and frozen 5.5, allow 5.6 once, and reject invalid JSON and unknown models",
+  { extra: Arbitrary.schema(Schema.String) },
+  ({ extra }) =>
+    Effect.gen(function* allowlists() {
+      const legacy = ["claude-opus-5-5", "gpt-6.1-sol"];
+      const next = "claude-opus-5-6";
+
+      for (const key of ["MISCHIEF_PEON_MODELS", "MISCHIEF_PEON_FULL_MODELS"]) {
+        for (const allowed of [legacy, [next, ...legacy]]) {
+          expect(yield* configuredModels(key, JSON.stringify(allowed))).toEqual(
+            allowed
+          );
+        }
+
+        for (const bad of [
+          "[",
+          "{}",
+          JSON.stringify([next, "gpt-6.1-sol"]),
+          JSON.stringify([...legacy, next, next]),
+          JSON.stringify([...legacy, "claude-opus-5-5"]),
+          JSON.stringify([...legacy, next, extra]),
+          JSON.stringify([...legacy, extra === next ? "opus" : extra]),
+        ]) {
+          const error = yield* Effect.flip(configuredModels(key, bad));
+          expect(error.message).toContain(key);
+          expect(error.message).toContain("once each");
+          expect(error.message).toContain("restart the proxy");
+        }
+      }
+    })
+);
 
 it.effect.prop(
   "only explicit Sol and Opus aliases select their confined providers",
@@ -19,15 +56,25 @@ it.effect.prop(
         ).toBe(alias);
       }
 
-      for (const alias of ["opus", "claude-opus-5-5"]) {
-        expect(yield* peonModelOf(alias)).toBe("claude-bridge/claude-opus-5-5");
+      for (const alias of ["opus", "claude-opus-5-5", "claude-opus-5-6"]) {
+        expect(yield* peonModelOf(alias)).toBe(
+          `claude-bridge/${alias === "opus" ? "claude-opus-5-6" : alias}`
+        );
         expect(
           (yield* decodeRequest(JSON.stringify({ ...request, model: alias })))
             .model
         ).toBe(alias);
       }
 
-      if (!["sol", "gpt-6.1-sol", "opus", "claude-opus-5-5"].includes(model)) {
+      if (
+        ![
+          "sol",
+          "gpt-6.1-sol",
+          "opus",
+          "claude-opus-5-5",
+          "claude-opus-5-6",
+        ].includes(model)
+      ) {
         const failure = yield* Effect.flip(
           decodeRequest(JSON.stringify({ ...request, model }))
         );

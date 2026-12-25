@@ -73,6 +73,112 @@ const fixture = Effect.gen(function* fixture() {
   return { storage, wake, attempts, seals, outcomes, postbox, restart, fire };
 });
 
+it.effect.each(["before", "after"])(
+  "a crash %s the superseded seal is stored leaves no orphan on an early wake",
+  (cut) =>
+    Effect.gen(function* crash() {
+      const world = yield* fixture;
+      const sealStarted = Promise.withResolvers<boolean>();
+      const sealReleased = Promise.withResolvers<boolean>();
+      const sendStarted = Promise.withResolvers<boolean>();
+      const mailbox = world.postbox();
+
+      const host = failureDigest({
+        storage: world.storage,
+        targets: [],
+        arm: (at) => Ref.set(world.wake, at),
+        postbox: () => ({
+          // @effect-diagnostics-next-line asyncFunction:off -- Hold the simulated seal RPC while the failure arrives.
+          seal: async (...args: Parameters<typeof mailbox.seal>) => {
+            sealStarted.resolve(true);
+            await sealReleased.promise;
+
+            return await mailbox.seal(...args);
+          },
+          // @effect-diagnostics-next-line asyncFunction:off -- An in-flight send proves the envelope has reached SQLite.
+          send: async () => {
+            sendStarted.resolve(true);
+
+            return await Promise.race([]);
+          },
+        }),
+      });
+
+      yield* host.collect({ ...entry(1), text: "run-1 stuck" });
+      const turn = yield* host.alarm.pipe(Effect.forkChild);
+      // @effect-diagnostics-next-line asyncFunction:off -- Observe entry into the simulated RPC.
+      yield* Effect.promise(async () => await sealStarted.promise);
+      yield* host.collect(failed(1));
+
+      if (cut === "after") {
+        sealReleased.resolve(true);
+        // @effect-diagnostics-next-line asyncFunction:off -- Observe the write before interrupting the handler.
+        yield* Effect.promise(async () => await sendStarted.promise);
+      }
+
+      yield* Fiber.interrupt(turn);
+      expect(yield* Ref.get(world.wake)).toBe(300_000);
+      const { sql } = world.storage;
+
+      const stored = () =>
+        sql
+          .exec("SELECT notice FROM mischief_escalations ORDER BY notice")
+          .toArray();
+
+      expect(stored()).toHaveLength(cut === "after" ? 1 : 0);
+
+      const untouched = [
+        "DIGEST:-300000:one/desk",
+        "digest:unrelated:one/desk",
+        "hold-alarm:one/desk",
+      ];
+
+      for (const notice of untouched) {
+        sql.exec(
+          "INSERT INTO mischief_escalations VALUES (?, 'sample', 'sample')",
+          notice
+        );
+      }
+
+      sql.exec(
+        "INSERT INTO digest_done VALUES ('digest:-300000:host/one'),('other:host/two')"
+      );
+      yield* world.restart().alarm;
+      expect(stored()).toEqual(untouched.map((notice) => ({ notice })));
+      expect(sql.exec("SELECT notice FROM digest_done").toArray()).toEqual([
+        { notice: "other:host/two" },
+      ]);
+      expect(world.attempts).toHaveLength(0);
+      yield* world.fire;
+      yield* world.restart().alarm;
+      expect(world.attempts).toHaveLength(1);
+      expect(world.seals.at(-1)?.body).toContain("Failed after hold: run-1");
+    })
+);
+
+it.effect(
+  "a restart before a live retry preserves the sealed bytes and completed desk",
+  () =>
+    Effect.gen(function* live() {
+      const world = yield* fixture;
+      world.outcomes.set("one/desk", "the mailbox refused the message: gone");
+      world.outcomes.set("host/two", "uncertain");
+      yield* world.restart().collect(entry(1));
+      yield* world.fire;
+      const original = world.seals.at(-1)?.envelope;
+      yield* world.restart().alarm;
+      world.outcomes.clear();
+      yield* world.fire;
+      expect(world.seals).toHaveLength(3);
+      expect(world.attempts).toEqual([
+        "one/desk:0",
+        "host/one:1",
+        original,
+        original,
+      ]);
+    })
+);
+
 const overlaps = ["seal", "send"].flatMap((pause) =>
   ["first", "group"].flatMap((batch) =>
     ["confirmed", "uncertain", "refused", "fallback"].map((outcome) => ({

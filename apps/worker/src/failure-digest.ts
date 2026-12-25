@@ -98,8 +98,19 @@ export const failureDigest = (
   });
 
   const clearMail = (prefix: string) => {
-    sql("DELETE FROM digest_done WHERE notice LIKE ?", `${prefix}%`);
-    sql("DELETE FROM mischief_escalations WHERE notice LIKE ?", `${prefix}%`);
+    sql("DELETE FROM digest_done WHERE notice GLOB ?", `${prefix}*`);
+    sql("DELETE FROM mischief_escalations WHERE notice GLOB ?", `${prefix}*`);
+  };
+
+  const clearOrphans = () => {
+    sql(SEALED);
+    sql("CREATE TABLE IF NOT EXISTS digest_done (notice TEXT PRIMARY KEY)");
+
+    const orphan = `notice GLOB ('digest:' || CAST(substr(notice, 8) AS INTEGER) || ':?*')
+      AND CAST(substr(notice, 8) AS INTEGER) NOT IN (SELECT batch FROM failure_digest)`;
+
+    sql(`DELETE FROM mischief_escalations WHERE ${orphan}`);
+    sql(`DELETE FROM digest_done WHERE ${orphan}`);
   };
 
   const clearIfEmpty = (batch: number) => {
@@ -174,6 +185,7 @@ export const failureDigest = (
   });
 
   const alarm = Effect.gen(function* alarm() {
+    clearOrphans();
     const now = yield* Clock.currentTimeMillis;
 
     const rows = yield* Schema.decodeUnknownEffect(Schema.Array(Row))(
@@ -203,8 +215,6 @@ export const failureDigest = (
         batch
       );
 
-    sql(SEALED);
-    sql("CREATE TABLE IF NOT EXISTS digest_done (notice TEXT PRIMARY KEY)");
     update(
       Math.min(expires, now + Math.min(600_000, 30_000 * 2 ** attempt)),
       first.fallback

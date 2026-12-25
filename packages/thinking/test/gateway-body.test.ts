@@ -449,6 +449,10 @@ it.effect.prop(
             : "https://gateway.invalid/v1/responses"
         );
         expect(sent[1]?.body).not.toContain('"workspace"');
+
+        if (model === "opus") {
+          expect(sent[1]?.body).toContain('"claude-opus-5-6"');
+        }
       }).pipe(Effect.provide(piThinker(options)));
     }),
   { arbitrary: { runs: 30 } }
@@ -536,12 +540,16 @@ it.effect.prop(
   { arbitrary: { runs: 12 } }
 );
 
-it("the workspace bridge serves sol and the default as gpt-6.1-sol and refuses a pinned gpt-6.2-sol", () => {
+it("workspace aliases stay on Sol 6.1 and Opus 5.5; unsupported exact versions never downgrade", () => {
   const options = gatewayThinkerOptions(
     () => Effect.succeed(new MemoryStorage()),
     {
       apiKey: Redacted.make("gateway-key"),
       baseUrl: "https://gateway.invalid/v1",
+      opusBridge: {
+        apiKey: Redacted.make("opus-key"),
+        baseUrl: "https://opus.invalid/v1",
+      },
       workspaceBridge: {
         apiKey: Redacted.make("workspace-key"),
         baseUrl: "https://workspace.invalid/v1/responses",
@@ -564,6 +572,15 @@ it("the workspace bridge serves sol and the default as gpt-6.1-sol and refuses a
         );
   };
 
+  expect(routed({ ...checkout, model: "opus" }, "opus")).toEqual(
+    Option.some("claude-opus-5-5")
+  );
+  expect(
+    routed({ ...checkout, model: "claude-opus-5-5" }, "claude-opus-5-5")
+  ).toEqual(Option.some("claude-opus-5-5"));
+  expect(
+    routed({ ...checkout, model: "claude-opus-5-6" }, "claude-opus-5-6")
+  ).toEqual(Option.none());
   expect(routed({ ...checkout, model: "sol" }, "sol")).toEqual(
     Option.some("gpt-6.1-sol")
   );

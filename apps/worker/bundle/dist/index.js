@@ -65012,6 +65012,9 @@ var gatewayStreams = (api, fetch2) => {
 var endpointFrom = (url, key) => url === void 0 || url.trim() === "" || key === void 0 || key.trim() === "" ? void 0 : { apiKey: Redacted.make(key), baseUrl: url };
 var opusBridgeFrom = endpointFrom;
 var deepseekGoFrom = endpointFrom;
+var currentOpus = "claude-opus-5-6";
+var legacyOpus = "claude-opus-5-5";
+var opusIds = [legacyOpus, currentOpus];
 var opusProvider = ({ apiKey, baseUrl, fetch: fetch2 }) => createProvider({
   api: gatewayStreams(openAIResponsesApi(), fetch2),
   auth: {
@@ -65027,26 +65030,24 @@ var opusProvider = ({ apiKey, baseUrl, fetch: fetch2 }) => createProvider({
   },
   baseUrl,
   id: "claude-bridge",
-  models: [
-    {
-      api: "openai-responses",
-      baseUrl,
-      contextWindow: 1e6,
-      cost: { cacheRead: 0, cacheWrite: 0, input: 0, output: 0 },
-      id: "claude-opus-5-5",
-      input: ["text"],
-      maxTokens: 128e3,
-      name: "Claude Opus 5.5 review bridge",
-      provider: "claude-bridge",
-      reasoning: true,
-      thinkingLevelMap: {
-        max: "max",
-        minimal: null,
-        off: null,
-        xhigh: "xhigh"
-      }
+  models: opusIds.map((id) => ({
+    api: "openai-responses",
+    baseUrl,
+    contextWindow: 1e6,
+    cost: { cacheRead: 0.2, cacheWrite: 5, input: 4, output: 20 },
+    id,
+    input: ["text"],
+    maxTokens: 128e3,
+    name: `Claude Opus ${id === currentOpus ? "5.6" : "5.5"} review bridge`,
+    provider: "claude-bridge",
+    reasoning: true,
+    thinkingLevelMap: {
+      max: "xhigh",
+      minimal: null,
+      off: null,
+      xhigh: "xhigh"
     }
-  ]
+  }))
 });
 var redactStream = (body, secret) => {
   let pending = "";
@@ -65182,15 +65183,15 @@ var gatewayThinkerOptions = (storageFor, { apiKey, baseUrl, deepseekGo, fetch: f
   if (opusBridge !== void 0 && opusBridge.baseUrl.trim() !== "" && Redacted.value(opusBridge.apiKey).trim() !== "") {
     models.setProvider(opusProvider(opusBridge));
   }
-  const opus = models.getModel("claude-bridge", "claude-opus-5-5");
-  const opusRef = { modelId: "claude-opus-5-5", provider: "claude-bridge" };
   const modelRefs = Object.fromEntries(Object.entries(GATEWAY_MODELS).map(([name, modelId]) => [
     name,
     { modelId, provider: PROVIDER }
   ]));
-  if (opus !== void 0) {
-    modelRefs.opus = opusRef;
-    modelRefs["claude-opus-5-5"] = opusRef;
+  if (models.getModel("claude-bridge", currentOpus) !== void 0) {
+    modelRefs.opus = { modelId: currentOpus, provider: "claude-bridge" };
+    for (const modelId of opusIds) {
+      modelRefs[modelId] = { modelId, provider: "claude-bridge" };
+    }
   }
   if (deepseekGo !== void 0 && deepseekGo.baseUrl.trim() !== "" && Redacted.value(deepseekGo.apiKey).trim() !== "") {
     models.setProvider(deepseekProvider(deepseekGo));
@@ -65215,7 +65216,10 @@ var gatewayThinkerOptions = (storageFor, { apiKey, baseUrl, deepseekGo, fetch: f
       if (ref.provider === DEEPSEEK_PROVIDER) {
         return Option22.none();
       }
-      const bridged = bridgeSolRef(agent, ref);
+      if (ref.modelId === currentOpus && agent.model !== "opus") {
+        return Option22.none();
+      }
+      const bridged = agent.model === "opus" ? { modelId: legacyOpus, provider: "claude-bridge" } : bridgeSolRef(agent, ref);
       const source = models.getModel(bridged.provider, bridged.modelId);
       const { workspace } = agent;
       if (bridgeRefuses(bridged)) {
@@ -65986,6 +65990,9 @@ var thinkerOf = (options2) => {
   };
   const sentThinkingOf = (ref, level) => {
     const served = options2.models.getModel(ref.provider, ref.modelId);
+    if (level === "max" && served?.thinkingLevelMap?.max === "xhigh") {
+      return "xhigh";
+    }
     return served === void 0 ? level : clampThinkingLevel(served, level);
   };
   const modelOf = (call, requested) => {

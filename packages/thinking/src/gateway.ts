@@ -178,6 +178,12 @@ export const opusBridgeFrom = endpointFrom;
 
 export const deepseekGoFrom = endpointFrom;
 
+const currentOpus = "claude-opus-5-6";
+
+const legacyOpus = "claude-opus-5-5";
+
+const opusIds = [legacyOpus, currentOpus] as const;
+
 const opusProvider = ({ apiKey, baseUrl, fetch }: GatewayEndpoint) =>
   createProvider({
     api: gatewayStreams(openAIResponsesApi(), fetch),
@@ -195,26 +201,24 @@ const opusProvider = ({ apiKey, baseUrl, fetch }: GatewayEndpoint) =>
     },
     baseUrl,
     id: "claude-bridge",
-    models: [
-      {
-        api: "openai-responses",
-        baseUrl,
-        contextWindow: 1_000_000,
-        cost: { cacheRead: 0, cacheWrite: 0, input: 0, output: 0 },
-        id: "claude-opus-5-5",
-        input: ["text"],
-        maxTokens: 128_000,
-        name: "Claude Opus 5.5 review bridge",
-        provider: "claude-bridge",
-        reasoning: true,
-        thinkingLevelMap: {
-          max: "max",
-          minimal: null,
-          off: null,
-          xhigh: "xhigh",
-        },
+    models: opusIds.map((id) => ({
+      api: "openai-responses",
+      baseUrl,
+      contextWindow: 1_000_000,
+      cost: { cacheRead: 0.2, cacheWrite: 5, input: 4, output: 20 },
+      id,
+      input: ["text"],
+      maxTokens: 128_000,
+      name: `Claude Opus ${id === currentOpus ? "5.6" : "5.5"} review bridge`,
+      provider: "claude-bridge",
+      reasoning: true,
+      thinkingLevelMap: {
+        max: "xhigh",
+        minimal: null,
+        off: null,
+        xhigh: "xhigh",
       },
-    ],
+    })),
   });
 
 const redactStream = (body: ReadableStream<Uint8Array>, secret: string) => {
@@ -413,9 +417,6 @@ export const gatewayThinkerOptions = (
     models.setProvider(opusProvider(opusBridge));
   }
 
-  const opus = models.getModel("claude-bridge", "claude-opus-5-5");
-  const opusRef = { modelId: "claude-opus-5-5", provider: "claude-bridge" };
-
   const modelRefs: Record<string, ModelRef> = Object.fromEntries(
     Object.entries(GATEWAY_MODELS).map(([name, modelId]) => [
       name,
@@ -423,9 +424,12 @@ export const gatewayThinkerOptions = (
     ])
   );
 
-  if (opus !== undefined) {
-    modelRefs.opus = opusRef;
-    modelRefs["claude-opus-5-5"] = opusRef;
+  if (models.getModel("claude-bridge", currentOpus) !== undefined) {
+    modelRefs.opus = { modelId: currentOpus, provider: "claude-bridge" };
+
+    for (const modelId of opusIds) {
+      modelRefs[modelId] = { modelId, provider: "claude-bridge" };
+    }
   }
 
   if (
@@ -460,7 +464,15 @@ export const gatewayThinkerOptions = (
               return Option.none();
             }
 
-            const bridged = bridgeSolRef(agent, ref);
+            if (ref.modelId === currentOpus && agent.model !== "opus") {
+              return Option.none();
+            }
+
+            const bridged =
+              agent.model === "opus"
+                ? { modelId: legacyOpus, provider: "claude-bridge" }
+                : bridgeSolRef(agent, ref);
+
             const source = models.getModel(bridged.provider, bridged.modelId);
             const { workspace } = agent;
 

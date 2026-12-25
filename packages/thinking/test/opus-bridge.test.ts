@@ -15,6 +15,8 @@ import {
   piThinker,
 } from "../dist/index.js";
 import type { GatewayConfig } from "../dist/index.js";
+import { nodeSqliteStorageFor } from "../dist/node-storage.js";
+import { temporaryWorld } from "./faux-world.js";
 
 const configured = Schema.Literals(["absent", "empty", "set"]);
 
@@ -49,12 +51,75 @@ const SSE = [
   .map((event) => `data: ${JSON.stringify(event)}\n\n`)
   .join("");
 
+it.effect(
+  "a parked exact 5.5 review resumes on 5.5 after the gateway is rebuilt with a newer default",
+  () =>
+    Effect.gen(function* resumeReview() {
+      const storageFor = nodeSqliteStorageFor(temporaryWorld());
+      const seen: string[] = [];
+
+      const review = () => {
+        const options = gatewayThinkerOptions(storageFor, {
+          apiKey: Redacted.make("gateway-key"),
+          baseUrl: "https://gateway.invalid/v1",
+          opusBridge: {
+            apiKey: Redacted.make("opus-key"),
+            baseUrl: "https://opus.invalid/v1",
+            // @effect-diagnostics-next-line asyncFunction:off -- The provider calls fetch asynchronously across the restart.
+            fetch: async (_input, init) => {
+              const body = Schema.decodeUnknownSync(
+                Schema.fromJsonString(Schema.Struct({ model: Schema.String }))
+              )(init?.body);
+
+              seen.push(body.model);
+
+              return await Promise.resolve(
+                seen.length === 1
+                  ? Response.json(
+                      { error: { message: "busy" } },
+                      {
+                        status: 503,
+                        headers: { "content-type": "application/json" },
+                      }
+                    )
+                  : new Response(SSE, {
+                      headers: { "content-type": "text/event-stream" },
+                    })
+              );
+            },
+          },
+        });
+
+        expect(options.modelRefs.opus?.modelId).toBe("claude-opus-5-6");
+        expect(options.modelRefs["claude-opus-5-7"]).toBeUndefined();
+
+        return Thinker.use(({ think }) =>
+          think({
+            agent: { model: "claude-opus-5-5", thinking: "high" },
+            ceiling: "high",
+            epoch: 0,
+            key: "review",
+            prompt: "fixed diff",
+            runId: "frozen-review",
+            visit: 1,
+          })
+        ).pipe(Effect.provide(piThinker(options)));
+      };
+
+      expect((yield* Effect.flip(review()))._tag).toBe("ProviderUnavailable");
+      expect((yield* review()).output).toBe("verdict");
+      expect(seen).toEqual(["claude-opus-5-5", "claude-opus-5-5"]);
+    })
+);
+
 it.effect.prop(
   "Opus exists only with both bridge settings; submit refuses undeclared levels and accepted thinks reach only the Opus provider",
   {
     key: Arbitrary.schema(configured),
     level: Arbitrary.schema(Schema.Literals(thinkingLevels)),
-    name: Arbitrary.schema(Schema.Literals(["opus", "claude-opus-5-5"])),
+    name: Arbitrary.schema(
+      Schema.Literals(["opus", "claude-opus-5-5", "claude-opus-5-6"])
+    ),
     url: Arbitrary.schema(configured),
   },
   ({ key, level, name, url }) =>
@@ -173,8 +238,9 @@ it.effect.prop(
         )
       )(sent[0]?.body ?? "");
 
-      expect(body.model).toBe("claude-opus-5-5");
-      expect(body.reasoning.effort).toBe(level);
+      expect(body.model).toBe(name === "opus" ? "claude-opus-5-6" : name);
+      expect(body.reasoning.effort).toBe(level === "max" ? "xhigh" : level);
+      expect(thought.receipt?.effective.thinking).toBe(body.reasoning.effort);
     }),
   { arbitrary: { runs: 150 } }
 );

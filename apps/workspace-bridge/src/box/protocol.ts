@@ -27,7 +27,7 @@ export const Template = Schema.Struct({
       Schema.withDecodingDefaultKey(Effect.succeed("1g"))
     ),
   }),
-  model: Schema.Literals(["opus", "sol"]),
+  model: Schema.Literals(["opus", "sol", "claude-opus-5-5", "claude-opus-5-6"]),
   system: Schema.optionalKey(Schema.String),
   thinking: Schema.Literals([
     "off",

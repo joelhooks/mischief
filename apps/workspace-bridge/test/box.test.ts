@@ -59,9 +59,11 @@ import { BoxNetworkUnavailable } from "../src/box/box-network-unavailable.js";
 import { boxRoutes } from "../src/box/http.js";
 import { nextState } from "../src/box/machine.js";
 import { Boxes } from "../src/box/manager.js";
+import { modelOf } from "../src/box/pi.js";
 import { PromptFailed } from "../src/box/prompt-failed.js";
 import {
   Metadata,
+  Template,
   PromptResult,
   Snapshot,
   State,
@@ -102,6 +104,16 @@ const template: BoxTemplate = {
   },
   workspace: { repo: "example/review", sha },
 };
+
+it.each([
+  ["opus", "claude-bridge/claude-opus-5-5"],
+  ["claude-opus-5-5", "claude-bridge/claude-opus-5-5"],
+  ["claude-opus-5-6", "claude-bridge/claude-opus-5-6"],
+  ["sol", "peon/gpt-6.1-sol"],
+])("stored model %s selects %s even after a box restart", (model, expected) => {
+  const restored = Schema.decodeUnknownSync(Template)({ ...template, model });
+  expect(modelOf(restored)).toBe(expected);
+});
 
 const fullProxyUrl = "http://172.30.212.1:28013";
 

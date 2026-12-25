@@ -3,7 +3,6 @@ import { Clock, Effect, Option } from "effect";
 import type { Cause } from "effect";
 
 import { withDeadline } from "./call-deadline.js";
-import { MAX_FLEET_BODY_BYTES } from "./fleet-body.js";
 import type { CredentialMatch, credentialMatches } from "./fleet-credential.js";
 import { LISTED_MATCHES, matchDigest } from "./match-hash.js";
 import type { MatchHashes } from "./match-hash.js";
@@ -68,10 +67,6 @@ export const listedScan =
         capability,
         bytes: new TextEncoder().encode(body).byteLength,
       };
-
-      if (caller.bytes > MAX_FLEET_BODY_BYTES) {
-        return { ...caller, outcome: "too-large" };
-      }
 
       const started = yield* Clock.currentTimeMillis;
 

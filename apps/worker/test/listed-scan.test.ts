@@ -423,25 +423,6 @@ describe("the listed scan", () => {
     })
   );
 
-  it.live("skips the scan above 1 MiB and says so", () =>
-    Effect.gen(function* large() {
-      const body = JSON.stringify({ docs: "é".repeat(MAX_FLEET_BODY_BYTES) });
-
-      const output = yield* scanned(() => {
-        throw new Error("the scanner must not run");
-      }, body);
-
-      expect(linesIn(output)).toEqual([
-        {
-          bytes: body.length + MAX_FLEET_BODY_BYTES,
-          capability: "submitPlan",
-          name: "example/desk",
-          outcome: "too-large",
-        },
-      ]);
-    })
-  );
-
   it.live.each([
     {
       outcome: "text-limit",
@@ -781,7 +762,7 @@ it.live(
             plan,
             runId: "large",
           },
-          true,
+          false,
         ],
         ["submitPlan", '{"runId": "broken"', true],
       ] as const;
@@ -817,7 +798,6 @@ it.live(
         ["createSchedule", "complete", 1],
         ["submitPlan", "complete", 1],
         ["submitPlan", "complete", 0],
-        ["submitPlan", "too-large", undefined],
         ["submitPlan", "not-json", 0],
       ]);
       expect(linesIn(off.output())).toEqual([]);

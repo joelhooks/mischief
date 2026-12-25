@@ -15,7 +15,6 @@ export interface FailureItem {
   readonly reason: string;
   readonly hold: boolean;
   readonly selfOnly: boolean;
-  readonly explicit: string;
 }
 
 const Row = Schema.Struct({
@@ -24,7 +23,6 @@ const Row = Schema.Struct({
   body: Schema.String,
   hold: Schema.Number,
   own: Schema.Number,
-  explicit: Schema.String,
   batch: Schema.Number,
   deadline: Schema.Number,
   attempt: Schema.Number,
@@ -46,10 +44,18 @@ const summary = (rows: readonly Item[]) => {
     reasons.set(row.reason, (reasons.get(row.reason) ?? 0) + 1);
   }
 
+  const ranked = [...reasons].toSorted((a, b) => b[1] - a[1]);
+  const other = ranked.slice(10);
+  const omitted = other.reduce((sum, [, n]) => sum + n, 0);
+  const sample = rows.length > 10 ? ` (first 10 of ${rows.length})` : "";
+
   return [
     `${rows.length} further failed or stuck Mischief runs in five minutes.`,
-    ...Array.from(reasons, ([reason, n]) => `${n} × ${reason}`),
-    `Run IDs: ${ids(rows).join(", ")}. Use inspectRun for details.`,
+    ...ranked.slice(0, 10).map(([reason, n]) => `${n} × ${reason}`),
+    ...(other.length
+      ? [`${other.length} other reasons in ${omitted} runs`]
+      : []),
+    `Run IDs${sample}: ${ids(rows).join(", ")}. Use inspectRun for details.`,
   ].join("\n");
 };
 
@@ -70,7 +76,7 @@ export const failureDigest = (
     ports.storage.sql.exec(q, ...params).toArray();
 
   sql(
-    "CREATE TABLE IF NOT EXISTS failure_digest (name TEXT PRIMARY KEY, reason TEXT, body TEXT, hold INTEGER, own INTEGER, explicit TEXT, batch INTEGER, deadline INTEGER, wake INTEGER, attempt INTEGER DEFAULT 0, fallback TEXT DEFAULT '')"
+    "CREATE TABLE IF NOT EXISTS failure_digest (name TEXT PRIMARY KEY, reason TEXT, body TEXT, hold INTEGER, own INTEGER, batch INTEGER, deadline INTEGER, wake INTEGER, attempt INTEGER DEFAULT 0, fallback TEXT DEFAULT '')"
   );
 
   const schedule = Effect.gen(function* schedule() {
@@ -98,13 +104,12 @@ export const failureDigest = (
     const first = !Schema.is(Schema.Finite)(end) || end <= now;
     const deadline = first ? now + WINDOW : end;
     sql(
-      "INSERT OR IGNORE INTO failure_digest (name,reason,body,hold,own,explicit,batch,deadline,wake) VALUES (?,?,?,?,?,?,?,?,?)",
+      "INSERT OR IGNORE INTO failure_digest (name,reason,body,hold,own,batch,deadline,wake) VALUES (?,?,?,?,?,?,?,?)",
       item.name,
       key,
       first ? clip(item.text, 8192) : "",
       Number(item.hold),
       Number(item.selfOnly),
-      item.explicit,
       first ? -deadline : deadline,
       deadline,
       first ? now : deadline
@@ -152,8 +157,20 @@ export const failureDigest = (
 
     const outbox = { ...ports, objectName: () => Option.some(name) };
 
-    const send = (toName: string, body: string) =>
+    const send = (toName: string, body: string, count = 0) =>
       mailConfirmed(outbox, name, toName, prefix + toName, body).pipe(
+        Effect.tapError((reason) =>
+          count > 0 && reason.startsWith("the mailbox refused the message:")
+            ? Effect.logError(
+                JSON.stringify({
+                  event: "failure_digest_fallback_refused",
+                  desk: toName,
+                  count,
+                  reason: clip(reason, 256),
+                })
+              )
+            : Effect.void
+        ),
         Effect.match({
           onSuccess: () => "done",
           onFailure: (error) =>
@@ -208,25 +225,23 @@ export const failureDigest = (
 
       let pending = false;
 
-      const skip = (host: string, stuck: readonly Item[]) =>
+      const stuck = rows.filter((row) => row.hold === 1);
+
+      const skip = (host: string) =>
         !stuck.length ||
         host === to ||
         sql("SELECT 1 FROM digest_done WHERE notice=?", prefix + host).length >
           0;
 
       for (const host of new Set(ports.targets)) {
-        const stuck = rows.filter(
-          (row) => row.hold === 1 && row.explicit !== host
-        );
-
-        if (skip(host, stuck)) {
+        if (skip(host)) {
           continue;
         }
 
         const label = `Fallback for ${to ?? did}: ${fallback}.`;
         const body = first.body || summary(stuck);
 
-        const result = yield* send(host, `${label}\n\n${body}`);
+        const result = yield* send(host, `${label}\n\n${body}`, stuck.length);
 
         if (result === "retry") {
           pending = true;

@@ -66864,14 +66864,23 @@ var grouped = Effect42.fn("Mischief.collectFailures")(function* grouped2(ports, 
     text,
     reason,
     selfOnly: ports.selfOnly?.() === true,
-    hold: notice === "hold-alarm",
-    explicit: Option28.getOrElse(escalationTargetOf(ports.storage), () => "")
+    hold: notice === "hold-alarm"
   };
   const result = yield* Effect42.tryPromise(async () => {
     await collect(did2, item);
   }).pipe(Effect42.timeout("2 seconds"), Effect42.result);
   if (Result10.isSuccess(result)) {
     sql.exec("INSERT OR IGNORE INTO grouped VALUES (?)", notice);
+  } else {
+    yield* Effect42.logWarning(
+      JSON.stringify({
+        event: "failure_digest_unavailable",
+        name,
+        notice,
+        reason: result.failure._tag,
+        action: "send single notice"
+      })
+    );
   }
   return Result10.isSuccess(result);
 });
@@ -67546,7 +67555,6 @@ var Row = Schema86.Struct({
   body: Schema86.String,
   hold: Schema86.Number,
   own: Schema86.Number,
-  explicit: Schema86.String,
   batch: Schema86.Number,
   deadline: Schema86.Number,
   attempt: Schema86.Number,
@@ -67559,10 +67567,15 @@ var summary = (rows) => {
   for (const row2 of rows) {
     reasons.set(row2.reason, (reasons.get(row2.reason) ?? 0) + 1);
   }
+  const ranked = [...reasons].toSorted((a, b) => b[1] - a[1]);
+  const other = ranked.slice(10);
+  const omitted = other.reduce((sum, [, n]) => sum + n, 0);
+  const sample = rows.length > 10 ? ` (first 10 of ${rows.length})` : "";
   return [
     `${rows.length} further failed or stuck Mischief runs in five minutes.`,
-    ...Array.from(reasons, ([reason, n]) => `${n} \xD7 ${reason}`),
-    `Run IDs: ${ids(rows).join(", ")}. Use inspectRun for details.`
+    ...ranked.slice(0, 10).map(([reason, n]) => `${n} \xD7 ${reason}`),
+    ...other.length ? [`${other.length} other reasons in ${omitted} runs`] : [],
+    `Run IDs${sample}: ${ids(rows).join(", ")}. Use inspectRun for details.`
   ].join("\n");
 };
 var digestName = (did2) => `digest:${did2}`;
@@ -67570,7 +67583,7 @@ var digestExists = (storage) => storage.sql.exec("SELECT 1 FROM sqlite_master WH
 var failureDigest = (ports) => {
   const sql = (q, ...params2) => ports.storage.sql.exec(q, ...params2).toArray();
   sql(
-    "CREATE TABLE IF NOT EXISTS failure_digest (name TEXT PRIMARY KEY, reason TEXT, body TEXT, hold INTEGER, own INTEGER, explicit TEXT, batch INTEGER, deadline INTEGER, wake INTEGER, attempt INTEGER DEFAULT 0, fallback TEXT DEFAULT '')"
+    "CREATE TABLE IF NOT EXISTS failure_digest (name TEXT PRIMARY KEY, reason TEXT, body TEXT, hold INTEGER, own INTEGER, batch INTEGER, deadline INTEGER, wake INTEGER, attempt INTEGER DEFAULT 0, fallback TEXT DEFAULT '')"
   );
   const schedule = Effect51.gen(function* schedule2() {
     const next = sql("SELECT min(wake) AS at FROM failure_digest")[0]?.at;
@@ -67588,13 +67601,12 @@ var failureDigest = (ports) => {
     const first = !Schema86.is(Schema86.Finite)(end2) || end2 <= now;
     const deadline = first ? now + WINDOW : end2;
     sql(
-      "INSERT OR IGNORE INTO failure_digest (name,reason,body,hold,own,explicit,batch,deadline,wake) VALUES (?,?,?,?,?,?,?,?,?)",
+      "INSERT OR IGNORE INTO failure_digest (name,reason,body,hold,own,batch,deadline,wake) VALUES (?,?,?,?,?,?,?,?)",
       item.name,
       key,
       first ? clip(item.text, 8192) : "",
       Number(item.hold),
       Number(item.selfOnly),
-      item.explicit,
       first ? -deadline : deadline,
       deadline,
       first ? now : deadline
@@ -67632,7 +67644,17 @@ var failureDigest = (ports) => {
     sql(SEALED);
     sql("CREATE TABLE IF NOT EXISTS digest_done (notice TEXT PRIMARY KEY)");
     const outbox = { ...ports, objectName: () => Option33.some(name) };
-    const send3 = (toName, body) => mailConfirmed(outbox, name, toName, prefix + toName, body).pipe(
+    const send3 = (toName, body, count = 0) => mailConfirmed(outbox, name, toName, prefix + toName, body).pipe(
+      Effect51.tapError(
+        (reason) => count > 0 && reason.startsWith("the mailbox refused the message:") ? Effect51.logError(
+          JSON.stringify({
+            event: "failure_digest_fallback_refused",
+            desk: toName,
+            count,
+            reason: clip(reason, 256)
+          })
+        ) : Effect51.void
+      ),
       Effect51.match({
         onSuccess: () => "done",
         onFailure: (error) => error.startsWith("the mailbox refused the message:") ? "refused" : "retry"
@@ -67676,19 +67698,17 @@ var failureDigest = (ports) => {
         update(Math.min(expires, now + 3e4), fallback);
       }
       let pending = false;
-      const skip2 = (host, stuck) => !stuck.length || host === to || sql("SELECT 1 FROM digest_done WHERE notice=?", prefix + host).length > 0;
+      const stuck = rows.filter((row2) => row2.hold === 1);
+      const skip2 = (host) => !stuck.length || host === to || sql("SELECT 1 FROM digest_done WHERE notice=?", prefix + host).length > 0;
       for (const host of new Set(ports.targets)) {
-        const stuck = rows.filter(
-          (row2) => row2.hold === 1 && row2.explicit !== host
-        );
-        if (skip2(host, stuck)) {
+        if (skip2(host)) {
           continue;
         }
         const label = `Fallback for ${to ?? did2}: ${fallback}.`;
         const body = first.body || summary(stuck);
         const result = yield* send3(host, `${label}
 
-${body}`);
+${body}`, stuck.length);
         if (result === "retry") {
           pending = true;
         } else {

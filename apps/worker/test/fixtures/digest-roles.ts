@@ -34,7 +34,6 @@ export default {
       name,
       reason: "failure",
       text: "first",
-      explicit: "",
       hold: false,
       selfOnly: false,
     };

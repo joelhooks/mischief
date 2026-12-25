@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { nodeSqlStorage } from "@mischief/plan-run/node";
-import { Clock, Effect, Fiber, Option, Ref } from "effect";
+import { Clock, Effect, Fiber, Logger, Option, Ref } from "effect";
 import { TestClock } from "effect/testing";
 
 import {
@@ -8,6 +8,7 @@ import {
   alarmOnHolds,
   fixEscalationAtFirstSubmit,
 } from "../src/escalation.js";
+import type { FailureItem } from "../src/failure-digest.js";
 import { failureDigest } from "../src/failure-digest.js";
 
 const did = (caller: string) =>
@@ -19,8 +20,12 @@ const entry = (i: number, caller = "one") => ({
   reason: i % 2 === 0 ? "offline" : "full",
   hold: true,
   selfOnly: false,
-  explicit: "",
 });
+
+const capture = (lines: string[]) =>
+  Logger.layer([
+    Logger.formatSimple.pipe(Logger.map((line) => lines.push(line))),
+  ]);
 
 const fixture = Effect.gen(function* fixture() {
   const storage = nodeSqlStorage(":memory:");
@@ -69,7 +74,80 @@ const fixture = Effect.gen(function* fixture() {
 });
 
 it.effect(
-  "a failed host never receives terminal details or a second copy of an explicit escalation",
+  "a failed direct escalation to a fallback desk still gets the grouped hold alarm",
+  () =>
+    Effect.gen(function* overlap() {
+      const world = yield* fixture;
+      const storage = nodeSqlStorage(":memory:");
+      fixEscalationAtFirstSubmit(
+        storage,
+        JSON.stringify({ escalateTo: "host/one" })
+      );
+      const queued: FailureItem[] = [];
+
+      const ports = {
+        storage,
+        mailReach: () =>
+          JSON.stringify({ [did("one")]: ["one/desk", "host/one"] }),
+        postbox: world.postbox,
+        objectName: () => Option.some(entry(1).name),
+        // @effect-diagnostics-next-line asyncFunction:off -- Collector RPC returns a Promise.
+        collect: async (_did: string, item: FailureItem) => {
+          await Promise.resolve();
+          queued.push(item);
+        },
+      };
+
+      world.outcomes.set("host/one", "unconfirmed");
+      yield* alarmOnHolds(ports, ["host/one"])(
+        "run-1",
+        [],
+        6,
+        "hold-alarm"
+      ).pipe(Effect.ignore);
+      expect(world.attempts).toEqual(["host/one:0"]);
+      world.outcomes.clear();
+      world.outcomes.set("one/desk", "the mailbox refused the message: gone");
+      expect(queued).toHaveLength(1);
+
+      for (const item of queued) {
+        yield* world.restart().collect(item);
+      }
+
+      yield* world.fire;
+      expect(world.seals.filter((s) => s.to === "host/one")).toHaveLength(2);
+      expect(world.seals[2]?.body).toContain("Fallback for one/desk");
+    })
+);
+
+it.effect(
+  "late common causes outrank singletons, with omitted reasons and runs counted separately",
+  () =>
+    Effect.gen(function* ranked() {
+      const world = yield* fixture;
+      const host = world.restart();
+      yield* host.collect(entry(0));
+      yield* world.fire;
+
+      for (let i = 0; i < 24; i += 1) {
+        yield* host.collect({
+          ...entry(i + 1),
+          reason: i < 22 ? String(i % 11) : "late",
+        });
+      }
+
+      for (let i = 0; i < 3; i += 1) {
+        yield* host.collect({ ...entry(i + 25), reason: "late" });
+      }
+
+      yield* world.fire;
+      expect(world.seals[1]?.body).toContain("minutes.\n5 × late\n");
+      expect(world.seals[1]?.body).toContain("2 other reasons in 4 runs");
+    })
+);
+
+it.effect(
+  "both hosts receive all holds even if direct escalation failed, but never terminal details",
   () =>
     Effect.gen(function* overlap() {
       const world = yield* fixture;
@@ -77,7 +155,6 @@ it.effect(
       yield* world.fire;
       yield* world.restart().collect({
         ...entry(1),
-        explicit: "host/one",
         reason: "already escalated",
       });
       yield* world.restart().collect({ ...entry(2), reason: "stuck" });
@@ -88,7 +165,7 @@ it.effect(
       yield* world.fire;
       const [a, b] = world.seals.slice(2);
       expect(a?.body).toContain("1 × stuck");
-      expect(a?.body).not.toContain("already escalated");
+      expect(a?.body).toContain("already escalated");
       expect(b?.body).toContain("already escalated");
       expect(b?.body).toContain("2 further");
       expect(b?.body).not.toContain("terminal");
@@ -114,9 +191,11 @@ it.effect(
       yield* world.fire;
       yield* world.restart().alarm;
       const body = world.seals.at(-1)?.body ?? "";
-      expect(body.match(/1 × reason-/gu)).toHaveLength(511);
-      expect(body.match(/\[cut\]/gu)).toHaveLength(511);
-      expect(new TextEncoder().encode(body).length).toBeLessThan(110_000);
+      expect(body.match(/1 × reason-/gu)).toHaveLength(10);
+      expect(body.match(/\[cut\]/gu)).toHaveLength(10);
+      expect(body).toContain("501 other reasons in 501 runs");
+      expect(body).toContain("first 10 of 511");
+      expect(new TextEncoder().encode(body).length).toBeLessThan(3000);
       expect(world.attempts).toHaveLength(2);
     })
 );
@@ -156,6 +235,7 @@ it.effect.each([1, 2, 64, 512])(
       expect(text).toContain(`${n / 2} × full`);
 
       if (n > 2) {
+        expect(text).toContain(`first 10 of ${n - 1}`);
         expect(text).toContain(`${n / 2 - 1} × offline`);
       }
 
@@ -245,8 +325,22 @@ it.effect(
       const world = yield* fixture;
       world.outcomes.set("one/desk", "the mailbox refused the message: gone");
       world.outcomes.set("host/two", "uncertain");
+      world.outcomes.set(
+        "host/one",
+        "the mailbox refused the message: unregistered"
+      );
+      const lines: string[] = [];
       yield* world.restart().collect(entry(0));
-      yield* world.fire;
+      yield* world.fire.pipe(Effect.provide(capture(lines)));
+
+      const refused = lines.filter((line) =>
+        line.includes("failure_digest_fallback_refused")
+      );
+
+      expect(refused).toHaveLength(1);
+      expect(refused[0]).toContain("host/one");
+      expect(refused[0]).toMatch(/count.{1,4}:1/u);
+      expect(refused[0]).toContain("unregistered");
       expect(world.seals.map((s) => s.to)).toEqual([
         "one/desk",
         "host/one",
@@ -279,16 +373,21 @@ it.effect(
         },
       };
 
+      const lines: string[] = [];
+
       const fiber = yield* alarmOnFailure(ports)(
         "run-1",
         [{ key: "work", reason: "bad" }],
         "failed"
-      ).pipe(Effect.forkChild);
+      ).pipe(Effect.provide(capture(lines)), Effect.forkChild);
 
       yield* TestClock.adjust(1999);
       expect(world.seals).toHaveLength(0);
       yield* TestClock.adjust(1);
       yield* Fiber.join(fiber);
+      expect(
+        lines.filter((line) => line.includes("failure_digest_unavailable"))
+      ).toHaveLength(1);
       expect(world.seals.map((s) => s.to)).toEqual(["one/desk"]);
     })
 );
@@ -316,11 +415,15 @@ it.effect(
         },
       };
 
+      const lines: string[] = [];
       yield* alarmOnFailure(ports)(
         "run-1",
         [{ key: "work", reason: "bad" }],
         "failed"
-      );
+      ).pipe(Effect.provide(capture(lines)));
+      expect(
+        lines.filter((line) => line.includes("failure_digest_unavailable"))
+      ).toHaveLength(1);
       expect(world.seals.map((s) => s.to)).toEqual(["one/desk"]);
       fixEscalationAtFirstSubmit(
         storage,

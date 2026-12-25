@@ -367,7 +367,6 @@ const grouped = Effect.fn("Mischief.collectFailures")(function* grouped(
     reason,
     selfOnly: ports.selfOnly?.() === true,
     hold: notice === "hold-alarm",
-    explicit: Option.getOrElse(escalationTargetOf(ports.storage), () => ""),
   };
 
   const result = yield* Effect.tryPromise(async () => {
@@ -376,6 +375,16 @@ const grouped = Effect.fn("Mischief.collectFailures")(function* grouped(
 
   if (Result.isSuccess(result)) {
     sql.exec("INSERT OR IGNORE INTO grouped VALUES (?)", notice);
+  } else {
+    yield* Effect.logWarning(
+      JSON.stringify({
+        event: "failure_digest_unavailable",
+        name,
+        notice,
+        reason: result.failure._tag,
+        action: "send single notice",
+      })
+    );
   }
 
   return Result.isSuccess(result);

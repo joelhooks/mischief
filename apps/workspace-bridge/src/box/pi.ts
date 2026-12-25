@@ -5,10 +5,15 @@ import { Runner } from "../runner.js";
 import { promptEvents } from "./prompt-events.js";
 import type { BoxTemplate } from "./protocol.js";
 
+const storedBoxModels = {
+  opus: "claude-bridge/claude-opus-5-5",
+  sol: "peon/gpt-6.1-sol",
+  "claude-opus-5-5": "claude-bridge/claude-opus-5-5",
+  "claude-opus-5-6": "claude-bridge/claude-opus-5-6",
+} as const;
+
 export const modelOf = (template: BoxTemplate) =>
-  template.model === "opus"
-    ? "claude-bridge/claude-opus-5-5"
-    : "peon/gpt-6.1-sol";
+  storedBoxModels[template.model];
 
 export const requireText = Effect.fn("Box.requireText")(function* requireText(
   text: string | undefined

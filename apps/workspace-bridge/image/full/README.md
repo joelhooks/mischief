@@ -21,6 +21,12 @@ Follow the [shared image recipe and rollout order](../rollout.md). The build che
 
 This packet does not prove an image build or a live turn. The desk owns those checks.
 
+## Stored box models
+
+A saved template is a recipe. Until the separate Worker switch, new `spawnPeon` calls still send literal `opus` for 5.5. After that switch the Worker freezes `opus` to `claude-opus-5-6` before sending the first box request. Existing boxes with a literal `opus` were created when that meant 5.5. The box still resolves that value to 5.5 on retry, resume and clone. Explicit `claude-opus-5-5`, `claude-opus-5-6` and `sol` keep their versions.
+
+Upgrade the box service before the Worker: old box decoders only accept the aliases. Verify an existing suspended box and its clone on 5.5 and a fresh spawn from a saved alias recipe on 5.6. If the Worker must roll back, leave the compatible box service in place for stored exact IDs.
+
 ## Opt-in host units
 
 Both unit declarations are absent unless `MISCHIEF_PEON_BOXES=on`. Both entries also exit without listening when the flag is off.

@@ -432,7 +432,7 @@ it.effect.prop(
         expect(body.workspace).toEqual(workspace);
         expect(body.tools).toEqual(tools);
         expect(body.model).toBe(
-          model === "opus" ? "claude-opus-5-5" : "gpt-6.1-sol"
+          model === "opus" ? "claude-opus-5-6" : "gpt-6.1-sol"
         );
 
         const ordinary = yield* thinker.think({
@@ -540,7 +540,7 @@ it.effect.prop(
   { arbitrary: { runs: 12 } }
 );
 
-it("workspace aliases stay on Sol 6.1 and Opus 5.5; unsupported exact versions never downgrade", () => {
+it("workspace aliases select Sol 6.1 and Opus 5.6; unsupported exact versions never downgrade", () => {
   const options = gatewayThinkerOptions(
     () => Effect.succeed(new MemoryStorage()),
     {
@@ -573,14 +573,14 @@ it("workspace aliases stay on Sol 6.1 and Opus 5.5; unsupported exact versions n
   };
 
   expect(routed({ ...checkout, model: "opus" }, "opus")).toEqual(
-    Option.some("claude-opus-5-5")
+    Option.some("claude-opus-5-6")
   );
   expect(
     routed({ ...checkout, model: "claude-opus-5-5" }, "claude-opus-5-5")
   ).toEqual(Option.some("claude-opus-5-5"));
   expect(
     routed({ ...checkout, model: "claude-opus-5-6" }, "claude-opus-5-6")
-  ).toEqual(Option.none());
+  ).toEqual(Option.some("claude-opus-5-6"));
   expect(routed({ ...checkout, model: "sol" }, "sol")).toEqual(
     Option.some("gpt-6.1-sol")
   );

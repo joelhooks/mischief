@@ -23,7 +23,7 @@ const appliedThinking: Readonly<
 };
 
 it.effect(
-  "every workspace Sol thinking level sends a gateway body the bridge accepts below its image ceiling",
+  "workspace Sol levels and Opus aliases and exact IDs reach the bridge within their effort and token ceilings",
   () =>
     Effect.gen(function* contract() {
       const fetch = vi.fn<NonNullable<GatewayConfig["fetch"]>>();
@@ -55,7 +55,34 @@ it.effect(
       yield* Effect.gen(function* requests() {
         const thinker = yield* Thinker;
 
-        for (const level of thinkingLevels) {
+        const cases = [
+          ...thinkingLevels.map((level) => ({
+            level,
+            model: "sol",
+            id: "gpt-6.1-sol",
+            applied: appliedThinking[level],
+          })),
+          {
+            level: "max",
+            model: "opus",
+            id: "claude-opus-5-6",
+            applied: "xhigh",
+          },
+          {
+            level: "max",
+            model: "claude-opus-5-5",
+            id: "claude-opus-5-5",
+            applied: "xhigh",
+          },
+          {
+            level: "high",
+            model: "claude-opus-5-6",
+            id: "claude-opus-5-6",
+            applied: "high",
+          },
+        ] as const;
+
+        for (const { level, model, id, applied } of cases) {
           fetch.mockResolvedValueOnce(
             new Response(
               sseOf(
@@ -73,7 +100,7 @@ it.effect(
 
           const thought = yield* thinker.think({
             agent: {
-              model: "sol",
+              model,
               thinking: level,
               tools,
               workspace,
@@ -82,7 +109,7 @@ it.effect(
             epoch: 0,
             key: "review",
             prompt: "Read this fixture",
-            runId: `workspace-contract-${level}`,
+            runId: `workspace-contract-${model}-${level}`,
             visit: 1,
           });
 
@@ -112,13 +139,13 @@ it.effect(
             : Schema.decodeUnknownEffect(Schema.String)(init?.body);
 
           const decoded = yield* decodeRequest(body);
-          expect(decoded.model).toBe("gpt-6.1-sol");
+          expect(decoded.model).toBe(id);
           expect(decoded.workspace).toEqual(workspace);
           expect(decoded.tools).toEqual(tools);
-          expect(decoded.max_output_tokens).toBe(32_000);
-          expect(thinkingOf(decoded.reasoning.effort)).toBe(
-            appliedThinking[level]
+          expect(decoded.max_output_tokens).toBe(
+            model === "sol" ? 32_000 : 128_000
           );
+          expect(thinkingOf(decoded.reasoning.effort)).toBe(applied);
 
           const original = yield* Schema.decodeUnknownEffect(
             Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown))

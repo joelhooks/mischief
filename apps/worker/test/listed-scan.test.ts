@@ -13,11 +13,22 @@ import {
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { MAX_FLEET_BODY_BYTES } from "../src/fleet-body.js";
-import { credentialMatches } from "../src/fleet-credential.js";
+import {
+  credentialMatches,
+  LOGGED_FULL_SCAN_LIMIT,
+  LOGGED_NESTED_JSON_LIMIT,
+  LOGGED_TEXT_LIMIT,
+} from "../src/fleet-credential.js";
 import { listedScan } from "../src/listed-scan.js";
 import type { AskForHashes } from "../src/listed-scan.js";
 import { LISTED_MATCHES, matchDigest, matchHasher } from "../src/match-hash.js";
-import { madeUp, samples } from "./credential-samples.js";
+import {
+  afterFiller,
+  behindNestedJson,
+  madeUp,
+  nestedKey,
+  samples,
+} from "./credential-samples.js";
 import { fixtureBundle } from "./fixture-bundle.js";
 import { bearer, postAs, postStored, prepare, start } from "./workerd.js";
 import type { Workerd } from "./workerd.js";
@@ -185,6 +196,81 @@ describe("the matches a scan collects", () => {
   });
 });
 
+const wrapped = (length: number) =>
+  JSON.stringify({ docs: "x".repeat(length) });
+
+describe("the limits of the logged scan", () => {
+  const tokens = [51, 52, 53].map((seed) => `ghp_${madeUp(seed, 36)}`);
+
+  it("reads a long submission's first part as JSON text and nothing after it", () => {
+    const [early, late, unread] = tokens;
+
+    const body = JSON.stringify({
+      docs: [
+        early,
+        afterFiller(LOGGED_FULL_SCAN_LIMIT, String(late)),
+        afterFiller(LOGGED_TEXT_LIMIT, String(unread)),
+      ],
+    });
+
+    expect(credentialMatches(body, LISTED_MATCHES)).toEqual({
+      matches: [early, late].map((text) => ({
+        field: "body",
+        kind: "github-token",
+        offset: body.indexOf(String(text)),
+        text,
+      })),
+      outcome: "text-limit",
+      total: 2,
+    });
+  });
+
+  it("scans a submission in full up to the limit", () => {
+    const room = LOGGED_FULL_SCAN_LIMIT - wrapped(0).length;
+
+    expect(credentialMatches(wrapped(room), 1).outcome).toBe("complete");
+    expect(credentialMatches(wrapped(room + 1), 1).outcome).toBe("text-limit");
+  });
+
+  it("stops only the nested JSON step when its budget runs out", () => {
+    const [before, beside, after] = tokens;
+
+    const { matches, outcome } = credentialMatches(
+      JSON.stringify({
+        docs: [
+          before,
+          `${String(beside)} ${behindNestedJson(nestedKey(54))}`,
+          after,
+        ],
+      }),
+      LISTED_MATCHES
+    );
+
+    expect(outcome).toBe("nested-json-limit");
+    expect(new Set(matches.map(({ text }) => text))).toEqual(new Set(tokens));
+  });
+
+  it("parses each JSON document in a text once, so a deep one is still read whole", () => {
+    let deep = `[${nestedKey(55)}, "${"plain words ".repeat(1000)}"]`;
+
+    for (let depth = 0; depth < 60; depth += 1) {
+      deep = `{"child": ${deep}}`;
+    }
+
+    expect(deep.length * 60).toBeGreaterThan(LOGGED_NESTED_JSON_LIMIT);
+    expect(
+      credentialMatches(
+        JSON.stringify({ docs: `${deep} then ${nestedKey(56)}` }),
+        LISTED_MATCHES
+      )
+    ).toMatchObject({
+      matches: [{ text: madeUp(55, 32) }, { text: madeUp(56, 32) }],
+      outcome: "complete",
+      total: 2,
+    });
+  });
+});
+
 const matching = JSON.stringify({ docs: { notes: samples[5].brief } });
 
 describe("the listed scan", () => {
@@ -242,6 +328,45 @@ describe("the listed scan", () => {
         },
       ]);
     })
+  );
+
+  it.live.each([
+    {
+      outcome: "text-limit",
+      rest: afterFiller(LOGGED_TEXT_LIMIT, ""),
+    },
+    {
+      outcome: "nested-json-limit",
+      rest: behindNestedJson(nestedKey(61)),
+    },
+  ])(
+    "writes one line saying it hit the $outcome, with what it had found",
+    ({ outcome, rest }) =>
+      Effect.gen(function* limited() {
+        const token = `ghp_${madeUp(62, 36)}`;
+
+        const output = yield* scanned(
+          credentialMatches,
+          JSON.stringify({ docs: { notes: `${token} ${rest}` } })
+        );
+
+        const lines = linesIn(output);
+
+        expect(lines).toMatchObject([
+          { matches: [{ kind: "github-token" }], outcome, total: 1 },
+        ]);
+        expect(lines[0]?.matches?.[0]?.hash).toMatch(/^[0-9a-f]{8}$/u);
+
+        for (const hidden of [
+          token,
+          madeUp(61, 32),
+          "plain words",
+          "kty",
+          "notes",
+        ]) {
+          expect(output).not.toContain(hidden);
+        }
+      })
   );
 
   it.effect("includes the scan on a clock that stops during work", () =>

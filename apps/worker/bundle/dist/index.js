@@ -94668,7 +94668,11 @@ var objectEnd = (text, start, stop2) => {
   return stop2 < text.length ? SCAN_LIMIT : null;
 };
 var privateJwkTexts = function* privateJwkTexts2(text, budget) {
+  let parsedTo = 0;
   for (const { index: index3 } of text.matchAll(/\{\s*"/gu)) {
+    if (budget.parsesOnce === true && index3 < parsedTo) {
+      continue;
+    }
     const stop2 = Math.min(
       text.length,
       index3 + MAX_SPAN,
@@ -94682,6 +94686,7 @@ var privateJwkTexts = function* privateJwkTexts2(text, budget) {
     budget.remaining -= (end2 ?? stop2) - index3;
     const parsed = end2 === null ? Option77.none() : decodeJsonText(text.slice(index3, end2));
     if (Option77.isSome(parsed)) {
+      parsedTo = end2 ?? 0;
       for (const secret of jwkSecrets(parsed.value)) {
         yield { kind: "jwk-private-key", offset: index3, text: secret };
       }
@@ -94741,7 +94746,7 @@ var ROOT_FIELDS = /* @__PURE__ */ new Map([
 ]);
 var identityOf = ({ kind, text }) => `${kind} ${text ?? ""}`;
 var isParsedKey = ({ kind }) => kind === "pem-private-key" || kind === "openssh-private-key";
-var credentialFindings = function* credentialFindings2(submission2, body) {
+var credentialFindings = function* credentialFindings2(submission2, body, nestedJsonBudget) {
   const budget = {
     armor: MAX_ARMOR_CANDIDATES,
     remaining: MAX_SUBMISSION_SCAN
@@ -94769,7 +94774,7 @@ var credentialFindings = function* credentialFindings2(submission2, body) {
     for (const hit of textHits(text, budget)) {
       yield matchIn(field, hit);
     }
-    for (const hit of privateJwkTexts(text, budget)) {
+    for (const hit of privateJwkTexts(text, nestedJsonBudget ?? budget)) {
       if (hit === SCAN_LIMIT) {
         yield hit;
       } else if (isNew(hit)) {
@@ -94830,23 +94835,49 @@ var credentialFindings = function* credentialFindings2(submission2, body) {
 var decodeSubmission = Schema147.decodeOption(
   Schema147.fromJsonString(Schema147.JsonObject)
 );
+var LOGGED_FULL_SCAN_LIMIT = 131072;
+var LOGGED_TEXT_LIMIT = 262144;
+var LOGGED_NESTED_JSON_LIMIT = 262144;
+var rawFindings = function* rawFindings2(text) {
+  for (const hit of textHits(text, { armor: MAX_ARMOR_CANDIDATES })) {
+    yield { ...hit, field: "body" };
+  }
+};
 var credentialMatches = (body, listed) => {
   const matches = [];
   let total = 0;
+  let nestedLimitHit = false;
+  const collect = (findings) => {
+    for (const finding of findings) {
+      if (finding === SCAN_LIMIT) {
+        nestedLimitHit = true;
+      } else {
+        total += 1;
+        if (matches.length < listed) {
+          matches.push(finding);
+        }
+      }
+    }
+  };
+  if (body.length > LOGGED_FULL_SCAN_LIMIT) {
+    collect(rawFindings(body.slice(0, LOGGED_TEXT_LIMIT)));
+    return { matches, outcome: "text-limit", total };
+  }
   const submission2 = decodeSubmission(body);
   if (Option77.isNone(submission2)) {
     return { matches, outcome: "not-json", total };
   }
-  for (const finding of credentialFindings(submission2.value, body)) {
-    if (finding === SCAN_LIMIT) {
-      return { matches, outcome: "limit", total };
-    }
-    total += 1;
-    if (matches.length < listed) {
-      matches.push(finding);
-    }
-  }
-  return { matches, outcome: "complete", total };
+  collect(
+    credentialFindings(submission2.value, body, {
+      parsesOnce: true,
+      remaining: LOGGED_NESTED_JSON_LIMIT
+    })
+  );
+  return {
+    matches,
+    outcome: nestedLimitHit ? "nested-json-limit" : "complete",
+    total
+  };
 };
 var CREDENTIAL_REFUSAL = "this brief carries a credential; pass its secret-store name instead";
 var FLEET_SCAN_LIMIT = "This submission could not be checked for credentials. Send a smaller JSON object and retry.";

@@ -80,3 +80,21 @@ export const samples = [
     secret: label,
   },
 ] as const;
+
+const nestedUnparsable = (depth: number) =>
+  `${'{"a":'.repeat(depth)}{"a":1,}${"}".repeat(depth)}`;
+
+export const nestedKey = (seed: number) =>
+  JSON.stringify({
+    kty: "RSA",
+    d: madeUp(seed, 32),
+    e: "AQAB",
+    n: "example",
+    note: { use: "example" },
+  });
+
+export const behindNestedJson = (hidden: string) =>
+  `${`${nestedUnparsable(100)} `.repeat(12)}${hidden}`;
+
+export const afterFiller = (length: number, hidden: string) =>
+  `${"plain words ".repeat(Math.ceil(length / 12))}${hidden}`;

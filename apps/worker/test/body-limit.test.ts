@@ -108,15 +108,24 @@ it.live(
         'Fleet request body refused {"name":"driver","capability":"submitPlan","kind":"FleetBodyTooLarge"}'
       );
       expect(output).not.toContain("xxxx");
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  60_000
+);
 
-      const exact = yield* postSigned(
-        world,
-        "submitPlan",
-        sized("exact", MAX_FLEET_BODY_BYTES),
-        true
-      );
+it.live(
+  "submitPlan accepts a body of 1048576 bytes and refuses one of 1048577",
+  () =>
+    Effect.gen(function* writtenOut() {
+      const world = yield* prepare(30_000);
+      yield* start(world);
 
-      expect(exact.status).toBe(200);
+      const send = (runId: string, bytes: number) =>
+        postSigned(world, "submitPlan", sized(runId, bytes), true).pipe(
+          Effect.map(({ status }) => status)
+        );
+
+      expect(yield* send("accepted", 1_048_576)).toBe(200);
+      expect(yield* send("refused", 1_048_577)).toBe(413);
     }).pipe(Effect.scoped, Effect.provide(services)),
   60_000
 );

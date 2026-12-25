@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { Deferred, Effect, Fiber, Ref, Schema } from "effect";
+import { Deferred, Effect, Fiber, Logger, Ref, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 import { TestClock } from "effect/testing";
 
@@ -14,6 +14,47 @@ const listing = (rows: readonly string[]) =>
 const legacy = "claude-opus-5-5";
 
 const current = "claude-opus-5-6";
+
+it.effect(
+  "a smaller 5.6 context blocks only that version and logs each transition once across repeated checks",
+  () => {
+    const logs: string[] = [];
+
+    const logger = Logger.make(({ message }) => {
+      logs.push(JSON.stringify(message));
+    });
+
+    return Effect.gen(function* shrink() {
+      const healthy = listing(both);
+      const rows = yield* Ref.make(healthy);
+      const { admit } = yield* monitorCatalogue(Ref.get(rows));
+      yield* admit(legacy);
+      yield* admit(current);
+      yield* Ref.set(rows, healthy.replace(`${current} 1M`, `${current} 200K`));
+
+      for (const tick of [1, 2]) {
+        yield* TestClock.adjust("2 minutes");
+        yield* admit(legacy);
+        const denied = yield* Effect.flip(admit(current));
+        expect(denied.status).toBe(400);
+        expect(denied.message).toContain("1M context");
+        expect(logs, `check ${tick}`).toHaveLength(1);
+        expect(logs[0]).toContain("opus_blocked");
+        expect(logs[0]).toContain(current);
+      }
+
+      yield* Ref.set(rows, healthy);
+      yield* TestClock.adjust("2 minutes");
+      yield* admit(current);
+      yield* admit(legacy);
+      yield* TestClock.adjust("2 minutes");
+      expect(logs).toHaveLength(2);
+      expect(logs[1]).toContain("opus_restored");
+      expect(logs[1]).toContain(current);
+      expect(logs.join("")).not.toContain(legacy);
+    }).pipe(Effect.scoped, Effect.provide(Logger.layer([logger])));
+  }
+);
 
 it.effect(
   "a slow first catalogue exposes an unknown state before it finishes, then admits both versions",

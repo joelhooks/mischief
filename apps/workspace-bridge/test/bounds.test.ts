@@ -74,7 +74,7 @@ it.effect.prop(
 );
 
 it.effect(
-  "proxy startup refuses credentials in upstream URLs, invalid URLs and model widening without echoing credentials",
+  "proxy startup refuses credentials in upstream URLs, invalid URLs and unusable lists without echoing credentials",
   () =>
     Effect.gen(function* configuration() {
       const client = HttpClient.make((request) =>
@@ -87,15 +87,7 @@ it.effect(
           upstream: "https://user:must-not-log@provider.test",
         },
         { models: ["gpt-6.1-sol"], upstream: "not a URL" },
-        {
-          models: ["gpt-6.1-sol", "claude-opus-5-5", "unknown"],
-          upstream: "https://provider.test",
-        },
-        {
-          models: ["gpt-6.1-sol", "gpt-6.1-sol"],
-          upstream: "https://provider.test",
-        },
-        { models: ["gpt-6.1-sol"], upstream: "https://provider.test" },
+        { models: ["must-not-log"], upstream: "https://provider.test" },
       ]) {
         const failure = yield* Effect.flip(
           Proxy.use(() => Effect.void).pipe(

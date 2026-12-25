@@ -337,6 +337,12 @@ it.effect.prop(
         Effect.provideService(
           Proxy,
           Proxy.of({
+            health: {
+              status: "ok",
+              models: ["gpt-6.1-sol", "claude-opus-5-5"],
+              missing: [],
+              dropped: 0,
+            },
             forward: () =>
               Ref.update(calls, (count) => count + 1).pipe(
                 Effect.andThen(Effect.die("Invalid target reached upstream"))

@@ -11,32 +11,27 @@ import {
 import { completion, request } from "./fixtures.js";
 
 it.effect.prop(
-  "both proxy environments require Sol and frozen 5.5, allow 5.6 once, and reject invalid JSON and unknown models",
+  "neither proxy can start without a JSON list containing a known model",
   { extra: Arbitrary.schema(Schema.String) },
   ({ extra }) =>
-    Effect.gen(function* allowlists() {
-      const legacy = ["claude-opus-5-5", "gpt-6.1-sol"];
-      const next = "claude-opus-5-6";
-
+    Effect.gen(function* emptyLists() {
       for (const key of ["MISCHIEF_PEON_MODELS", "MISCHIEF_PEON_FULL_MODELS"]) {
-        for (const allowed of [legacy, [next, ...legacy]]) {
-          expect(yield* configuredModels(key, JSON.stringify(allowed))).toEqual(
-            allowed
-          );
-        }
-
         for (const bad of [
           "[",
           "{}",
-          JSON.stringify([next, "gpt-6.1-sol"]),
-          JSON.stringify([...legacy, next, next]),
-          JSON.stringify([...legacy, "claude-opus-5-5"]),
-          JSON.stringify([...legacy, next, extra]),
-          JSON.stringify([...legacy, extra === next ? "opus" : extra]),
+          "null",
+          "[]",
+          JSON.stringify([
+            null,
+            5,
+            {},
+            ["gpt-6.1-sol"],
+            `must-not-log${extra}`,
+          ]),
         ]) {
           const error = yield* Effect.flip(configuredModels(key, bad));
           expect(error.message).toContain(key);
-          expect(error.message).toContain("once each");
+          expect(error.message).not.toContain("must-not-log");
           expect(error.message).toContain("restart the proxy");
         }
       }

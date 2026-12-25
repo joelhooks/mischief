@@ -49,24 +49,69 @@ export const ProxyModel = Schema.Literals([
 export const routeForModel = (model: typeof ProxyModel.Type) =>
   model === "gpt-6.1-sol" ? "/v1/responses" : "/v1/messages";
 
-export const ProxyModels = Schema.Array(ProxyModel).check(
-  Schema.makeFilter(
-    (models) =>
-      models.includes("gpt-6.1-sol") &&
-      models.includes("claude-opus-5-5") &&
-      new Set(models).size === models.length
-  )
+export const ProxyHealth = Schema.Struct({
+  status: Schema.Literals(["ok", "degraded"]),
+  models: Schema.Array(ProxyModel),
+  dropped: Schema.Int,
+  missing: Schema.Array(ProxyModel),
+});
+
+const modelEntries = Schema.fromJsonString(Schema.Array(Schema.Unknown));
+
+export const configuredModels = Effect.fn("configuredModels")(
+  function* readModels(key: string, input: string | readonly unknown[]) {
+    const invalid = () =>
+      refusal(
+        `${key} has no usable model list. Set a JSON array with at least one of ${ProxyModel.literals.join(", ")} and restart the proxy.`
+      );
+
+    const entries = Schema.is(Schema.String)(input)
+      ? yield* Schema.decodeUnknownEffect(modelEntries)(input).pipe(
+          Effect.mapError(invalid)
+        )
+      : input;
+
+    const models: (typeof ProxyModel.Type)[] = [];
+    const positions: number[] = [];
+
+    for (const [index, entry] of entries.entries()) {
+      if (Schema.is(ProxyModel)(entry) && !models.includes(entry)) {
+        models.push(entry);
+      } else {
+        positions.push(index);
+      }
+    }
+
+    if (models.length === 0) {
+      return yield* invalid();
+    }
+
+    const missing = ProxyModel.literals.filter(
+      (model) => model !== "claude-opus-5-6" && !models.includes(model)
+    );
+
+    const degraded = positions.length > 0 || missing.length > 0;
+
+    if (degraded) {
+      yield* Effect.logError(
+        JSON.stringify({
+          event: "peon_proxy_models_degraded",
+          setting: key,
+          positions,
+          missing,
+          models,
+        })
+      );
+    }
+
+    return {
+      models,
+      missing,
+      dropped: positions.length,
+      status: degraded ? "degraded" : "ok",
+    } satisfies typeof ProxyHealth.Type;
+  }
 );
-
-export const invalidModels = (key: string) =>
-  refusal(
-    `${key} must be a JSON array containing gpt-6.1-sol and claude-opus-5-5, optionally claude-opus-5-6, once each. Other sets could strand frozen runs or charge an unapproved model. Correct the allowlist and restart the proxy.`
-  );
-
-export const configuredModels = (key: string, text: string) =>
-  Schema.decodeUnknownEffect(Schema.fromJsonString(ProxyModels))(text).pipe(
-    Effect.mapError(() => invalidModels(key))
-  );
 
 export const peonModelOf = (model: string) => {
   if (model === "sol" || model === "gpt-6.1-sol") {

@@ -49,6 +49,7 @@ const input = {
   },
   headers: {
     authorization: "Bearer proxy-placeholder",
+    "session-id": "pi-session",
     "user-agent": "pi/0.86.1",
   },
 };
@@ -100,6 +101,7 @@ it.effect(
       expect(request.url).toBe("http://provider.test/peons/v1/responses");
       expect(request.headers).toMatchObject({
         authorization: "Bearer real-host-key",
+        "session-id": "pi-session",
         "user-agent": "pi/0.86.1",
         "x-cliproxy-client": "mischief/peons",
       });

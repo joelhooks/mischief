@@ -86,15 +86,15 @@ export const dockerArguments = (
   "--tools",
   "read,grep,find,ls,bash",
   "--no-extensions",
-  ...(model === "claude-bridge/claude-opus-5-5"
-    ? ["-e", "/opt/claude-bridge/src/index.ts"]
-    : []),
+  ...(model === "peon/gpt-6.1-sol"
+    ? []
+    : ["-e", "/opt/claude-bridge/src/index.ts"]),
   "--no-skills",
   "--no-prompt-templates",
   "--model",
   model,
   "--thinking",
-  thinking,
+  model !== "peon/gpt-6.1-sol" && thinking === "max" ? "xhigh" : thinking,
   "--system-prompt",
   "You are a read-only code review peon. The input is a JSON envelope with instructions and text messages. Follow those instructions. Inspect /work with read, grep, find, ls and bash. Quote file paths and reference evidence. Do not attempt writes or network access.",
   "--mode",

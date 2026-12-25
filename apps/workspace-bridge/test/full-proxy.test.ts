@@ -53,7 +53,7 @@ it.effect(
         Layer.provide(
           FullProxy.layer({
             key: Redacted.make("host-only-secret"),
-            models: ["gpt-6.1-sol", "claude-opus-5-5"],
+            models: ["gpt-6.1-sol", "claude-opus-5-5", "claude-opus-5-6"],
             upstream: "http://192.0.2.1",
           }).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, upstream)))
         ),
@@ -62,7 +62,8 @@ it.effect(
 
       const body = {
         background: true,
-        model: "claude-opus-5-5",
+        model: "claude-opus-5-6",
+        output_config: { effort: "max" },
         tools: [
           { name: "write", parameters: {}, type: "function" },
           { type: "web_search" },
@@ -97,7 +98,7 @@ it.effect(
 
       if (request?.body._tag === "Uint8Array") {
         expect(new TextDecoder().decode(request.body.body)).toBe(
-          JSON.stringify(body)
+          JSON.stringify({ ...body, output_config: { effort: "xhigh" } })
         );
       }
 

@@ -1,6 +1,7 @@
 import { isIPv4 } from "node:net";
 
 import { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
+import { OpusModel } from "@mischief/model-bridge/protocol";
 import { Effect, Option, Redacted, Schedule, Schema, Stream } from "effect";
 import { uuidV4Unsafe } from "effect/crypto/SecureRandom";
 import {
@@ -82,10 +83,26 @@ export const modelWire = (
   body: ModelBody,
   outputKey: OutputKey,
   meter: { readonly outputTokens: number } | undefined
-) =>
-  meter !== undefined && body[outputKey] === undefined
-    ? JSON.stringify({ ...body, [outputKey]: meter.outputTokens })
-    : wire;
+) => {
+  const capped =
+    meter !== undefined && body[outputKey] === undefined
+      ? { ...body, [outputKey]: meter.outputTokens }
+      : body;
+
+  if (Schema.is(OpusModel)(body.model)) {
+    const key = outputKey === "max_tokens" ? "output_config" : "reasoning";
+    const config = body[key];
+
+    if (Schema.is(ModelBodySchema)(config) && config.effort === "max") {
+      return JSON.stringify({
+        ...capped,
+        [key]: { ...config, effort: "xhigh" },
+      });
+    }
+  }
+
+  return capped === body ? wire : JSON.stringify(capped);
+};
 
 export const measuredRequest = (
   request: HttpClientRequest.HttpClientRequest,

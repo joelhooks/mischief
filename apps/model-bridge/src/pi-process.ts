@@ -99,7 +99,7 @@ const collect = <E>(stream: Stream.Stream<Uint8Array, E>, limit: number) =>
 export class PiProcess extends Context.Service<
   PiProcess,
   {
-    readonly models: Effect.Effect<Health>;
+    readonly health: Effect.Effect<Health>;
     readonly run: (
       request: ResponsesRequest
     ) => Effect.Effect<Completion, BridgeFailure>;
@@ -199,7 +199,7 @@ export class PiProcess extends Context.Service<
           )
         );
 
-        const { models, refuseCustom, admit } = yield* monitorCatalogue(
+        const { health, refuseCustom, admit } = yield* monitorCatalogue(
           probe.pipe(
             Effect.mapError((error) =>
               Predicate.isTagged(error, "BridgeFailure") && error.status === 503
@@ -280,7 +280,7 @@ export class PiProcess extends Context.Service<
           )
         );
 
-        return PiProcess.of({ models, run });
+        return PiProcess.of({ health, run });
       })
     );
 }

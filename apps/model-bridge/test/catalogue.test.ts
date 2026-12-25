@@ -57,6 +57,28 @@ it.effect(
 );
 
 it.effect(
+  "throwing while logging a block leaves admission intact and permits the next recovery",
+  () => {
+    const logger = Logger.make(({ message }) => {
+      if (JSON.stringify(message).includes("opus_blocked")) {
+        throw new Error("log sink unavailable");
+      }
+    });
+
+    return Effect.gen(function* failedLog() {
+      const rows = yield* Ref.make(listing(both));
+      const { admit } = yield* monitorCatalogue(Ref.get(rows));
+      yield* Ref.set(rows, listing([legacy]));
+      yield* TestClock.adjust("2 minutes");
+      expect((yield* Effect.flip(admit(current))).status).toBe(400);
+      yield* Ref.set(rows, listing(both));
+      yield* TestClock.adjust("2 minutes");
+      yield* admit(current);
+    }).pipe(Effect.scoped, Effect.provide(Logger.layer([logger])));
+  }
+);
+
+it.effect(
   "a slow first catalogue exposes an unknown state before it finishes, then admits both versions",
   () =>
     Effect.gen(function* slow() {
@@ -67,7 +89,8 @@ it.effect(
       );
 
       yield* TestClock.adjust("2 seconds");
-      const { admit } = yield* Fiber.join(fiber);
+      const { admit, health } = yield* Fiber.join(fiber);
+      expect((yield* health).lastCheckAgeSeconds).toBeNull();
       expect(yield* Effect.flip(admit(current))).toMatchObject({
         status: 503,
         retryAfter: 120,

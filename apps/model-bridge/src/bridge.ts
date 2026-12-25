@@ -13,7 +13,7 @@ export const BRIDGE_VERSION = "0.1.0";
 export class Bridge extends Context.Service<
   Bridge,
   {
-    readonly models: Effect.Effect<Health>;
+    readonly health: Effect.Effect<Health>;
     readonly inFlight: Effect.Effect<number>;
     readonly run: (
       request: ResponsesRequest
@@ -52,7 +52,7 @@ export class Bridge extends Context.Service<
         });
 
       return Bridge.of({
-        models: process.models,
+        health: process.health,
         inFlight: Ref.get(inFlight),
         run: (request) =>
           runCall(request).pipe(

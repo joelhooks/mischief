@@ -89,12 +89,13 @@ export const bridgeRoutes = (key: Redacted.Redacted) =>
     HttpRouter.add(
       "GET",
       "/healthz",
-      Bridge.use(({ inFlight, models }) =>
-        Effect.all({ inFlight, models })
+      Bridge.use(({ inFlight, health }) =>
+        Effect.all({ inFlight, health })
       ).pipe(
-        Effect.map(({ inFlight, models }) =>
+        Effect.map(({ inFlight, health: { models, lastCheckAgeSeconds } }) =>
           HttpServerResponse.jsonUnsafe({
             inFlight,
+            lastCheckAgeSeconds,
             models: Object.fromEntries(
               Object.entries(models).map(([id, issue]) => [
                 id,

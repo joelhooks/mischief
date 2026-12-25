@@ -30,7 +30,11 @@ if (process.argv.includes("--list-models")) {
   process.exit(0);
 }
 
-if (process.argv.includes("/unloaded.ts")) {
+if (
+  process.argv.includes("/unloaded.ts") ||
+  (process.argv.includes("/partial.ts") &&
+    process.argv.includes("claude-bridge/claude-opus-5-6"))
+) {
   process.stderr.write(
     'Error: Model "claude-bridge/claude-opus-5-6" not found. Use --list-models to see available models.\nWarning: No models available.\n'
   );

@@ -61,17 +61,40 @@ it.effect(
         expect(unavailable.message).toContain("MISCHIEF_OPUS_EXTENSION");
       }
 
-      yield* PiProcess.use(({ run, models }) =>
+      yield* PiProcess.use(({ run, health }) =>
         Effect.gen(function* otherModel() {
           const other = yield* Effect.flip(run(request));
           expect(other.status).toBe(500);
-          yield* Effect.flip(run({ ...request, model: "claude-opus-5-6" }));
-          expect((yield* models)["claude-opus-5-6"]).toBeNull();
+          expect((yield* health).models["claude-opus-5-6"]).toBeNull();
         })
       ).pipe(
         Effect.provide(
           PiProcess.layer({ ...config, extension: "/unloaded.ts" })
         )
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+);
+
+it.effect(
+  "a 5.6 startup failure leaves 5.5 callable and both catalogue entries ready",
+  () =>
+    Effect.gen(function* partial() {
+      const config = yield* fakeConfig;
+      yield* PiProcess.use(({ run, health }) =>
+        Effect.gen(function* followUp() {
+          const issue = yield* Effect.flip(
+            run({ ...request, model: "claude-opus-5-6" })
+          );
+
+          expect(issue).toMatchObject({ status: 503, retryAfter: 120 });
+          expect((yield* run(request)).stopReason).toBe("stop");
+          expect((yield* health).models).toEqual({
+            "claude-opus-5-5": null,
+            "claude-opus-5-6": null,
+          });
+        })
+      ).pipe(
+        Effect.provide(PiProcess.layer({ ...config, extension: "/partial.ts" }))
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 );
@@ -111,14 +134,14 @@ it.effect(
       expect(String(failed)).toContain("exited with code 17");
       expect(String(failed)).not.toContain("private catalogue diagnostic");
 
-      yield* PiProcess.use(({ run, models }) =>
+      yield* PiProcess.use(({ run, health }) =>
         Effect.gen(function* race() {
           const response = yield* Effect.flip(
             run({ ...request, model: "claude-opus-5-6" })
           );
 
           expect(response.status).toBe(400);
-          expect((yield* models)["claude-opus-5-6"]?.status).toBe(400);
+          expect((yield* health).models["claude-opus-5-6"]?.status).toBe(400);
           expect((yield* run(request)).stopReason).toBe("stop");
         })
       ).pipe(

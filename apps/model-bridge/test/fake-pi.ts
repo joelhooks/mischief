@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- This process fixture records the actual child stdin and empty working directory.
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { writeFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- This process fixture reads the child-specific settings path.
 import path from "node:path";
 
@@ -64,7 +64,18 @@ const agentDir = Schema.decodeUnknownSync(Schema.String)(
   process.env.PI_CODING_AGENT_DIR
 );
 
+const home = Schema.decodeUnknownSync(Schema.String)(process.env.HOME);
+
+const marker = path.join(home, "review-fixture");
+
+const resumed = process.argv.includes("/restart.ts") && existsSync(marker);
+
+if (process.argv.includes("/restart.ts") && !resumed) {
+  writeFileSync(marker, "saved review", { flag: "wx" });
+}
+
 const text = JSON.stringify({
+  resumed,
   agentDir,
   args: process.argv.slice(2),
   cwd: process.cwd(),

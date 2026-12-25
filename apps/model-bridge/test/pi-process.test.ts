@@ -21,6 +21,7 @@ const ChildReceipt = Schema.Struct({
   debug: Schema.String,
   files: Schema.Array(Schema.String),
   home: Schema.String,
+  resumed: Schema.Boolean,
   hasUserSettings: Schema.Boolean,
   proxy: Schema.NullOr(Schema.String),
   inheritedOwner: Schema.NullOr(Schema.String),
@@ -38,13 +39,95 @@ const ChildReceipt = Schema.Struct({
 });
 
 const fakeConfig = Path.Path.use((path) =>
-  Effect.succeed({
-    claude: "/unused/claude",
-    cliproxyKey: Redacted.make("private-cliproxy-key"),
-    cliproxyUrl: "https://cliproxy.invalid",
-    extension: "/only/claude-bridge.ts",
-    pi: path.join(import.meta.dirname, "fake-pi.ts"),
+  Effect.gen(function* config() {
+    const fs = yield* FileSystem.FileSystem;
+
+    return {
+      home: path.join(yield* fs.makeTempDirectoryScoped(), "private"),
+      claude: "/unused/claude",
+      cliproxyKey: Redacted.make("private-cliproxy-key"),
+      cliproxyUrl: "https://cliproxy.invalid",
+      extension: "/only/claude-bridge.ts",
+      pi: path.join(import.meta.dirname, "fake-pi.ts"),
+    };
   })
+);
+
+it.effect(
+  "review state survives a bridge restart, but the proxy key and temporary agent files do not",
+  () =>
+    Effect.gen(function* restart() {
+      const fs = yield* FileSystem.FileSystem;
+      const config = { ...(yield* fakeConfig), extension: "/restart.ts" };
+
+      const call = PiProcess.use(({ run }) =>
+        Effect.gen(function* review() {
+          const result = yield* run(request);
+          expect(yield* fs.readDirectory(config.home)).toEqual([
+            "review-fixture",
+          ]);
+
+          return result;
+        })
+      ).pipe(
+        Effect.provide(PiProcess.layer(config)),
+        Effect.flatMap(({ text }) =>
+          Schema.decodeEffect(Schema.fromJsonString(ChildReceipt))(text)
+        )
+      );
+
+      const first = yield* call;
+      expect(first.resumed).toBe(false);
+      expect(yield* fs.exists(first.agentDir)).toBe(false);
+      const next = yield* call;
+      expect(next.resumed).toBe(true);
+      expect(next.agentDir).not.toBe(first.agentDir);
+      expect(yield* fs.exists(next.agentDir)).toBe(false);
+      expect((yield* fs.stat(config.home)).mode % 0o1000).toBe(0o700);
+      expect(yield* fs.readDirectory(config.home)).toEqual(["review-fixture"]);
+      expect(yield* fs.readFileString(`${config.home}/review-fixture`)).toBe(
+        "saved review"
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+);
+
+it.effect(
+  "the default home is private and the service home cannot be selected through a link",
+  () =>
+    Effect.gen(function* refuseHome() {
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* fakeConfig;
+      const parent = yield* fs.makeTempDirectoryScoped();
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          vi.stubEnv("HOME", parent);
+        }),
+        () =>
+          Effect.sync(() => {
+            vi.unstubAllEnvs();
+          })
+      );
+      const alias = `${parent}/alias`;
+      yield* fs.symlink(parent, alias);
+
+      for (const home of [parent, alias]) {
+        const error = yield* Layer.build(
+          PiProcess.layer({ ...config, home })
+        ).pipe(Effect.flip);
+
+        expect(error.message).toContain("MISCHIEF_OPUS_HOME");
+      }
+
+      const { text } = yield* PiProcess.use(({ run }) => run(request)).pipe(
+        Effect.provide(PiProcess.layer({ ...config, home: "" }))
+      );
+
+      const receipt = yield* Schema.decodeEffect(
+        Schema.fromJsonString(ChildReceipt)
+      )(text);
+
+      expect(receipt.home).toBe(`${parent}/.local/state/mischief/opus-home`);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 );
 
 it.effect(
@@ -235,7 +318,8 @@ it.effect(
         expect(receipt.args).toContain("--no-session");
         expect(receipt.args).toContain("/isolated.ts");
         expect(receipt.home).not.toBe(parentHome);
-        expect(receipt.home).toBe(receipt.agentDir);
+        expect(receipt.home).toBe(config.home);
+        expect(receipt.home).not.toBe(receipt.agentDir);
         expect(receipt.hasUserSettings).toBe(false);
         expect(receipt.proxy).toBeNull();
         expect(receipt.args.join(" ")).not.toContain("private review prompt");

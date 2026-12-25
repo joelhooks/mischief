@@ -26,13 +26,62 @@ export interface PiConfig {
   readonly cliproxyKey: Redacted.Redacted;
   readonly cliproxyUrl: string;
   readonly extension: string;
+  readonly home: string;
   readonly pi: string;
 }
 
-export const childEnvironment = (agentDir: string, maxTokens: number) => ({
+const privateHome = (override: string) =>
+  Effect.gen(function* prepareHome() {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const service = process.env.HOME;
+
+    if (service === undefined || !path.isAbsolute(service)) {
+      return yield* Effect.fail(
+        new BridgeFailure({
+          status: 500,
+          message:
+            "Cannot isolate Claude settings without an absolute service HOME. Set HOME to the service user’s home and restart the bridge.",
+        })
+      );
+    }
+
+    const requested =
+      override === ""
+        ? path.join(service, ".local/state/mischief/opus-home")
+        : override;
+
+    const invalid = new BridgeFailure({
+      status: 500,
+      message:
+        "MISCHIEF_OPUS_HOME must be a dedicated absolute directory, not the service home or its ancestor. Unset MISCHIEF_OPUS_HOME and restart to isolate Claude settings.",
+    });
+
+    if (!path.isAbsolute(requested)) {
+      return yield* invalid;
+    }
+
+    const parent = yield* fs.realPath(service);
+    yield* fs.makeDirectory(requested, { recursive: true, mode: 0o700 });
+    const home = yield* fs.realPath(requested);
+
+    if (parent === home || parent.startsWith(path.join(home, "/"))) {
+      return yield* invalid;
+    }
+
+    yield* fs.chmod(home, 0o700);
+
+    return home;
+  });
+
+export const childEnvironment = (
+  home: string,
+  agentDir: string,
+  maxTokens: number
+) => ({
   CLAUDE_BRIDGE_DEBUG: "0",
   CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxTokens),
-  HOME: agentDir,
+  HOME: home,
   LANG: "C.UTF-8",
   PATH: process.env.PATH,
   PI_CODING_AGENT_DIR: agentDir,
@@ -113,6 +162,8 @@ export class PiProcess extends Context.Service<
         const path = yield* Path.Path;
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
+        const home = yield* privateHome(config.home);
+
         const agentDir = yield* fs.makeTempDirectoryScoped({
           prefix: "mischief-opus-agent-",
         });
@@ -162,7 +213,7 @@ export class PiProcess extends Context.Service<
                 ],
                 {
                   cwd: agentDir,
-                  env: childEnvironment(agentDir, 128_000),
+                  env: childEnvironment(home, agentDir, 128_000),
                   extendEnv: false,
                   forceKillAfter: "2 seconds",
                   stdin: "ignore",
@@ -226,6 +277,7 @@ export class PiProcess extends Context.Service<
                 {
                   cwd,
                   env: childEnvironment(
+                    home,
                     agentDir,
                     request.max_output_tokens ?? 128_000
                   ),

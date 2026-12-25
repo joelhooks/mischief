@@ -23,13 +23,14 @@ With both `MISCHIEF_OPUS_BRIDGE_URL` and `MISCHIEF_OPUS_BRIDGE_KEY` set, the gat
 
 Workspace jobs use a separate bridge. Until its images and proxies support 5.6, workspace `opus` and exact 5.5 still use 5.5. A workspace request pinned to 5.6 fails before dispatch; it never downgrades or spills into an ordinary think.
 
-For catalogue checks and reviews, Pi and Claude Code use the bridge’s private temporary agent directory as `HOME`. The service user’s `~/.claude/settings.json` cannot override the configured proxy URL or key.
+For catalogue checks and reviews, Pi and Claude Code use a permanent private `HOME` (0700), separate from the temporary `PI_CODING_AGENT_DIR` that holds the proxy key. Claude Code transcripts remain in `$HOME/.claude/projects` under that private home after restarts. Allow roughly 5–15 MB per busy day. The bridge never cleans this directory or links it to the service user’s existing transcripts. The service user’s `~/.claude/settings.json` cannot override the configured proxy URL or key.
 
 The bridge reads these variables:
 
 | Variable | Purpose |
 | --- | --- |
 | `MISCHIEF_OPUS_BRIDGE_KEY` | Shared bearer key |
+| `MISCHIEF_OPUS_HOME` | Optional dedicated absolute child home; defaults to `~/.local/state/mischief/opus-home`. The service home itself is refused. |
 | `MISCHIEF_OPUS_PI_BIN` | Absolute Pi launcher path |
 | `MISCHIEF_OPUS_CLAUDE_BIN` | Absolute Claude Code executable path |
 | `MISCHIEF_OPUS_EXTENSION` | Absolute `claude-bridge` extension entry |

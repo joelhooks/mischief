@@ -1,5 +1,6 @@
+import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { Deferred, Effect, Layer, Redacted, Schema } from "effect";
+import { Deferred, Effect, FileSystem, Layer, Redacted, Schema } from "effect";
 import { FetchHttpClient, HttpBody, HttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 
@@ -19,6 +20,7 @@ it.effect(
           cliproxyKey: Redacted.make("test"),
           cliproxyUrl: "https://cliproxy.invalid",
           extension: "/slow.ts",
+          home: yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped(),
           pi: `${import.meta.dirname}/fake-pi.ts`,
         },
         Redacted.make("test"),
@@ -58,7 +60,7 @@ it.effect(
     }).pipe(
       Effect.scoped,
       // @effect-diagnostics-next-line unstableApiUsage:off -- Independent loopback client must start before the server layer finishes building.
-      Effect.provide(FetchHttpClient.layer),
+      Effect.provide(Layer.merge(NodeServices.layer, FetchHttpClient.layer)),
       TestClock.withLive
     ),
   10_000

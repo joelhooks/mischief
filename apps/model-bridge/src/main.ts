@@ -21,6 +21,9 @@ const program = Effect.gen(function* serveBridge() {
     cliproxyKey,
     cliproxyUrl: yield* Config.String("MISCHIEF_OPUS_CLIPROXY_URL"),
     extension: yield* Config.String("MISCHIEF_OPUS_EXTENSION"),
+    home: yield* Config.String("MISCHIEF_OPUS_HOME").pipe(
+      Config.withDefault("")
+    ),
     pi: yield* Config.String("MISCHIEF_OPUS_PI_BIN"),
   };
 

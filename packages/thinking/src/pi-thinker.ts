@@ -366,6 +366,10 @@ const thinkerOf = (options: PiThinkerOptions) => {
   const sentThinkingOf = (ref: ModelRef, level: ThinkingLevel) => {
     const served = options.models.getModel(ref.provider, ref.modelId);
 
+    if (level === "max" && served?.thinkingLevelMap?.max === "xhigh") {
+      return "xhigh";
+    }
+
     return served === undefined ? level : clampThinkingLevel(served, level);
   };
 

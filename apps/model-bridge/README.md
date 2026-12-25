@@ -15,7 +15,9 @@ Four calls may run at once. Further calls receive 429 and `retry-after`. Rate-li
 
 ## Configuration
 
-The gateway exposes `opus` and `claude-opus-5-5` only when both `MISCHIEF_OPUS_BRIDGE_URL` and `MISCHIEF_OPUS_BRIDGE_KEY` are nonempty. The URL includes `/v1`. Gateway declarations are exhaustive: an unmapped model fails plan validation before execution. Other hosts retain their existing declaration behavior.
+With both `MISCHIEF_OPUS_BRIDGE_URL` and `MISCHIEF_OPUS_BRIDGE_KEY` set, the gateway resolves `opus` to `claude-opus-5-6` for ordinary thinks. The URL includes `/v1`. Exact names `claude-opus-5-5` and `claude-opus-5-6` stay exact. The bridge accepts only these two IDs. Other Opus names fail validation rather than falling back to a guessed model.
+
+Workspace jobs use a separate bridge. Until its images and proxies support 5.6, workspace `opus` and exact 5.5 still use 5.5. A workspace request pinned to 5.6 fails before dispatch; it never downgrades or spills into an ordinary think.
 
 The bridge reads these variables:
 
@@ -32,7 +34,9 @@ The bridge reads these variables:
 
 Each bridge process creates a private agent directory containing retry-disabled settings and its `claude-bridge.json`. Each call gets a separate empty working directory. Prompts travel over stdin, never argv. The child receives an allowlisted environment, `RATKING_NAME=off`, disabled bridge debug logging, no extension discovery, only the explicit bridge extension, and no tools, skills or prompt templates. Logs contain counts, exit codes, status and duration, not prompts or stderr text.
 
-The supported efforts are `low`, `medium`, `high`, `xhigh` and `max`. `off` and `minimal` are refused rather than silently remapped. The model declares a 1,000,000-token context and 128,000-token output limit, following [Anthropic's Opus 5.5 overview](https://platform.claude.com/docs/en/models/opus-5-5/overview) and [effort documentation](https://platform.claude.com/docs/en/build-with-claude/effort). The output cap is passed to Claude Code through `CLAUDE_CODE_MAX_OUTPUT_TOKENS`; its live truncation behavior remains a release proof, not a local-test claim.
+Efforts `low`, `medium`, `high` and `xhigh` pass through. The gateway and the bridge each lower `max` to `xhigh`, including requests from older callers. The provider's `plan: "max"` selects a subscription tier, not effort. The bridge refuses `off` and `minimal`.
+
+Both IDs have a 1,000,000-token context and a 128,000-token output ceiling. List prices per million tokens are $4 input, $20 output, $0.20 cache read and $5 cache write. Sources: the Anthropic entries in `@earendil-works/pi-ai` 1.11.0 (`dist/providers/data/anthropic.json`) and [Anthropic's Opus 5.6 overview](https://platform.claude.com/docs/en/models/opus-5-6/overview). The child receives the requested cap via `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. Claude Code can continue a truncated turn internally. If it exhausts its continuations and reports the output ceiling, the bridge returns partial text with `response.incomplete` and reason `max_output_tokens`, not a completed verdict.
 
 ## Deployment boundary
 
@@ -40,6 +44,9 @@ Nothing enables or deploys this service automatically. The celld stack declares 
 
 The bridge unit does not change celld's slice limits. It runs outside `mischief.slice` with its own cap: `MemoryHigh=3.5G`, `MemoryMax=4G` and no swap, shared by up to four Pi and Claude Code children. Start with a same-host loopback listener. The inspected celld fetch implementation delegates outbound HTTP to reqwest without a loopback/private-address filter. This is source evidence only: confirm `/healthz` from the actual deployed isolate before enabling reviews. A deployment on another host needs its own approved private route.
 
-Rollback removes the gateway URL/key and redeploys the worker, then stops the bridge unit. This refuses new Opus plans; it does not silently route them to another model. Inspect in-flight reviews before stopping the bridge.
+Roll out consumers of the new ID before callers:
 
-The release owner runs one fixed-diff `change-review@1` on `opus`, verifies the decoded verdict and exact quote, and checks refusal of an undeclared effort. No model call or deployment is part of the local suite.
+1. Check the host binaries first. The tested combination is Pi 1.11.0, pi-claude-bridge `017214a` and Claude Code 2.1.358. Run Pi with `--no-extensions -e <extension> --list-models claude-opus-5-`. Both exact IDs must appear under `claude-bridge` with 1M context, 128K output and thinking enabled. The service checks these rows at startup. A missing row or a 200K fallback fails startup. Restore the previous compatible binaries if the check fails.
+2. Restart the model bridge while the old Worker still sends 5.5. Check health, then send one short review per exact ID. Check the **returned provider model** in upstream response metadata, not the model's prose. Verify a `max` request reaches the provider as `xhigh` before any upstream effort normalization. Restore the previous bridge if either probe fails.
+3. Deploy the Worker. Run a fixed-diff `change-review@1` on `opus`; verify a decoded verdict, the exact quote and a 5.6 provider response. Resume an exact 5.5 review and check a 5.5 response. Confirm a workspace `opus` job still answers on 5.5. If needed, stop submitting new 5.6 work and finish or park pinned 5.6 runs before reverting the Worker. Keep the dual-ID bridge until no caller needs 5.6.
+4. Only then enable exact 5.6 in clients for ordinary thinks. Preserve exact 5.5 when compiling older plans, and keep workspace 5.6 disabled. Roll back clients first. Removing the bridge URL or key disables both versions; it is not a version rollback.

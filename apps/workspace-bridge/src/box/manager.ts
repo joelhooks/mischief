@@ -681,8 +681,9 @@ export class Boxes extends Context.Service<
               });
 
             if (
-              !(output.exit === 0 && diagnostics.length === 0) &&
-              !unreadableOwnerSubtrees
+              output.stderrTruncated === true ||
+              (!(output.exit === 0 && diagnostics.length === 0) &&
+                !unreadableOwnerSubtrees)
             ) {
               return yield* refusal(
                 `Box ${stage} recovery failed (exit ${output.exit}): ${diagnosticOf(output.stderr)}; continuing could leave a partially transferred tree unreadable. Check the owner chmod and CHOWN-only find helpers, then retry GET /v1/boxes/{id} before copying or deleting it.`,
@@ -1928,6 +1929,7 @@ export class Boxes extends Context.Service<
                     yield* execute({
                       args: [
                         "clone",
+                        "--quiet",
                         "--local",
                         "--no-hardlinks",
                         "--no-checkout",

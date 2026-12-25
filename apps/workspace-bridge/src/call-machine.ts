@@ -7,7 +7,7 @@ import {
   snapshots,
   setupEffect,
 } from "@xstate/effect";
-import { Effect, Option, Stream } from "effect";
+import { Clock, Effect, Option, Stream } from "effect";
 import type { Result } from "effect";
 import { types } from "xstate";
 
@@ -19,17 +19,21 @@ export const DEADLINE_MS = 15 * 60 * 1000;
 
 const execute = createEffectLogic({
   effect: ({ input }) =>
-    Sandbox.use(({ run }) => run(input)).pipe(
-      Effect.timeoutOrElse({
-        duration: DEADLINE_MS,
-        orElse: () =>
-          Effect.fail(
-            refusal(
-              "Workspace call exceeded its 15 minute deadline and was interrupted. Inspect workspace receipts and provider health, then resume the run.",
-              504
-            )
-          ),
-      }),
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) =>
+        Sandbox.use(({ run }) => run(input, now + DEADLINE_MS)).pipe(
+          Effect.timeoutOrElse({
+            duration: DEADLINE_MS,
+            orElse: () =>
+              Effect.fail(
+                refusal(
+                  "Workspace call exceeded its 15 minute deadline and was interrupted. Inspect workspace receipts and provider health, then resume the run.",
+                  504
+                )
+              ),
+          })
+        )
+      ),
       Effect.result
     ),
   schemas: { input: WorkspaceRequestSchema },

@@ -74,7 +74,11 @@ it.effect(
         });
 
         const built = yield* execute;
-        expect(built).toEqual({ exit: 0, stdout: "native-cli-proof\n" });
+        expect(built).toMatchObject({
+          exit: 0,
+          stdout: "native-cli-proof\n",
+          stderr: "",
+        });
         expect(yield* fs.realPath(`${bin}/claude`)).toBe(cli);
         yield* fs.remove(cli);
         const missing = yield* execute;

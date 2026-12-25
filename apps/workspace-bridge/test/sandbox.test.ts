@@ -201,6 +201,7 @@ it.effect(
         );
 
         expect(tooLarge.status).toBe(413);
+        expect(yield* sandbox.prepareFailures).toBe(0);
         expect(yield* Ref.get(starts)).toBe(0);
       }).pipe(
         Effect.provide(Sandbox.layer(image)),

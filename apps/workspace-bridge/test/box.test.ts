@@ -2930,6 +2930,15 @@ it.effect(
           "/usr/bin/find: '/outside': Permission denied\n"
         );
         expect((yield* Effect.flip(boxes.inspect("source"))).status).toBe(503);
+
+        const allowed =
+          "/usr/bin/find: '/box/home/.claude/projects': Permission denied\n";
+
+        yield* fs.writeFileString(
+          `${fixture.root}/recovery-error`,
+          `${allowed.repeat(Math.floor(65_536 / allowed.length)).padEnd(65_536, " ")}unexpected diagnostic\n`
+        );
+        expect((yield* Effect.flip(boxes.inspect("source"))).status).toBe(503);
         yield* fs.remove(`${fixture.root}/recovery-error`);
         yield* boxes.inspect("source");
         yield* fs.writeFileString(`${fixture.root}/outside-box`, "unchanged", {

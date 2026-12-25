@@ -18,9 +18,9 @@ import { Runner } from "../src/runner.js";
 import { Sandbox } from "../src/sandbox.js";
 import { image, request } from "./fixtures.js";
 
-it.effect(
-  "the 15 minute deadline interrupts mirror preparation too, before a container starts",
-  () =>
+it.effect.each(["deadline", "cancellation"])(
+  "mirror preparation stops on %s but only timeout raises an alarm",
+  (reason) =>
     Effect.gen(function* preparation() {
       const fs = yield* FileSystem.FileSystem;
 
@@ -67,19 +67,30 @@ it.effect(
         Layer.provide(runnerLayer)
       );
 
-      const fiber = yield* Effect.forkChild(
-        runCall(request).pipe(Effect.result, Effect.provide(sandbox))
-      );
+      yield* Effect.gen(function* observe() {
+        const service = yield* Sandbox;
 
-      yield* Deferred.await(started);
-      yield* TestClock.adjust(DEADLINE_MS);
-      const result = yield* Fiber.join(fiber);
-      expect(Result.isFailure(result)).toBe(true);
+        const fiber = yield* Effect.forkChild(
+          runCall(request).pipe(Effect.result)
+        );
 
-      if (Result.isFailure(result)) {
-        expect(result.failure.status).toBe(504);
-      }
+        yield* Deferred.await(started);
 
+        if (reason === "cancellation") {
+          yield* Fiber.interrupt(fiber);
+          expect(yield* service.prepareFailures).toBe(0);
+        } else {
+          yield* TestClock.adjust(DEADLINE_MS);
+          const result = yield* Fiber.join(fiber);
+          expect(Result.isFailure(result)).toBe(true);
+
+          if (Result.isFailure(result)) {
+            expect(result.failure.status).toBe(504);
+          }
+
+          expect(yield* service.prepareFailures).toBe(1);
+        }
+      }).pipe(Effect.provide(sandbox));
       expect(yield* Ref.get(stopped)).toBe(true);
       expect(yield* Ref.get(containers)).toBe(0);
     }).pipe(

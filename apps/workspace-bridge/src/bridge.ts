@@ -16,6 +16,7 @@ export const DOWNTIME_END = Date.parse("2026-11-04T16:30:00Z");
 export class Bridge extends Context.Service<
   Bridge,
   {
+    readonly prepareFailures: Effect.Effect<number>;
     readonly inFlight: Effect.Effect<number>;
     readonly run: (
       request: WorkspaceRequest
@@ -64,7 +65,11 @@ export class Bridge extends Context.Service<
         });
       });
 
-      return Bridge.of({ inFlight: Ref.get(inFlight), run });
+      return Bridge.of({
+        prepareFailures: sandbox.prepareFailures,
+        inFlight: Ref.get(inFlight),
+        run,
+      });
     })
   );
 }

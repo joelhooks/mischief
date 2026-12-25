@@ -329,6 +329,68 @@ it.live(
 );
 
 it.live(
+  "a repeated spawn pins its original recipe before validating a newer version",
+  () =>
+    Effect.gen(function* repeatedSpawn() {
+      const world = yield* prepare(60_000, [], undefined, { peons: true });
+      yield* start(world);
+      const name = "pinned-recipe";
+
+      const save = (parent: string) =>
+        post(world, "savePeonTemplate", {
+          name,
+          extends: parent,
+          overrides: { workspace, model: "opus" },
+        });
+
+      expect((yield* save("full")).status).toBe(200);
+      const input = { peonId: "recipe-repeat", template: name };
+      const original = yield* post(world, "spawnPeon", input);
+      expect(original.status).toBe(200);
+      expect(original.body).toMatchObject({
+        resolvedTemplate: { model: "claude-opus-5-6" },
+      });
+      const before = yield* readCalls(world);
+      expect((yield* save("read-only")).status).toBe(200);
+
+      for (const selector of [name, { name, version: 1 }]) {
+        for (const overrides of [
+          {},
+          { model: "opus" },
+          { model: "claude-opus-5-6" },
+        ]) {
+          const replay = yield* post(world, "spawnPeon", {
+            ...input,
+            template: selector,
+            overrides,
+          });
+
+          expect(replay.status, JSON.stringify(replay.body)).toBe(200);
+          expect(replay.body).toEqual(original.body);
+        }
+      }
+
+      for (const changed of [
+        { template: { name, version: 2 } },
+        { template: "full", overrides: { workspace } },
+        { overrides: { model: "sol" } },
+        { overrides: { system: "different" } },
+      ]) {
+        const refused = yield* post(world, "spawnPeon", {
+          ...input,
+          ...changed,
+        });
+
+        expect(refused.status).toBe(422);
+        expect(JSON.stringify(refused.body)).toContain("fresh peonId");
+      }
+
+      expect(yield* readCalls(world)).toEqual(before);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
   "an uncoded spawn 400 settles immediately and leaves the peon destroyable",
   () =>
     Effect.gen(function* refusedSpawn() {

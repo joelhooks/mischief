@@ -10,7 +10,11 @@ import {
   PeonTailNotFound,
   PeonTombstone,
 } from "@mischief/core";
-import type { PeonIndexEntry, tailPeonContract } from "@mischief/core";
+import type {
+  PeonIndexEntry,
+  PeonTemplateRef,
+  tailPeonContract,
+} from "@mischief/core";
 import { Clock, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
@@ -25,6 +29,43 @@ import { PEON_REGISTRY } from "./peon-state.js";
 import { fetchPeonTail } from "./peon-tail.js";
 import type { Env } from "./plan-run-object.js";
 import { SignedTail, signedTailPeon } from "./signed-tail.js";
+
+const spawnReference = (
+  owner: string,
+  requested: typeof PeonTemplateRef.Type,
+  existing: typeof PeonIndexEntry.Type | null
+) => {
+  if (existing === null) {
+    return Effect.succeed(requested);
+  }
+
+  if (
+    existing.owner !== owner ||
+    existing.creationKey !== `spawn/${existing.peonId}`
+  ) {
+    return Effect.fail(
+      new PeonRefused({
+        reason:
+          "This peon ID is already reserved. Call spawnPeon with a fresh peonId.",
+      })
+    );
+  }
+
+  const original = existing.template;
+
+  if (
+    requested.name !== original.name ||
+    (requested.version !== undefined && requested.version !== original.version)
+  ) {
+    return Effect.fail(
+      new PeonRefused({
+        reason: `Peon ${existing.peonId} was spawned from ${original.name}@${original.version}, not the requested template. Retry spawnPeon with the original recipe or a fresh peonId.`,
+      })
+    );
+  }
+
+  return Effect.succeed(original);
+};
 
 const peonCommandRpc = (operation: () => ReturnType<Peon["command"]>) =>
   peonRpc(operation).pipe(
@@ -202,19 +243,41 @@ export const peonServices = (env: Env, owner: string): Peons["Service"] => {
       peonRpc(async () => await registry().save(input)),
     spawnPeon: (input) =>
       Effect.gen(function* spawn() {
-        const version = yield* peonRpc(
-          async () =>
-            await registry().resolve(peonTemplateReference(input.template))
-        );
-
-        const template = yield* mergePeonTemplate(
-          version.template,
-          input.overrides ?? {}
-        );
-
-        yield* assertPeonSpawnable(template);
-
         const peonId = input.peonId ?? (yield* freshId);
+        const requested = peonTemplateReference(input.template);
+
+        const previous =
+          input.peonId === undefined
+            ? null
+            : yield* peonRpc(async () => await registry().lookup(peonId));
+
+        const resolve = Effect.fnUntraced(function* resolveSpawn(
+          existing: typeof PeonIndexEntry.Type | null
+        ) {
+          const ref = yield* spawnReference(owner, requested, existing);
+
+          const version = yield* peonRpc(
+            async () => await registry().resolve(ref)
+          );
+
+          const template = yield* mergePeonTemplate(
+            version.template,
+            input.overrides ?? {}
+          ).pipe(
+            Effect.tap(assertPeonSpawnable),
+            Effect.mapError((error) =>
+              existing === null
+                ? error
+                : new PeonRefused({
+                    reason: `${error.reason} Retry the original spawn or use a fresh peonId for changed settings.`,
+                  })
+            )
+          );
+
+          return { version, template };
+        });
+
+        const { version, template } = yield* resolve(previous);
 
         const now = yield* Clock.currentTimeMillis;
 
@@ -227,11 +290,22 @@ export const peonServices = (env: Env, owner: string): Peons["Service"] => {
           updatedAt: now,
         };
 
-        yield* peonRpc(async () => await registry().claim(entry));
+        const claimed = yield* peonRpc(
+          async () => await registry().claim(entry)
+        );
+
+        const pinned =
+          claimed.template.name === version.name &&
+          claimed.template.version === version.version
+            ? template
+            : (yield* resolve(claimed)).template;
 
         return yield* peonRpc(
           async () =>
-            await env.PEON.getByName(peonId).initialize(entry, template)
+            await env.PEON.getByName(peonId).initialize(
+              { ...entry, template: claimed.template },
+              pinned
+            )
         );
       }),
     suspendPeon: (input) => command("suspend", input),

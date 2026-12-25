@@ -13,7 +13,7 @@ import type {
   PeonReport,
   PeonTurn,
 } from "@mischief/core";
-import { Clock, Console, Effect, Schema } from "effect";
+import { Clock, Console, Effect, Equal, Schema, Struct } from "effect";
 
 import { isBoxLinkFault } from "./box-link.js";
 import type { BoxLinkFault } from "./box-link.js";
@@ -236,7 +236,22 @@ const freezeSpawnModel = (template: typeof PeonTemplate.Type) =>
     ? { ...template, model: "claude-opus-5-6" }
     : template;
 
-const sameTemplate = Schema.toEquivalence(PeonTemplate);
+const changedSpawnFields = (
+  stored: typeof PeonTemplate.Type,
+  requested: typeof PeonTemplate.Type
+) => {
+  if (stored.model === "opus") {
+    return requested.model === "opus" || requested.model === "claude-opus-5-5"
+      ? []
+      : ["model"];
+  }
+
+  const retry = freezeSpawnModel(requested);
+
+  return Struct.keys(PeonTemplate.fields).filter(
+    (field) => !Equal.equals(stored[field], retry[field])
+  );
+};
 
 const acknowledgedStates = {
   destroy: "destroyed",
@@ -1118,6 +1133,19 @@ export const peonHost = ({
           );
         }
 
+        if (!cloned) {
+          const changed = changedSpawnFields(
+            existing.report.resolvedTemplate,
+            template
+          );
+
+          if (changed.length > 0) {
+            return yield* failure(
+              `Peon ${entry.peonId} already recorded different spawn input for ${changed.join(", ")}. Retry with the original template and overrides, or call spawnPeon with a fresh peonId.`
+            );
+          }
+        }
+
         const requestId = `spawn/${entry.peonId}`;
         const receipt = yield* storage.receipt(requestId);
 
@@ -1130,24 +1158,13 @@ export const peonHost = ({
         }
 
         if (existing.pending === null) {
-          const { state, resolvedTemplate } = existing.report;
+          const { state } = existing.report;
 
           if (
             (state === "spawned" || state === "suspended") &&
             receipt !== undefined &&
             "retryable" in receipt
           ) {
-            const retryTemplate =
-              resolvedTemplate.model === "opus"
-                ? template
-                : freezeSpawnModel(template);
-
-            if (!sameTemplate(retryTemplate, resolvedTemplate)) {
-              return yield* failure(
-                `Peon ${entry.peonId} already recorded different spawn input. Retry with the original template and overrides, or call spawnPeon with a fresh peonId.`
-              );
-            }
-
             return yield* begin(
               "spawn",
               requestId,

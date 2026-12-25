@@ -5,6 +5,11 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 if (process.argv.includes("--list-models")) {
+  if (process.argv.includes("/slow.ts")) {
+    const { setTimeout: delay } = await import("node:timers/promises");
+    await delay(4500);
+  }
+
   if (process.argv.includes("/empty.ts")) {
     process.stdout.write('No models matching "claude-opus-5-"\n');
     process.exit(0);

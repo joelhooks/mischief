@@ -1,10 +1,25 @@
 #!/usr/bin/env node
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- This process fixture records the actual child stdin and empty working directory.
-import { readFileSync, readdirSync } from "node:fs";
+import { writeFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- This process fixture reads the child-specific settings path.
 import path from "node:path";
 
+const userSettings = path.join(
+  process.env.HOME ?? "",
+  ".claude",
+  "settings.json"
+);
+
 if (process.argv.includes("--list-models")) {
+  if (process.argv.includes("/isolated.ts") && existsSync(userSettings)) {
+    process.exit(17);
+  }
+
+  if (process.argv.includes("/slow.ts")) {
+    const { setTimeout: delay } = await import("node:timers/promises");
+    await delay(4500);
+  }
+
   if (process.argv.includes("/empty.ts")) {
     process.stdout.write('No models matching "claude-opus-5-"\n');
     process.exit(0);
@@ -30,7 +45,11 @@ if (process.argv.includes("--list-models")) {
   process.exit(0);
 }
 
-if (process.argv.includes("/unloaded.ts")) {
+if (
+  process.argv.includes("/unloaded.ts") ||
+  (process.argv.includes("/partial.ts") &&
+    process.argv.includes("claude-bridge/claude-opus-5-6"))
+) {
   process.stderr.write(
     'Error: Model "claude-bridge/claude-opus-5-6" not found. Use --list-models to see available models.\nWarning: No models available.\n'
   );
@@ -45,12 +64,26 @@ const agentDir = Schema.decodeUnknownSync(Schema.String)(
   process.env.PI_CODING_AGENT_DIR
 );
 
+const home = Schema.decodeUnknownSync(Schema.String)(process.env.HOME);
+
+const marker = path.join(home, "review-fixture");
+
+const resumed = process.argv.includes("/restart.ts") && existsSync(marker);
+
+if (process.argv.includes("/restart.ts") && !resumed) {
+  writeFileSync(marker, "saved review", { flag: "wx" });
+}
+
 const text = JSON.stringify({
+  resumed,
   agentDir,
   args: process.argv.slice(2),
   cwd: process.cwd(),
   debug: process.env.CLAUDE_BRIDGE_DEBUG,
   files: readdirSync(process.cwd()),
+  home: process.env.HOME,
+  hasUserSettings: existsSync(userSettings),
+  proxy: process.env.ANTHROPIC_BASE_URL ?? null,
   inheritedOwner: process.env.MUSTER_OWNER_NAME ?? null,
   input,
   maxTokens: process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS,

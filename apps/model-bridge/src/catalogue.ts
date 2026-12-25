@@ -1,4 +1,4 @@
-import { Deferred, Effect, Ref, Result } from "effect";
+import { Clock, Deferred, Effect, Ref, Result } from "effect";
 
 import { BridgeFailure } from "./bridge-failure.js";
 import { OpusModel } from "./protocol.js";
@@ -18,7 +18,12 @@ const missing = (id: Id) =>
     400
   );
 
-export type Health = Readonly<Record<Id, BridgeFailure | null>>;
+type Models = Readonly<Record<Id, BridgeFailure | null>>;
+
+export interface Health {
+  readonly models: Models;
+  readonly lastCheckAgeSeconds: number | null;
+}
 
 const listedModels = (stdout: string) => {
   const rows = stdout
@@ -57,12 +62,34 @@ export const monitorCatalogue = Effect.fn("PiProcess.monitorCatalogue")(
       "Waiting for the first Pi catalogue check."
     );
 
-    const state = yield* Ref.make<Health>({
+    const state = yield* Ref.make<Models>({
       "claude-opus-5-5": pending,
       "claude-opus-5-6": pending,
     });
 
     const failures = yield* Ref.make(0);
+    const lastCheck = yield* Ref.make<number | null>(null);
+
+    const stale = catalogueFailure(
+      "The last Pi catalogue check finished over 10 minutes ago. Restart the bridge if checks have stopped."
+    );
+
+    const health = Effect.gen(function* readHealth() {
+      const finished = yield* Ref.get(lastCheck);
+
+      const age =
+        finished === null
+          ? null
+          : Math.max(0, (yield* Clock.currentTimeMillis) - finished);
+
+      return {
+        lastCheckAgeSeconds: age === null ? null : Math.floor(age / 1000),
+        models:
+          age !== null && age > 600_000
+            ? { "claude-opus-5-5": stale, "claude-opus-5-6": stale }
+            : yield* Ref.get(state),
+      };
+    });
 
     const update = (id: Id, issue: BridgeFailure | null, transient = false) =>
       Ref.modify(state, (prior) => {
@@ -89,7 +116,8 @@ export const monitorCatalogue = Effect.fn("PiProcess.monitorCatalogue")(
                 status: issue.status,
                 reason: issue.message,
               });
-        })
+        }),
+        Effect.catchDefect(() => Effect.void)
       );
 
     const check = (initial: boolean) =>
@@ -119,6 +147,8 @@ export const monitorCatalogue = Effect.fn("PiProcess.monitorCatalogue")(
             yield* update(id, result.success.includes(id) ? null : missing(id));
           }
         }
+
+        yield* Ref.set(lastCheck, yield* Clock.currentTimeMillis);
       });
 
     const first = yield* Deferred.make<boolean>();
@@ -134,11 +164,9 @@ export const monitorCatalogue = Effect.fn("PiProcess.monitorCatalogue")(
     yield* Deferred.await(first).pipe(Effect.timeoutOption("2 seconds"));
 
     return {
-      models: Ref.get(state),
+      health,
       admit: (id: Id) =>
-        Ref.get(state).pipe(
-          Effect.flatMap((models) => models[id] ?? Effect.void)
-        ),
+        health.pipe(Effect.flatMap(({ models }) => models[id] ?? Effect.void)),
       refuseCustom: (id: Id, stderr: string) =>
         stderr.includes(
           `Model "${id}" not found for provider "claude-bridge". Using custom model id.`

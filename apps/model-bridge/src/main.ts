@@ -1,15 +1,7 @@
-import {
-  NodeHttpServer,
-  NodeRuntime,
-  NodeServices,
-} from "@effect/platform-node";
+import { NodeRuntime } from "@effect/platform-node";
 import { Config, Effect, Layer, Redacted } from "effect";
-import { HttpRouter } from "effect/http";
 
-import { Bridge } from "./bridge.js";
-import { bridgeRoutes } from "./http.js";
-import { PiProcess } from "./pi-process.js";
-import { createServer } from "./server.js";
+import { bridgeServer } from "./bridge-server.js";
 
 const program = Effect.gen(function* serveBridge() {
   const key = yield* Config.Redacted("MISCHIEF_OPUS_BRIDGE_KEY");
@@ -29,6 +21,9 @@ const program = Effect.gen(function* serveBridge() {
     cliproxyKey,
     cliproxyUrl: yield* Config.String("MISCHIEF_OPUS_CLIPROXY_URL"),
     extension: yield* Config.String("MISCHIEF_OPUS_EXTENSION"),
+    home: yield* Config.String("MISCHIEF_OPUS_HOME").pipe(
+      Config.withDefault("")
+    ),
     pi: yield* Config.String("MISCHIEF_OPUS_PI_BIN"),
   };
 
@@ -40,18 +35,7 @@ const program = Effect.gen(function* serveBridge() {
     Config.withDefault(28_010)
   );
 
-  const services = Bridge.layer.pipe(Layer.provide(PiProcess.layer(config)));
-
-  return yield* Layer.launch(
-    HttpRouter.serve(bridgeRoutes(key), {
-      disableListenLog: true,
-      disableLogger: true,
-    }).pipe(
-      Layer.provide(services),
-      Layer.provide(NodeHttpServer.layer(createServer, { host, port })),
-      Layer.provide(NodeServices.layer)
-    )
-  );
+  return yield* Layer.launch(bridgeServer(config, key, host, port));
 });
 
 NodeRuntime.runMain(program);

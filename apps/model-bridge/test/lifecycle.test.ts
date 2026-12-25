@@ -26,9 +26,9 @@ it.effect.prop(
       const admitted = Math.min(4, width);
 
       const process = PiProcess.of({
-        models: Effect.succeed({
-          "claude-opus-5-5": null,
-          "claude-opus-5-6": null,
+        health: Effect.succeed({
+          lastCheckAgeSeconds: 0,
+          models: { "claude-opus-5-5": null, "claude-opus-5-6": null },
         }),
         run: () =>
           Effect.acquireUseRelease(
@@ -103,9 +103,9 @@ it.effect(
           Effect.provideService(
             PiProcess,
             PiProcess.of({
-              models: Effect.succeed({
-                "claude-opus-5-5": null,
-                "claude-opus-5-6": null,
+              health: Effect.succeed({
+                lastCheckAgeSeconds: 0,
+                models: { "claude-opus-5-5": null, "claude-opus-5-6": null },
               }),
               run: () =>
                 Effect.acquireUseRelease(
@@ -143,9 +143,9 @@ it.effect(
       const active = yield* Ref.make(0);
 
       const process = PiProcess.of({
-        models: Effect.succeed({
-          "claude-opus-5-5": null,
-          "claude-opus-5-6": null,
+        health: Effect.succeed({
+          lastCheckAgeSeconds: 0,
+          models: { "claude-opus-5-5": null, "claude-opus-5-6": null },
         }),
         run: () =>
           Effect.acquireUseRelease(

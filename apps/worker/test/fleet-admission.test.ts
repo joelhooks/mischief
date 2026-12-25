@@ -2206,6 +2206,50 @@ it.live(
   30_000
 );
 
+it.live(
+  "the listed scan never runs on a directory caller's submission",
+  () =>
+    Effect.gen(function* listedOnly() {
+      const caller = yield* freshCaller("example.scanned-once.pi");
+      const mail = yield* mailboxFixture([caller]);
+      const bundle = yield* fixtureBundle("listed-throw-worker.ts");
+
+      const world = yield* prepare(30_000, [], undefined, {
+        bundle,
+        fleetAdmission: "on",
+        listedScan: "log",
+        watchMail: mail,
+      });
+
+      const logs: string[] = [];
+      yield* start(world, logs);
+
+      const input = { plan: questionPlan, runId: "scanned-once" };
+
+      expect(
+        (yield* postStored(world, "submitPlan", input, caller)).status
+      ).toBe(200);
+      expect((yield* postStored(world, "submitPlan", input)).status).toBe(200);
+
+      const lines = yield* Effect.sync(() =>
+        logs
+          .join("")
+          .split("\n")
+          .filter((line) => line.includes("Listed submission scan"))
+      ).pipe(
+        Effect.repeat({
+          schedule: Schedule.spaced("10 millis"),
+          while: (found) => !found.some((line) => line.includes('"driver"')),
+        }),
+        Effect.timeout("10 seconds")
+      );
+
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('"outcome":"failed"');
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
 it.live.each(["off", "log"] as const)(
   "directory mutation refuses Rat King credential matches before writing, while static callers are unchanged (listed scan %s)",
   (listedScan) =>

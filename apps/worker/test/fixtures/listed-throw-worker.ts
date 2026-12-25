@@ -3,6 +3,7 @@ import { workerHandler } from "../../src/worker-handler.js";
 export {
   CallerThinks,
   DeskWaker,
+  FleetDirectory,
   PlanRun,
   Postbox,
   Schedule,

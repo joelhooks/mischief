@@ -1,0 +1,51 @@
+# Workspace image change: Pi 1.11.0 and Opus 5.6
+
+## Build and verify before switching traffic
+
+Run from the repository root on the image builder. Supply `NODE_IMAGE` (Debian glibc Node 24 with npm and tar) and `PI_IMAGE` (the read-only base rebuilt with stock `@earendil-works/pi-coding-agent@1.11.0` and the binaries in the root workspace Dockerfile) as immutable `name@sha256:…` references. `BRIDGE_REPO` is a local checkout of pi-claude-bridge. Use a new empty `STAGE` and a separate absolute `PROOF` directory. These are build instructions, not image receipts.
+
+```bash
+set -euo pipefail
+w=apps/workspace-bridge
+rev=54432754ca2054159f5f464892c596415dedbe6a
+mkdir "$STAGE" "$PROOF"
+git -C "$BRIDGE_REPO" archive "$rev" package.json package-lock.json src | tar -x -C "$STAGE"
+printf '%s\n' "$rev" > "$STAGE/COMMIT"
+docker build -f "$w/image/bridge.Dockerfile" --build-arg NODE_IMAGE="$NODE_IMAGE" -t mischief-claude-bridge:5443275-358 "$STAGE"
+```
+
+Record the resulting digest through the approved image workflow. Set `CLAUDE_BRIDGE_IMAGE` to that immutable reference. The stage uses the extension’s own lockfile, SDK 0.3.321 and the separately checksummed native `@anthropic-ai/claude-code-linux-{x64,arm64}@2.1.358`. The SDK’s bundled executable is not the selected CLI. Both final images check the executable hash and SDK version again.
+
+```bash
+docker build --build-arg PI_IMAGE="$PI_IMAGE" --build-arg CLAUDE_BRIDGE_IMAGE="$CLAUDE_BRIDGE_IMAGE" -t mischief-peon:pi111 "$w"
+docker build -f "$w/image/full/Dockerfile" --build-arg NODE_IMAGE="$NODE_IMAGE" --build-arg PI_VERSION=1.11.0 --build-arg CLAUDE_BRIDGE_IMAGE="$CLAUDE_BRIDGE_IMAGE" -t mischief-peon-full:pi111 .
+pnpm --filter @mischief/worker exec esbuild ../workspace-bridge/test/verify-image.ts --bundle --platform=node --format=esm --outfile="$PROOF/verify-image.mjs"
+verify() {
+  docker run --rm --network none --read-only --cap-drop ALL --user 65534:65534 \
+    --tmpfs /tmp:size=256m --workdir /work --entrypoint node \
+    -e HOME=/tmp -e PI_OFFLINE=1 -e DISABLE_AUTOUPDATER=1 -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+    -v "$PROOF/verify-image.mjs:/verify-image.mjs:ro" "$1" /verify-image.mjs "$2"
+}
+verify mischief-peon:pi111 readonly
+verify mischief-peon-full:pi111 full
+```
+
+Rebuild any derived browser image against the new full digest and repeat `verify` in full mode. Record all digests. The script uses a loopback stand-in, temporary copies of baked settings and fresh homes. It checks Sol first, then both exact Opus IDs, catalogue limits, wire effort, tool exposure and JSON completion. It does not run the real entrypoint or restore existing sessions. Prove those separately with the real manager and confinement checks, including read-only checkout, shell and browser tools, full-box writes, clone/restore, cleanup, memory and tmpfs headroom. A failure here means keep the previous image.
+
+## Evidence and differences
+
+- Stock Pi 0.86.1 and 1.11.0 on Linux x64, with fresh homes and only loopback available, sent Sol to `/v1/responses` at low, medium, high, xhigh and max. A synthetic `ls` call returned a function result on the next turn and both runs ended at `agent_settled`. The tools remained read, grep, find, ls and bash. Model identity text, glob descriptions, cache keys, transport versions and body sizes differ. Do not assume a cache hit across the change.
+- In pi-ai 1.11.0 `dist/api/openai-responses.js`, the session header is `session-id` instead of `session_id`. Replaying both Sol tool turns through the previous proxy failed on that header. The new proxy accepted both versions. The old proxy accepted both 5.5 captures but rejected 5.6 and would not start with the expanded list.
+- Read-only Pi runs with `--no-extensions`; only Opus adds `-e /opt/claude-bridge/src/index.ts`. Full Pi loads `/opt/claude-bridge` through the baked settings package. Both use `/usr/local/bin/claude`. `plan: max` is the subscription setting, not effort. A custom-model warning is a failed rollout check. Claude Code 2.1.358 sent the same beta list for both IDs, five read-only MCP tools and the deferred placeholder. Both sent 128000 and preserved high and xhigh. Check before any upstream effort rewrite.
+- Pi 1.11.0 `dist/main.js`, `utils/version-check.js`, `utils/tools-manager.js` and `core/package-manager.js` use offline mode. Keep version checks, auto-update and telemetry disabled. Local traces showed settings locks, auth and model storage, and a Node compile cache; no external connections were needed. Keep agent files, Claude state and temporary output off the checkout. Check actual image writes and egress during the confined proof; disabling telemetry is not a firewall.
+- Limits and per-million prices for both IDs: 1M context, 128K output, $4 input, $20 output, $0.20 cache read and $5 cache write, from `@earendil-works/pi-ai@1.11.0` `dist/providers/data/anthropic.json`. Use the provider response and proxy receipt for live identity and spend, not model prose.
+
+## Switch order and recovery
+
+**Do not merge the Worker switch (packet B) until step 3 is complete.** Any Worker release from main, even an unrelated one, would otherwise start sending workspace `opus` jobs to 5.6 before the boxes can serve them. Packet A changes only the workspace bridge, proxies, image recipes and their checks. Keep the existing Worker through the image rollout.
+
+1. Save both proxy environments and current image references. Install both new proxies with the legacy model sets. Check Sol and exact 5.5 from old images. If either fails, restore the old proxy before changing env or images.
+2. Add `claude-opus-5-6` to both `MISCHIEF_PEON_MODELS` and `MISCHIEF_PEON_FULL_MODELS`, keeping `gpt-6.1-sol` and `claude-opus-5-5` exactly once. Restart and check the two old models again plus exact 5.6 against a stand-in. Restore the old lists if needed. Never give an old proxy the expanded set.
+3. Switch new boxes to the verified digests, keep existing boxes and sessions intact. Check Sol, then 5.5, then 5.6 through each proxy. Verify tools and response model, output cap, effort and spend. Switch back to previous digests on failure. Keep the compatible proxies until all new images have drained, including Sol-only boxes.
+4. Switch the workspace bridge, then the Worker. The previous bridge refuses exact 5.6; an old image can fall back to a custom ID. Neither is an acceptable pairing for new 5.6 work. Check that a frozen 5.5 review stays on 5.5 and a new `opus` checkout uses 5.6. On failure stop new 5.6 submissions and restore the preceding Worker first. Keep compatible dependencies for already frozen jobs; never relabel them.
+5. Only then change Peons submission and cost reporting. Preserve exact and qualified 5.5, freeze new aliases at submission, and price both IDs. Long-lived `spawnPeon` has separate compatibility rules; do not infer support from a workspace think.

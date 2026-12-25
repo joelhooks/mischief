@@ -38,12 +38,15 @@ it.effect(
 
         const bridge = `${root}/bridge`;
         const bin = `${root}/bin`;
-        const cli = `${bridge}/node_modules/@anthropic-ai/claude-agent-sdk-linux-${arch}/claude`;
+        const cli = `${bridge}/native/linux-${arch}/claude`;
         yield* fs.makeDirectory(cli.slice(0, cli.lastIndexOf("/")), {
           recursive: true,
         });
         yield* fs.makeDirectory(bin);
-        yield* fs.writeFileString(`${bridge}/COMMIT`, `${sha}\n`);
+        yield* fs.writeFileString(
+          `${bridge}/COMMIT`,
+          "54432754ca2054159f5f464892c596415dedbe6a\n"
+        );
         yield* fs.writeFileString(
           `${bin}/uname`,
           `#!/bin/sh\nprintf '%s\\n' '${machine}'\n`,
@@ -129,7 +132,20 @@ it.effect(
         .map((line) => line.trim().split(/\s+/u))
         .filter(([instruction]) => instruction === "COPY");
 
-      expect(copies).toContainEqual(["COPY", "image/", "/opt/peon/"]);
+      for (const asset of [
+        "models.json",
+        "settings.json",
+        "entrypoint.sh",
+        "claude-bridge.json",
+      ]) {
+        expect(
+          copies.some(
+            (copy) =>
+              copy.at(-1) === "/opt/peon/" && copy.includes(`image/${asset}`)
+          )
+        ).toBe(true);
+      }
+
       expect(recipe).toContain(
         "chmod 0444 /opt/peon/models.json /opt/peon/settings.json"
       );

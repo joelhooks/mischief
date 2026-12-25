@@ -62341,18 +62341,18 @@ var Drive = class extends Context18.Service()("@mischief/core/Drive") {
 };
 
 // ../../packages/core/dist/runs/fingerprint.js
-import { Effect as Effect22, Option as Option11, Schema as Schema44 } from "effect";
+import { Array as Arr, Effect as Effect22, Option as Option11, Predicate, Schema as Schema44 } from "effect";
 import * as Digest from "effect/crypto/Digest";
 import { Hex } from "effect/encoding";
 var canonical = (value) => {
-  if (Schema44.is(Schema44.Array(Schema44.Json))(value)) {
+  if (Arr.isArray(value)) {
     return `[${value.map((item) => canonical(item)).join(",")}]`;
   }
-  if (Schema44.is(Schema44.Record(Schema44.String, Schema44.Json))(value)) {
-    const fields = Object.entries(value).toSorted(([left], [right]) => left < right ? -1 : 1).map(([name, field]) => `${JSON.stringify(name)}:${canonical(field)}`);
-    return `{${fields.join(",")}}`;
+  if (Predicate.isNull(value) || Predicate.isString(value) || Predicate.isNumber(value) || Predicate.isBoolean(value)) {
+    return JSON.stringify(value);
   }
-  return JSON.stringify(value);
+  const fields = Object.entries(value).toSorted(([left], [right]) => left < right ? -1 : 1).map(([name, field]) => `${JSON.stringify(name)}:${canonical(field)}`);
+  return `{${fields.join(",")}}`;
 };
 var fingerprintOf = (crypto2, value) => Effect22.gen(function* fingerprint() {
   const digest = yield* crypto2.digest(Digest.sha256, new TextEncoder().encode(canonical(value)));
@@ -62557,7 +62557,7 @@ var withheldOutage = (outage) => new ProviderUnavailable({
 var withheldThink = (key) => (failure6) => Schema49.is(ProviderUnavailable)(failure6) ? withheldOutage(failure6) : withheldFailure(key, "model", "")(failure6);
 
 // ../../packages/core/dist/runs/completions.js
-import { Effect as Effect28, Option as Option12, Predicate, Schema as Schema51 } from "effect";
+import { Effect as Effect28, Option as Option12, Predicate as Predicate2, Schema as Schema51 } from "effect";
 
 // ../../packages/core/dist/runs/completion-lost.js
 import { Schema as Schema50 } from "effect";
@@ -62569,13 +62569,13 @@ var CompletionLost = class extends Schema50.TaggedError()("CompletionLost", { ke
 
 // ../../packages/core/dist/runs/completions.js
 var remember = (keys, key, entry3) => {
-  if (Predicate.isObject(entry3)) {
+  if (Predicate2.isObject(entry3)) {
     keys.set(entry3, key);
   }
 };
 var storedEvent = (keys) => (event) => {
   const { output, ...rest } = event;
-  const at = Predicate.isObject(output) ? keys.get(output) : void 0;
+  const at = Predicate2.isObject(output) ? keys.get(output) : void 0;
   return at === void 0 ? structuredClone(event) : { ...structuredClone(rest), outputAt: at };
 };
 var liveEvent = (runId2, journal, keys) => (event) => {
@@ -62631,7 +62631,7 @@ var withoutDoneOutputs = (persisted) => Option12.match(decodeChildren(persisted)
 });
 
 // ../../packages/core/dist/runs/execution.js
-import { Effect as Effect29, Option as Option14, Predicate as Predicate2, Schema as Schema53 } from "effect";
+import { Effect as Effect29, Option as Option14, Predicate as Predicate3, Schema as Schema53 } from "effect";
 
 // ../../packages/core/dist/runs/restore-snapshot.js
 import { Option as Option13, Schema as Schema52 } from "effect";
@@ -62666,7 +62666,7 @@ var typed = (step) => {
   const snapshot = step[0];
   return { effects: step[1], snapshot };
 };
-var leaves = (value, prefix = []) => Predicate2.isString(value) ? [[...prefix, value]] : Object.entries(value).flatMap(([key, child]) => leaves(child, [...prefix, key]));
+var leaves = (value, prefix = []) => Predicate3.isString(value) ? [[...prefix, value]] : Object.entries(value).flatMap(([key, child]) => leaves(child, [...prefix, key]));
 var describeValue = (value) => leaves(value).map((path2) => path2.join(".")).toSorted().join(" | ");
 var openExecution = (compiled, sources, adapter, opening) => {
   const machine = hydratePlan(compiled, sources);
@@ -64338,7 +64338,7 @@ var shadowJudge = Layer15.succeed(Judge, Judge.of({
 import { Clock as Clock4, Duration as Duration3, Effect as Effect37, Option as Option21, Result as Result8, Schema as Schema64 } from "effect";
 
 // ../../packages/core/dist/schedules/decide.js
-import { Cron, Data as Data8, Predicate as Predicate3, Result as Result7 } from "effect";
+import { Cron, Data as Data8, Predicate as Predicate4, Result as Result7 } from "effect";
 
 // ../../packages/core/dist/schedules/schema.js
 import { Effect as Effect36, Schema as Schema61 } from "effect";
@@ -64445,7 +64445,7 @@ var CONFIRM_MS = 6e4;
 var previous = Data8.taggedEnum();
 var parseCron = (expression) => Cron.parse(expression, "UTC");
 var slotAfter = (cadence, anchor, after2) => {
-  if (Predicate3.isTagged(cadence, "every")) {
+  if (Predicate4.isTagged(cadence, "every")) {
     return anchor + (Math.floor((after2 - anchor) / cadence.ms) + 1) * cadence.ms;
   }
   return Result7.match(parseCron(cadence.expression), {
@@ -64453,7 +64453,7 @@ var slotAfter = (cadence, anchor, after2) => {
     onSuccess: (cron) => Cron.next(cron, after2).getTime()
   });
 };
-var firstSlot = (cadence, createdAt) => Predicate3.isTagged(cadence, "every") ? createdAt : slotAfter(cadence, createdAt, createdAt);
+var firstSlot = (cadence, createdAt) => Predicate4.isTagged(cadence, "every") ? createdAt : slotAfter(cadence, createdAt, createdAt);
 var alarmFor = (state3) => {
   if (state3.ended !== null) {
     return null;
@@ -64561,7 +64561,7 @@ var limited = (state3, now, seen) => {
   if (state3.endsAt !== null && now >= state3.endsAt) {
     return end(state3, now, "timeout", `reached its timeout after ${String(state3.wakeCount)} wakes`);
   }
-  if (Predicate3.isTagged(seen, "Reported") && Object.hasOwn(seen.report.docs, DONE_DOC)) {
+  if (Predicate4.isTagged(seen, "Reported") && Object.hasOwn(seen.report.docs, DONE_DOC)) {
     return end(state3, now, "done", `${named(state3)} wrote the "${DONE_DOC}" doc`);
   }
   if (state3.maxWakes !== null && state3.wakeCount >= state3.maxWakes) {
@@ -64574,7 +64574,7 @@ var decide = (state3, now, seen) => {
   if (state3.ended !== null) {
     return stay(state3);
   }
-  if (Predicate3.isTagged(seen, "Missing") && last !== void 0) {
+  if (Predicate4.isTagged(seen, "Missing") && last !== void 0) {
     return {
       abort: state3.aborting,
       alarmAt: confirming(state3, now),
@@ -65268,7 +65268,7 @@ var gatewayThinkerOptions = (storageFor, { apiKey, baseUrl, deepseekGo, fetch: f
 };
 
 // ../../packages/thinking/dist/jev.js
-import { Effect as Effect38, Layer as Layer16, Predicate as Predicate4, Redacted as Redacted2, Schedule, Schema as Schema68 } from "effect";
+import { Effect as Effect38, Layer as Layer16, Predicate as Predicate5, Redacted as Redacted2, Schedule, Schema as Schema68 } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 var JEV_URL = "https://api.typesafe.ai/v1/systemone";
 var JEV_MODEL = "jev-latest";
@@ -65360,7 +65360,7 @@ var jevJudge = ({ apiKey, patience = JEV_PATIENCE, retryBase = "500 millis", url
       return client.execute(request2).pipe(Effect38.timeout(patience), Effect38.mapError(() => unavailable3("timeout", null)), Effect38.flatMap((response) => RETRYABLE.has(response.status) ? Effect38.fail(new Busy({ status: response.status })) : Effect38.succeed(response)), Effect38.retry({
         schedule: Schedule.exponential(retryBase),
         times: 4,
-        while: Predicate4.isTagged("Busy")
+        while: Predicate5.isTagged("Busy")
       }), Effect38.catchTag("Busy", ({ status }) => Effect38.fail(unavailable3("busy", status))), Effect38.flatMap((response) => response.status === 200 ? response.json.pipe(Effect38.mapError(() => failed3("TypeSafe's answer was not JSON. Resume the run"))) : Effect38.fail(refusal3(response.status))), Effect38.flatMap((body) => Schema68.decodeUnknownEffect(Evaluation)(body).pipe(Effect38.mapError(() => failed3("TypeSafe's answer did not hold one Choice or Noul. Resume the run; if it repeats, the API has changed")))), Effect38.flatMap(({ answers, usage }) => {
         const problem = answerProblem(answers.decision, options2);
         return problem === void 0 ? Effect38.succeed({
@@ -79057,7 +79057,7 @@ import * as Base64Url2 from "effect/encoding/Base64Url";
 import { Clock as Clock52, Context as Context112, Effect as Effect282, Layer as Layer52, Option as Option42, Schema as Schema472 } from "effect";
 import { Effect as Effect182, Schema as Schema372 } from "effect";
 import { Schema as Schema342 } from "effect";
-import { Predicate as Predicate5, Schema as Schema352 } from "effect";
+import { Predicate as Predicate6, Schema as Schema352 } from "effect";
 import { HttpClientError } from "effect/http";
 import { Schema as Schema362 } from "effect";
 import { Context as Context82, Effect as Effect192, Layer as Layer32, Schema as Schema392 } from "effect";
@@ -79123,7 +79123,7 @@ import { Effect as Effect332, Schema as Schema552 } from "effect";
 import { Schema as Schema542 } from "effect";
 import { Effect as Effect342, Schema as Schema562 } from "effect";
 import { Effect as Effect352, Schema as Schema572 } from "effect";
-import { Array as Arr, Schema as Schema592 } from "effect";
+import { Array as Arr2, Schema as Schema592 } from "effect";
 import { Schema as Schema582 } from "effect";
 import { Effect as Effect362, Option as Option62, Schema as Schema602 } from "effect";
 var Cid = Schema78.declare(
@@ -82336,7 +82336,7 @@ var MailboxClientError = class extends Schema352.TaggedError()(
   }
 ) {
 };
-var connectionFailure = (failure32) => HttpClientError.isHttpClientError(failure32) && Predicate5.isTagged(failure32.reason, "TransportError") || Predicate5.isTagged(failure32, "TimeoutError");
+var connectionFailure = (failure32) => HttpClientError.isHttpClientError(failure32) && Predicate6.isTagged(failure32.reason, "TransportError") || Predicate6.isTagged(failure32, "TimeoutError");
 var clientError = (failure32) => {
   if (Schema352.is(MailboxClientError)(failure32)) {
     return failure32;
@@ -85110,12 +85110,12 @@ var mailOutboxSql = (storage) => Layer20.effect(Mail, Effect46.sync(() => {
 }));
 
 // ../../packages/capability/dist/to-http-api.js
-import { Data as Data10, Effect as Effect47, Layer as Layer21, Predicate as Predicate7, Schema as Schema84, SchemaAST } from "effect";
+import { Data as Data10, Effect as Effect47, Layer as Layer21, Predicate as Predicate8, Schema as Schema84, SchemaAST } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiError, HttpApiGroup, HttpApiMiddleware, OpenApi } from "effect/http-api";
 
 // ../../packages/capability/dist/input-json-schema.js
-import { Predicate as Predicate6 } from "effect";
+import { Predicate as Predicate7 } from "effect";
 import { Tool } from "effect/ai";
 var inputJsonSchemaOf = (input) => {
   const schema2 = Tool.getJsonSchemaFromSchema(input);
@@ -85123,7 +85123,7 @@ var inputJsonSchemaOf = (input) => {
     return schema2;
   }
   const { not: nullGuard, ...withoutGuard } = schema2;
-  const base3 = Predicate6.isObject(nullGuard) && Object.keys(nullGuard).length === 1 && "type" in nullGuard && nullGuard.type === "null" ? withoutGuard : schema2;
+  const base3 = Predicate7.isObject(nullGuard) && Object.keys(nullGuard).length === 1 && "type" in nullGuard && nullGuard.type === "null" ? withoutGuard : schema2;
   return { ...base3, properties: {}, type: "object" };
 };
 
@@ -85136,7 +85136,7 @@ var pathParamNames = (path2) => path2.split("/").filter((segment) => segment.sta
 var DEFAULT_FAILURE_STATUS = 422;
 var withFailureStatus = (failure6) => failure6.ast.annotations?.httpApiStatus === void 0 ? failure6.annotate({ httpApiStatus: DEFAULT_FAILURE_STATUS }) : failure6;
 var membersOf = (failure6) => {
-  if (!SchemaAST.isUnion(failure6.ast) || failure6.ast.annotations?.httpApiStatus !== void 0 || !Predicate7.hasProperty(failure6, "members") || !Array.isArray(failure6.members)) {
+  if (!SchemaAST.isUnion(failure6.ast) || failure6.ast.annotations?.httpApiStatus !== void 0 || !Predicate8.hasProperty(failure6, "members") || !Array.isArray(failure6.members)) {
     return [failure6];
   }
   return failure6.members.filter((member) => Schema84.isSchema(member));
@@ -85329,7 +85329,7 @@ var driveLease = (storage) => {
 };
 
 // ../../packages/plan-run/dist/provenance-refusal.js
-import { Effect as Effect48, Predicate as Predicate8, Schema as Schema87 } from "effect";
+import { Effect as Effect48, Predicate as Predicate9, Schema as Schema87 } from "effect";
 import { HttpServerResponse } from "effect/http";
 var PROVENANCE_KEY = "provenance";
 var ACCEPTED_PROVENANCE = AnswerProvenanceSchema.members.map((member) => ({
@@ -85350,7 +85350,7 @@ var children = (issue) => {
   }
   return "issue" in issue ? [issue.issue] : [];
 };
-var underProvenance = (issue) => Predicate8.isTagged(issue, "Pointer") && issue.path[0] === PROVENANCE_KEY || children(issue).some(underProvenance);
+var underProvenance = (issue) => Predicate9.isTagged(issue, "Pointer") && issue.path[0] === PROVENANCE_KEY || children(issue).some(underProvenance);
 var isProvenanceRefusal = (refusal3) => refusal3.kind === "Payload" && underProvenance(refusal3.cause.issue);
 var renderRequestRefusal = (refusal3) => Effect48.succeed(isProvenanceRefusal(refusal3) ? HttpServerResponse.jsonUnsafe(ProvenanceRefused.make({
   accepted: ACCEPTED_PROVENANCE,
@@ -85682,7 +85682,7 @@ import {
   Effect as Effect56,
   Layer as Layer25,
   Option as Option40,
-  Predicate as Predicate9,
+  Predicate as Predicate10,
   Schema as Schema98,
   Stream as Stream4
 } from "effect";
@@ -86063,17 +86063,17 @@ var decodeEnvelope = (text) => Schema98.decodeUnknownEffect(StoredEnvelope)(text
   Effect56.mapError(() => failed2("the stored envelope did not decode"))
 );
 var verdictOf3 = (outcome) => {
-  if (Predicate9.isTagged(outcome, "Accepted")) {
+  if (Predicate10.isTagged(outcome, "Accepted")) {
     return SendVerdict.cases.Accepted.make({});
   }
-  if (Predicate9.isTagged(outcome, "Rejected")) {
+  if (Predicate10.isTagged(outcome, "Rejected")) {
     const { error, reason, status } = outcome.error;
     if (status === 409 && error === "Conflict") {
       return SendVerdict.cases.Conflict.make({});
     }
     return error === "LeaseMismatch" ? SendVerdict.cases.Uncertain.make({ reason }) : SendVerdict.cases.Refused.make({ reason });
   }
-  if (Predicate9.isTagged(outcome, "Uncertain")) {
+  if (Predicate10.isTagged(outcome, "Uncertain")) {
     return SendVerdict.cases.Uncertain.make({ reason: outcome.error.reason });
   }
   return SendVerdict.cases.Refused.make({ reason: outcome.reason });
@@ -86176,7 +86176,7 @@ var openMailroom = (config) => Effect56.gen(function* openMailroomFor() {
     const envelope = yield* prepared.seal(did2, payload2).pipe(
       Effect56.mapError(
         (error) => failed2(
-          Predicate9.isTagged(error, "MailboxClientError") ? error.reason : error.message ?? error.error
+          Predicate10.isTagged(error, "MailboxClientError") ? error.reason : error.message ?? error.error
         )
       )
     );
@@ -86677,7 +86677,7 @@ var receivePeonMail = Effect58.fn("Peon.receiveMail")(
 import { Effect as Effect60, Layer as Layer26 } from "effect";
 
 // src/decode-delivery.ts
-import { Effect as Effect59, Option as Option46, Predicate as Predicate10, Schema as Schema105 } from "effect";
+import { Effect as Effect59, Option as Option46, Predicate as Predicate11, Schema as Schema105 } from "effect";
 var Outcome = Schema105.fromJsonString(
   Schema105.Union([AlreadyJournaled, ReplyRefused])
 );
@@ -86692,7 +86692,7 @@ var decodeDelivery = (objectName, status, body) => {
       })
     ),
     onSome: (outcome) => Effect59.succeed(
-      Predicate10.isTagged(outcome, "AlreadyJournaled") ? Delivered.cases.AlreadyJournaled.make({}) : Delivered.cases.Refused.make({ reason: outcome.reason })
+      Predicate11.isTagged(outcome, "AlreadyJournaled") ? Delivered.cases.AlreadyJournaled.make({}) : Delivered.cases.Refused.make({ reason: outcome.reason })
     )
   });
 };
@@ -88505,7 +88505,7 @@ var fleetLookupCache = (lookup, now) => {
 import { Context as Context36, Layer as Layer30 } from "effect";
 
 // src/fleet-peer.ts
-import { Clock as Clock15, Effect as Effect71, Layer as Layer29, Option as Option58, Predicate as Predicate11, Schema as Schema117 } from "effect";
+import { Clock as Clock15, Effect as Effect71, Layer as Layer29, Option as Option58, Predicate as Predicate12, Schema as Schema117 } from "effect";
 import * as SecureRandom6 from "effect/crypto/SecureRandom";
 import { FetchHttpClient as FetchHttpClient2, HttpClient as HttpClient3, HttpClientRequest as HttpClientRequest4 } from "effect/http";
 var GET_PEER = "sh.mschf.ratking.mailbox.getPeerDocument";
@@ -88532,7 +88532,7 @@ var RatKingError = Schema117.fromJsonString(
   })
 );
 var hasPrivateMember = (value) => {
-  if (value === null || Predicate11.isString(value) || Predicate11.isNumber(value) || Predicate11.isBoolean(value)) {
+  if (value === null || Predicate12.isString(value) || Predicate12.isNumber(value) || Predicate12.isBoolean(value)) {
     return false;
   }
   return Object.hasOwn(value, "d") || Object.values(value).some(hasPrivateMember);
@@ -90055,7 +90055,7 @@ var peonHost = ({
 };
 
 // src/peon-tail.ts
-import { Duration as Duration6, Effect as Effect78, Option as Option61, Predicate as Predicate12, Schedule as Schedule6, Schema as Schema124 } from "effect";
+import { Duration as Duration6, Effect as Effect78, Option as Option61, Predicate as Predicate13, Schedule as Schedule6, Schema as Schema124 } from "effect";
 import {
   FetchHttpClient as FetchHttpClient4,
   HttpClient as HttpClient5,
@@ -90218,7 +90218,7 @@ var fetchPeonTail = (env, { peonId, ...query }) => {
               ({ duration }) => Effect78.succeed(Duration6.min(duration, Duration6.seconds(20)))
             )
           ),
-          while: (failure6) => Predicate12.isTagged(failure6, "PeonRefused") && isBoxLinkFault(failure6) && failure6.linkFailure === "lost"
+          while: (failure6) => Predicate13.isTagged(failure6, "PeonRefused") && isBoxLinkFault(failure6) && failure6.linkFailure === "lost"
         }),
         Effect78.timeoutOrElse({
           duration: "6 minutes",
@@ -93395,7 +93395,7 @@ var reserveWatchWake = (used, key) => {
 };
 
 // src/watch-check.ts
-import { Effect as Effect93, Equal as Equal2, Option as Option74, Predicate as Predicate13, Schema as Schema139 } from "effect";
+import { Effect as Effect93, Equal as Equal2, Option as Option74, Predicate as Predicate14, Schema as Schema139 } from "effect";
 var MAX_BODY_BYTES = 64 * 1024;
 var pathPattern = /^(?:\$|[A-Za-z_][\w-]*)(?:\.[A-Za-z_][\w-]*|\[(?:0|[1-9]\d*)\])*$/u;
 var pathToken = /[A-Za-z_][\w-]*|\d+/gu;
@@ -93514,7 +93514,7 @@ var atPath = (value, path2 = "") => {
     if (Option74.isNone(child)) {
       return null;
     }
-    if (Predicate13.isObject(at) && !Array.isArray(at)) {
+    if (Predicate14.isObject(at) && !Array.isArray(at)) {
       enclosing = at;
     }
     at = child.value;
@@ -93561,7 +93561,7 @@ var checkError = (detail) => ({
   outcome: "checkError"
 });
 var isJsonArray = (value) => Array.isArray(value);
-var isJsonObject2 = (value) => Predicate13.isObject(value) && !isJsonArray(value);
+var isJsonObject2 = (value) => Predicate14.isObject(value) && !isJsonArray(value);
 var canonicalJson = (value) => {
   if (isJsonArray(value)) {
     return `[${value.map(canonicalJson).join(",")}]`;
@@ -93590,7 +93590,7 @@ var matchContents = (body, expect) => {
     return noMatch("HTTP JSON value did not match.");
   }
   const { value, node } = found;
-  const evidence = Predicate13.isString(value) ? value : JSON.stringify(value);
+  const evidence = Predicate14.isString(value) ? value : JSON.stringify(value);
   if (expect.regex === void 0) {
     return { value: node, evidence };
   }
@@ -94464,7 +94464,7 @@ var readFleetBody = async (request2) => {
 };
 
 // src/fleet-credential.ts
-import { Array as Arr2, Option as Option77, Predicate as Predicate14, Schema as Schema147 } from "effect";
+import { Array as Arr3, Option as Option77, Predicate as Predicate15, Schema as Schema147 } from "effect";
 var SecretKind = Schema147.Literals([
   "openssh-private-key",
   "pem-private-key",
@@ -94675,13 +94675,13 @@ var PrivateJwkSchema = Schema147.Union([
 var isPrivateJwk = Schema147.is(PrivateJwkSchema);
 var jwkSecret = (jwk) => jwk.kty === "oct" ? jwk.k : jwk.d;
 var jwkSecrets = function* jwkSecrets2(value) {
-  if (Arr2.isArray(value)) {
+  if (Arr3.isArray(value)) {
     for (const child of value) {
       yield* jwkSecrets2(child);
     }
     return;
   }
-  if (Predicate14.isNull(value) || Predicate14.isString(value) || Predicate14.isNumber(value) || Predicate14.isBoolean(value)) {
+  if (Predicate15.isNull(value) || Predicate15.isString(value) || Predicate15.isNumber(value) || Predicate15.isBoolean(value)) {
     return;
   }
   if (isPrivateJwk(value)) {
@@ -94868,13 +94868,13 @@ var credentialFindings = function* credentialFindings2(submission2, body, nested
       return;
     }
     const { field, value } = next;
-    if (Predicate14.isString(value)) {
+    if (Predicate15.isString(value)) {
       yield* decodedFindings(value, field);
-    } else if (Arr2.isArray(value)) {
+    } else if (Arr3.isArray(value)) {
       for (const child of value) {
         pending.push({ field, value: child });
       }
-    } else if (!Predicate14.isNull(value) && !Predicate14.isBoolean(value) && !Predicate14.isNumber(value)) {
+    } else if (!Predicate15.isNull(value) && !Predicate15.isBoolean(value) && !Predicate15.isNumber(value)) {
       if (isPrivateJwk(value)) {
         yield matchIn(field, {
           kind: "jwk-private-key",

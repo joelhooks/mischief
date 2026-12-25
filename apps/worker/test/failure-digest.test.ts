@@ -73,6 +73,160 @@ const fixture = Effect.gen(function* fixture() {
   return { storage, wake, attempts, seals, outcomes, postbox, restart, fire };
 });
 
+const overlaps = ["seal", "send"].flatMap((pause) =>
+  ["first", "group"].flatMap((batch) =>
+    ["confirmed", "uncertain", "refused", "fallback"].map((outcome) => ({
+      pause,
+      batch,
+      outcome,
+    }))
+  )
+);
+
+const expectFallback = (
+  seals: readonly { to: string; body: string }[],
+  initial: boolean,
+  outcome: string
+) => {
+  const fallback = outcome === "fallback";
+  const recipient = "host/one";
+  const hosts = seals.filter((row) => row.to !== "one/desk");
+
+  if (fallback) {
+    const pausedHost = hosts.shift();
+    expect(pausedHost?.to).toBe(recipient);
+    expect(pausedHost?.body).toContain("run-1");
+  }
+
+  const expected: string[] = [];
+
+  if (!initial && outcome === "refused") {
+    expected.push("host/one", "host/two");
+  }
+
+  if (!initial && fallback) {
+    expected.push("host/two");
+  }
+
+  expect(hosts.map((row) => row.to)).toEqual(expected);
+
+  for (const host of hosts) {
+    expect(host.body).toContain("run-2");
+    expect(host.body).not.toContain("run-1");
+  }
+};
+
+it.effect.each(overlaps)(
+  "failure during $batch hold $pause, delivery $outcome",
+  ({ batch, pause, outcome }) =>
+    Effect.gen(function* overlap() {
+      const world = yield* fixture;
+      const entered = Promise.withResolvers<boolean>();
+      const resume = Promise.withResolvers<boolean>();
+      const fallback = outcome === "fallback";
+      const recipient = fallback ? "host/one" : "one/desk";
+      const initial = batch === "first";
+      const hold = { ...entry(1), text: "run-1 stuck" };
+
+      if (!initial) {
+        yield* world.restart().collect(entry(0));
+        yield* world.fire;
+      }
+
+      yield* world.restart().collect(hold);
+
+      if (!initial) {
+        yield* world.restart().collect(entry(2));
+      }
+
+      const mailbox = world.postbox();
+
+      const paused = failureDigest({
+        storage: world.storage,
+        targets: ["host/one", "host/two"],
+        arm: (at) => Ref.set(world.wake, at),
+        postbox: () => ({
+          // @effect-diagnostics-next-line asyncFunction:off -- Simulated Durable Object seal RPC.
+          seal: async (...args: Parameters<typeof mailbox.seal>) => {
+            if (pause === "seal" && args[1] === recipient) {
+              entered.resolve(true);
+              await resume.promise;
+            }
+
+            return await mailbox.seal(...args);
+          },
+          // @effect-diagnostics-next-line asyncFunction:off -- Simulated Durable Object send RPC.
+          send: async (envelope: string) => {
+            if (pause === "send" && envelope.startsWith(`${recipient}:`)) {
+              entered.resolve(true);
+              await resume.promise;
+            }
+
+            return await mailbox.send(envelope);
+          },
+        }),
+      });
+
+      if (outcome === "uncertain") {
+        world.outcomes.set("one/desk", "uncertain");
+      }
+
+      if (fallback) {
+        world.outcomes.set(recipient, "uncertain");
+      }
+
+      if (outcome === "refused" || fallback) {
+        world.outcomes.set("one/desk", "the mailbox refused the message: gone");
+      }
+
+      yield* TestClock.setTime(yield* Ref.getAndSet(world.wake, -1));
+      const inFlight = yield* paused.alarm.pipe(Effect.forkChild);
+      // @effect-diagnostics-next-line asyncFunction:off -- Wait for the simulated Postbox RPC to enter its Promise boundary.
+      yield* Effect.promise(async () => await entered.promise);
+
+      for (const item of [failed(1), failed(1), hold]) {
+        yield* world.restart().collect(item);
+      }
+
+      resume.resolve(true);
+      yield* Fiber.join(inFlight);
+      world.outcomes.clear();
+      const frozen = world.seals[initial ? 0 : 1];
+      expect(frozen?.body).toContain(initial ? "run-1 stuck" : "1 × full");
+      expect(frozen?.body).not.toContain("terminal");
+      expect(world.attempts).toContain(frozen?.envelope);
+      yield* world.fire;
+
+      if (!initial && (outcome === "uncertain" || fallback)) {
+        const original = world.seals.find((row) =>
+          fallback ? row.to === recipient : row === frozen
+        );
+
+        yield* world.fire;
+        expect(world.attempts.at(-1)).toBe(original?.envelope);
+      }
+
+      yield* TestClock.adjust(3_600_000);
+      yield* world.restart().alarm;
+
+      const updates = world.seals.filter((row) =>
+        row.body.includes(initial ? "Failed after hold: run-1" : "run-1 failed")
+      );
+
+      expect(updates.map((row) => row.to)).toEqual(["one/desk"]);
+      expect(
+        world.attempts.filter((value) => value === updates[0]?.envelope)
+      ).toHaveLength(1);
+      expectFallback(world.seals, initial, outcome);
+
+      expect(
+        world.storage.sql
+          .exec("SELECT envelope FROM mischief_escalations")
+          .toArray()
+      ).toHaveLength(0);
+    })
+);
+
 it.effect(
   "a run remembers a reported hold after the collector prunes it, even outside the next ten samples",
   () =>

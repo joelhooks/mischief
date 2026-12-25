@@ -102,6 +102,14 @@ export const failureDigest = (
     sql("DELETE FROM mischief_escalations WHERE notice LIKE ?", `${prefix}%`);
   };
 
+  const clearIfEmpty = (batch: number) => {
+    if (
+      !sql("SELECT 1 FROM failure_digest WHERE batch=? LIMIT 1", batch).length
+    ) {
+      clearMail(`digest:${batch}:`);
+    }
+  };
+
   const collect = Effect.fn("FailureDigest.collect")(function* collect(
     item: FailureItem
   ) {
@@ -147,12 +155,7 @@ export const failureDigest = (
       if (Schema.is(Schema.Number)(batch)) {
         sql("DELETE FROM failure_digest WHERE name=?", item.name);
 
-        if (
-          !sql("SELECT 1 FROM failure_digest WHERE batch=? LIMIT 1", batch)
-            .length
-        ) {
-          clearMail(`digest:${batch}:`);
-        }
+        clearIfEmpty(batch);
       }
 
       sql(
@@ -253,6 +256,8 @@ export const failureDigest = (
           if (sent === "refused") {
             fallback = "mailbox refused delivery";
           } else if (now < expires) {
+            clearIfEmpty(batch);
+
             return yield* Effect.void;
           } else {
             fallback = "unconfirmed; submitter may already have the message";
@@ -309,6 +314,8 @@ export const failureDigest = (
       }
 
       if (pending && now < expires) {
+        clearIfEmpty(batch);
+
         return yield* Effect.void;
       }
     }

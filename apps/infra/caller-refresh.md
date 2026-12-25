@@ -115,7 +115,7 @@ With admission on, newly registered desks and workers no longer need routine cal
 Directory callers are refused when a submission looks like it carries a credential. Listed callers never are. `MISCHIEF_LISTED_SCAN` decides whether their submissions are scanned at all:
 
 - `off` is the default. Nothing is scanned.
-- `log` scans `submitPlan`, `createSchedule` and `reviseRun` after the response is ready, and writes one `Listed submission scan` line for each submission that matches or can't be scanned. Every request gets the same answer as with `off`.
+- `log` scans `submitPlan`, `createSchedule` and `reviseRun` after the response is ready, and writes one `Listed submission scan` line for each submission, clean ones included. Every request gets the same answer as with `off`.
 
 Any other value fails the build. To turn it on or off, set the variable and roll out the config like any other setting. No class, binding or migration changes. Read the lines in the celld journal; `apps/worker/PROVENANCE.md` explains each field.
 

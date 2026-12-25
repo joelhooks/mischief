@@ -95432,11 +95432,11 @@ var listedScan = (scan) => (mode, submission2, ask) => {
         () => Effect101.succeed({ ...nothingFound, outcome: "failed" })
       )
     );
-    if (outcome === "complete" && total === 0) {
-      return null;
-    }
     yield* Effect101.sleep(CLOCK_TURN);
     const scanMsAtMost = (yield* Clock24.currentTimeMillis) - started;
+    if (outcome === "complete" && total === 0) {
+      return { ...caller, outcome, scanMsAtMost, total };
+    }
     const hashed = Option82.getOrUndefined(yield* hashesFor(matches, ask));
     return {
       ...caller,
@@ -95453,7 +95453,7 @@ var listedScan = (scan) => (mode, submission2, ask) => {
     };
   }).pipe(
     Effect101.flatMap(
-      (line) => line === null ? Effect101.void : Effect101.logInfo(`Listed submission scan ${JSON.stringify(line)}`)
+      (line) => Effect101.logInfo(`Listed submission scan ${JSON.stringify(line)}`)
     ),
     Effect101.ignoreCause
   );

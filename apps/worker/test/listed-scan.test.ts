@@ -1,6 +1,15 @@
 import { NodeServices } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
-import { Cause, Effect, Layer, Logger, Schedule, Schema } from "effect";
+import {
+  Cause,
+  Clock,
+  Duration,
+  Effect,
+  Layer,
+  Logger,
+  Schedule,
+  Schema,
+} from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { MAX_FLEET_BODY_BYTES } from "../src/fleet-body.js";
@@ -75,6 +84,45 @@ const scanned = (
     Effect.provide(capturing(output)),
     Effect.map(() => output.join(""))
   );
+};
+
+const recordingAsk = () => {
+  const asked: (readonly string[])[] = [];
+  const hasher = matchHasher();
+
+  const ask: AskForHashes = (sent) => {
+    asked.push(sent);
+
+    return hasher(sent);
+  };
+
+  return { ask, asked };
+};
+
+const clockThatStopsForWork = () => {
+  let now = 1000;
+  let shown = now;
+  const millis = () => shown;
+  const nanos = () => BigInt(shown) * 1_000_000n;
+
+  return {
+    clock: {
+      currentTimeMillis: Effect.sync(millis),
+      currentTimeMillisUnsafe: millis,
+      currentTimeNanos: Effect.sync(nanos),
+      currentTimeNanosUnsafe: nanos,
+      monotonicTimeNanos: Effect.sync(nanos),
+      monotonicTimeNanosUnsafe: nanos,
+      sleep: (duration: Duration.Duration) =>
+        Effect.sync(() => {
+          now += Duration.toMillis(duration);
+          shown = now;
+        }),
+    } satisfies Clock.Clock,
+    work: (ms: number) => {
+      now += ms;
+    },
+  };
 };
 
 describe("the matches a scan collects", () => {
@@ -196,25 +244,38 @@ describe("the listed scan", () => {
     })
   );
 
-  it.live("reports at least the time the scan took", () =>
+  it.effect("includes the scan on a clock that stops during work", () =>
     Effect.gen(function* timed() {
-      const output = yield* scanned((body, listed) => {
-        const until = performance.now() + 40;
+      const { clock, work } = clockThatStopsForWork();
 
-        while (performance.now() < until) {
-          credentialMatches("{}", 1);
-        }
+      const output = yield* scanned((body, listed) => {
+        work(50);
 
         return credentialMatches(body, listed);
-      }, matching);
+      }, '{"docs":{}}').pipe(Effect.provideService(Clock.Clock, clock));
 
-      expect(linesIn(output)[0]?.scanMsAtMost).toBeGreaterThanOrEqual(39);
+      expect(linesIn(output)[0]?.scanMsAtMost).toBe(51);
     })
   );
 
-  it.live("writes nothing for a clean submission", () =>
+  it.live("counts a clean submission without asking for hashes", () =>
     Effect.gen(function* clean() {
-      expect(yield* scanned(credentialMatches, '{"docs":{}}')).toBe("");
+      const { ask, asked } = recordingAsk();
+
+      const [line] = linesIn(
+        yield* scanned(credentialMatches, '{"docs":{}}', "log", ask)
+      );
+
+      expect(line).toEqual({
+        bytes: 11,
+        capability: "submitPlan",
+        name: "example/desk",
+        outcome: "complete",
+        scanMsAtMost: line?.scanMsAtMost,
+        total: 0,
+      });
+      expect(line?.scanMsAtMost).toBeGreaterThanOrEqual(0);
+      expect(asked).toEqual([]);
     })
   );
 });
@@ -228,14 +289,7 @@ describe("the hashes on the line", () => {
 
   it.live("hold per text, and key markers have none", () =>
     Effect.gen(function* hashed() {
-      const asked: (readonly string[])[] = [];
-      const hasher = matchHasher();
-
-      const ask: AskForHashes = (sent) => {
-        asked.push(sent);
-
-        return hasher(sent);
-      };
+      const { ask, asked } = recordingAsk();
 
       const [first] = linesIn(
         yield* scanned(credentialMatches, body, "log", ask)
@@ -312,13 +366,16 @@ describe("the hashes on the line", () => {
   it.live("aren't asked for when only key markers matched", () =>
     Effect.gen(function* markers() {
       const marked = samples.find(({ kind }) => kind === "key-markers");
+      const { ask, asked } = recordingAsk();
 
       const output = yield* scanned(
         credentialMatches,
         JSON.stringify({ docs: { notes: marked?.brief } }),
         "log",
-        () => Effect.die("the Postbox must not be asked")
+        ask
       );
+
+      expect(asked).toEqual([]);
 
       expect(linesIn(output)).toMatchObject([
         { matches: [{ kind: "key-markers" }], total: 1 },
@@ -477,6 +534,7 @@ it.live(
           true,
         ],
         ["submitPlan", { docs: { a: secret }, plan }, true],
+        ["submitPlan", { docs: { a: "clean" }, plan, runId: "clean" }, true],
         ["inspectRun", { note: secret, runId: "same" }, false],
         ["abortRun", { reason: secret, runId: "same" }, false],
         [
@@ -511,17 +569,19 @@ it.live(
       }
 
       expect(
-        linesIn(log.output()).map(({ capability, outcome }) => [
+        linesIn(log.output()).map(({ capability, outcome, total }) => [
           capability,
           outcome,
+          total,
         ])
       ).toEqual([
-        ["submitPlan", "complete"],
-        ["reviseRun", "complete"],
-        ["createSchedule", "complete"],
-        ["submitPlan", "complete"],
-        ["submitPlan", "too-large"],
-        ["submitPlan", "not-json"],
+        ["submitPlan", "complete", 1],
+        ["reviseRun", "complete", 1],
+        ["createSchedule", "complete", 1],
+        ["submitPlan", "complete", 1],
+        ["submitPlan", "complete", 0],
+        ["submitPlan", "too-large", undefined],
+        ["submitPlan", "not-json", 0],
       ]);
       expect(linesIn(off.output())).toEqual([]);
       expect(log.output()).not.toContain(samples[5].secret);

@@ -83,12 +83,13 @@ export const listedScan =
         )
       );
 
-      if (outcome === "complete" && total === 0) {
-        return null;
-      }
-
       yield* Effect.sleep(CLOCK_TURN);
       const scanMsAtMost = (yield* Clock.currentTimeMillis) - started;
+
+      if (outcome === "complete" && total === 0) {
+        return { ...caller, outcome, scanMsAtMost, total };
+      }
+
       const hashed = Option.getOrUndefined(yield* hashesFor(matches, ask));
 
       return {
@@ -106,9 +107,7 @@ export const listedScan =
       };
     }).pipe(
       Effect.flatMap((line) =>
-        line === null
-          ? Effect.void
-          : Effect.logInfo(`Listed submission scan ${JSON.stringify(line)}`)
+        Effect.logInfo(`Listed submission scan ${JSON.stringify(line)}`)
       ),
       Effect.ignoreCause
     );

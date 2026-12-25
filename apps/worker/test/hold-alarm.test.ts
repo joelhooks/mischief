@@ -156,6 +156,24 @@ it.effect.each([
     })
 );
 
+it.effect("a fallback desk named explicitly gets a single sealed notice", () =>
+  Effect.gen(function* overlap() {
+    const { ports, seals, sent } = fixture("refused", "desk/host");
+    yield* alarmOnHolds(ports, ["desk/host", "desk/backup"])(
+      "held-run",
+      [],
+      6,
+      "hold-alarm"
+    );
+    expect(seals.map((row) => row.to)).toEqual([
+      caller,
+      "desk/host",
+      "desk/backup",
+    ]);
+    expect(sent).toHaveLength(3);
+  })
+);
+
 it.effect.each(["none", caller, "desk/owner"])(
   "terminal failures notify the submitter even with escalation %s",
   (target) =>

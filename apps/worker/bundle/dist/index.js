@@ -67611,6 +67611,11 @@ var failureDigest = (ports) => {
     sql("DELETE FROM digest_done WHERE notice LIKE ?", `${prefix}%`);
     sql("DELETE FROM mischief_escalations WHERE notice LIKE ?", `${prefix}%`);
   };
+  const clearIfEmpty = (batch) => {
+    if (!sql("SELECT 1 FROM failure_digest WHERE batch=? LIMIT 1", batch).length) {
+      clearMail(`digest:${batch}:`);
+    }
+  };
   const collect = Effect51.fn("FailureDigest.collect")(function* collect2(item) {
     const { reason } = item;
     const hash = reason.length > 160 ? (yield* hashPeonText(reason)).slice(0, 16) : "";
@@ -67641,9 +67646,7 @@ var failureDigest = (ports) => {
       const batch = previous2?.batch;
       if (Schema86.is(Schema86.Number)(batch)) {
         sql("DELETE FROM failure_digest WHERE name=?", item.name);
-        if (!sql("SELECT 1 FROM failure_digest WHERE batch=? LIMIT 1", batch).length) {
-          clearMail(`digest:${batch}:`);
-        }
+        clearIfEmpty(batch);
       }
       sql(
         "INSERT OR IGNORE INTO failure_digest (name,reason,body,hold,own,batch,deadline,wake) VALUES (?,?,?,?,?,?,?,?)",
@@ -67722,6 +67725,7 @@ var failureDigest = (ports) => {
           if (sent === "refused") {
             fallback = "mailbox refused delivery";
           } else if (now < expires) {
+            clearIfEmpty(batch);
             return yield* Effect51.void;
           } else {
             fallback = "unconfirmed; submitter may already have the message";
@@ -67767,6 +67771,7 @@ ${body}`, stuck.length);
         }
       }
       if (pending && now < expires) {
+        clearIfEmpty(batch);
         return yield* Effect51.void;
       }
     }

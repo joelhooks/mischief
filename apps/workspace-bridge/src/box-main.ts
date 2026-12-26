@@ -1,13 +1,7 @@
-import {
-  NodeHttpServer,
-  NodeRuntime,
-  NodeServices,
-} from "@effect/platform-node";
+import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { authorized } from "@mischief/model-bridge/auth";
-import { createServer } from "@mischief/model-bridge/server";
 import { Config, Effect, Layer, Path, Redacted, Schema } from "effect";
 import * as Digest from "effect/crypto/Digest";
-import { HttpRouter } from "effect/http";
 
 import { archiveDiskLayer } from "./box/archive-disk.js";
 import { ArchivePort } from "./box/archive.js";
@@ -18,11 +12,11 @@ import {
   boxImagesFromConfig,
   boxStorageFromConfig,
 } from "./box/config.js";
-import { boxManagerRoutes } from "./box/http.js";
-import { boxLinkRoutes, BoxLinkPins } from "./box/link-http.js";
+import { BoxLinkPins } from "./box/link-http.js";
 import { BoxLinkLedger } from "./box/link-ledger.js";
 import { Boxes } from "./box/manager.js";
 import { boxRunnerLayer } from "./box/runner.js";
+import { serveBoxLink, serveBoxManager } from "./box/serve.js";
 import { logSpend, notifySpend } from "./box/spend-alarm.js";
 import { spendKeyFromConfig } from "./box/spend-key.js";
 import { SpendLedger } from "./box/spend-ledger.js";
@@ -141,29 +135,19 @@ const program = Effect.gen(function* serveBoxes() {
   ).pipe(Layer.provide(boxes), Layer.provide(runner));
 
   const managerPort = 28_014;
-  const serverOptions = { disableListenLog: true, disableLogger: true };
 
   const link = yield* Config.Literals(
     ["off", "signed"],
     "MISCHIEF_BOX_LINK"
   ).pipe(Config.withDefault("off"));
 
-  const manager = HttpRouter.serve(
-    boxManagerRoutes({
-      controlKey: key,
-      spendKey,
-      signedLink: link === "signed",
-    }),
-    serverOptions
-  ).pipe(
-    Layer.provide(Layer.merge(boxes, spend)),
-    Layer.provide(
-      NodeHttpServer.layer(createServer, {
-        host: "127.0.0.1",
-        port: managerPort,
-      })
-    )
-  );
+  const manager = serveBoxManager({
+    controlKey: key,
+    port: managerPort,
+    services: Layer.merge(boxes, spend),
+    signedLink: link === "signed",
+    spendKey,
+  });
 
   const ingress =
     link === "off"
@@ -185,18 +169,14 @@ const program = Effect.gen(function* serveBoxes() {
             })
           ).pipe(Layer.provide(boxes));
 
-          return HttpRouter.serve(
-            boxLinkRoutes({ pins, managerPort, controlKey: key, spendKey }),
-            serverOptions
-          ).pipe(
-            Layer.provide(ledger),
-            Layer.provide(
-              NodeHttpServer.layer(createServer, {
-                host: "127.0.0.1",
-                port: 28_017,
-              })
-            )
-          );
+          return serveBoxLink({
+            controlKey: key,
+            ledger,
+            managerPort,
+            pins,
+            port: 28_017,
+            spendKey,
+          });
         });
 
   return yield* Layer.launch(

@@ -2130,45 +2130,77 @@ export class Boxes extends Context.Service<
                       state: "suspended",
                     } satisfies BoxMetadata;
 
-                    const recordFailure = (error: BridgeFailure) =>
-                      writeJson(`${directory}.json`, { error, requestId });
+                    const receipt = `${directory}.json`;
 
-                    return yield* Effect.gen(function* runPrompt() {
-                      const limit = Duration.fromInputUnsafe(
-                        config.promptTimeout ??
-                          PROMPT_TIME_BUDGET.turnIncludingWake
-                      );
+                    const parkAndRecord =
+                      (
+                        whenCutOff: Effect.Effect<
+                          void,
+                          PlatformError.PlatformError
+                        >
+                      ) =>
+                      (cause: Cause.Cause<BridgeFailure>) =>
+                        stop(id).pipe(
+                          Effect.andThen(save(parked)),
+                          Effect.andThen(
+                            Cause.hasDies(cause)
+                              ? Effect.void
+                              : Option.match(Cause.findErrorOption(cause), {
+                                  onNone: () => whenCutOff,
+                                  onSome: (error) =>
+                                    writeJson(receipt, { error, requestId }),
+                                })
+                          ),
+                          Effect.orDie
+                        );
 
-                      const elapsed = (yield* Clock.currentTimeMillis) - began;
-
-                      const remaining = Math.max(
-                        0,
-                        Duration.toMillis(limit) - elapsed
-                      );
-
-                      const overLimit = refusal(
-                        `This prompt turn passed the box manager's limit of ${Duration.toSeconds(limit)} seconds and was stopped. ${KEPT_AFTER_STOP}`,
+                    const recordCutOff = writeJson(receipt, {
+                      error: refusal(
+                        `This prompt turn was cut off. ${KEPT_AFTER_STOP}`,
                         504
-                      );
+                      ),
+                      requestId,
+                    });
 
-                      const result = yield* promptPi(
-                        containerOf(id),
-                        box.template,
-                        text,
-                        began,
-                        resumeMs,
-                        directory
-                      ).pipe(
-                        Effect.provideService(Runner, runner),
-                        Effect.provideService(FileSystem.FileSystem, fs),
-                        Effect.provideService(Path.Path, path),
-                        Effect.timeoutOrElse({
-                          duration: remaining,
-                          orElse: () => Effect.fail(overLimit),
-                        })
-                      );
+                    const keepRecordedResult = Effect.void;
 
-                      yield* docker(
+                    const limit = Duration.fromInputUnsafe(
+                      config.promptTimeout ??
+                        PROMPT_TIME_BUDGET.turnIncludingWake
+                    );
+
+                    const elapsed = (yield* Clock.currentTimeMillis) - began;
+
+                    const remaining = Math.max(
+                      0,
+                      Duration.toMillis(limit) - elapsed
+                    );
+
+                    const turn = promptPi(
+                      containerOf(id),
+                      box.template,
+                      text,
+                      began,
+                      resumeMs,
+                      directory
+                    ).pipe(
+                      Effect.provideService(Runner, runner),
+                      Effect.provideService(FileSystem.FileSystem, fs),
+                      Effect.provideService(Path.Path, path),
+                      Effect.timeoutOrElse({
+                        duration: remaining,
+                        orElse: () =>
+                          Effect.fail(
+                            refusal(
+                              `This prompt turn passed the box manager's limit of ${Duration.toSeconds(limit)} seconds and was stopped. ${KEPT_AFTER_STOP}`,
+                              504
+                            )
+                          ),
+                      })
+                    );
+
+                    const copyIntoContainer = (result: typeof Result.Type) =>
+                      docker(
                         [
                           "exec",
                           "-i",
@@ -2181,37 +2213,34 @@ export class Boxes extends Context.Service<
                         ],
                         JSON.stringify({ requestId, result })
                       );
-                      yield* save({
-                        ...box,
-                        state: yield* nextState(box.state, "DONE"),
-                      });
 
-                      return result;
-                    }).pipe(
-                      Effect.onError((cause) =>
-                        stop(id).pipe(
-                          Effect.andThen(save(parked)),
+                    const idle = {
+                      ...box,
+                      state: yield* nextState(box.state, "DONE"),
+                    };
+
+                    return yield* Effect.uninterruptibleMask((interruptible) =>
+                      Effect.gen(function* runPrompt() {
+                        const result = yield* interruptible(turn).pipe(
+                          Effect.catchTag("PlatformError", hostFailure),
+                          Effect.onError(parkAndRecord(recordCutOff))
+                        );
+
+                        yield* save(idle).pipe(
                           Effect.andThen(
-                            Cause.hasInterruptsOnly(cause)
-                              ? recordFailure(
-                                  refusal(
-                                    `This prompt turn was cut off. ${KEPT_AFTER_STOP}`,
-                                    504
-                                  )
-                                )
-                              : Effect.void
+                            writeJson(receipt, { requestId, result })
                           ),
-                          Effect.orDie
-                        )
-                      ),
-                      Effect.catchTag("PlatformError", hostFailure),
-                      Effect.tapError((error) =>
-                        parkArchive(parked, input.row).pipe(
-                          Effect.onInterrupt(() =>
-                            recordFailure(error).pipe(Effect.orDie)
-                          )
-                        )
-                      )
+                          Effect.andThen(
+                            interruptible(copyIntoContainer(result))
+                          ),
+                          Effect.catchTag("PlatformError", hostFailure),
+                          Effect.onError(parkAndRecord(keepRecordedResult))
+                        );
+
+                        return result;
+                      })
+                    ).pipe(
+                      Effect.tapError(() => parkArchive(parked, input.row))
                     );
                   }
 

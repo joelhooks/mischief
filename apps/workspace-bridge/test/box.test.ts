@@ -86,6 +86,7 @@ import { serveBoxLink, serveBoxManager } from "../src/box/serve.js";
 import { SpendLedger } from "../src/box/spend-ledger.js";
 import {
   ADMIT_PATH,
+  RECORD_PATH,
   spendMessage,
   spendReading,
 } from "../src/box/spend-protocol.js";
@@ -6147,7 +6148,10 @@ const startingManager = Effect.fnUntraced(function* startingManager(
     port: options.port ?? 0,
     services: SpendLedger.layer(
       `${fixture.root}/spend.sqlite`,
-      { browser: { dailyTokens: 1000, ratePerMin: 20 } },
+      {
+        browser: { dailyTokens: 1000, ratePerMin: 20 },
+        full: { dailyTokens: 1000, ratePerMin: 20 },
+      },
       () => Effect.void
     ).pipe(Layer.provideMerge(boxes)),
     signedLink: options.signedLink ?? false,
@@ -6495,7 +6499,7 @@ const stoppingManager = Effect.fnUntraced(function* stoppingManager(
   yield* Layer.buildWithScope(manager.layer, yield* Scope.fork(process));
   const managerPort = yield* manager.port;
   const ledgerFile = `${fixture.root}/box-link.sqlite`;
-  const { control, pins, spend } = yield* linkFixture(managerPort, ledgerFile);
+  const links = yield* linkFixture(managerPort, ledgerFile);
   const ingress = yield* observedServer(createStartingServer);
 
   if (signedLink) {
@@ -6505,7 +6509,7 @@ const stoppingManager = Effect.fnUntraced(function* stoppingManager(
         ledger: BoxLinkLedger.layer(ledgerFile),
         makeServer: ingress.makeServer,
         managerPort,
-        pins,
+        pins: links.pins,
         port: 0,
         spendKey,
       }),
@@ -6523,7 +6527,7 @@ const stoppingManager = Effect.fnUntraced(function* stoppingManager(
     const response = yield* send(
       port,
       yield* signed(
-        signedLink ? control.link : localLink(controlKey),
+        signedLink ? links.control.link : localLink(controlKey),
         target,
         payload,
         operationId
@@ -6540,17 +6544,18 @@ const stoppingManager = Effect.fnUntraced(function* stoppingManager(
       requestId
     );
 
-  const admit = Effect.fnUntraced(function* admit(
-    peer: string,
-    requestId: string
+  const spend = Effect.fnUntraced(function* spend(
+    path: typeof ADMIT_PATH | typeof RECORD_PATH,
+    payload: Schema.Json,
+    operationId: string
   ) {
     const response = yield* send(
       port,
       yield* signed(
-        signedLink ? spend.link : localLink(spendKey),
-        ADMIT_PATH,
-        { peer, requestId, tokens: 1 },
-        requestId
+        signedLink ? links.spend.link : localLink(spendKey),
+        path,
+        payload,
+        operationId
       )
     );
 
@@ -6559,12 +6564,12 @@ const stoppingManager = Effect.fnUntraced(function* stoppingManager(
 
   return {
     ...fixture,
-    admit,
     ask,
     port: manager.port,
     container: (peonId: string) =>
       fs.readFileString(`${fixture.root}/fake/mischief-peon-box-${peonId}`),
     prompt,
+    spend,
     receipt: (peonId: string, requestId: string) =>
       fixture
         .receiptFile(peonId, requestId)
@@ -6930,11 +6935,29 @@ it.effect.each(["local", "signed"] as const)(
       expect(first.body).toContain("same requestId");
       expect(first.body).not.toContain('"code"');
 
+      const receipt = "9e4c0c2c-7d53-4c0e-9d4b-0d3a4c1b2a10";
+
       const permit = yield* manager
-        .admit("172.30.212.9", "9e4c0c2c-7d53-4c0e-9d4b-0d3a4c1b2a10")
+        .spend(
+          ADMIT_PATH,
+          {
+            outputTokens: 10,
+            peer: "172.30.212.9",
+            requestId: receipt,
+            tokens: 1,
+          },
+          receipt
+        )
         .pipe(Effect.provide(spending));
 
       expect(permit.status).toBe(200);
+      expect(permit.body).toContain(receipt);
+
+      const booked = yield* manager
+        .spend(RECORD_PATH, { receipt, settled: true, tokens: 7 }, "record")
+        .pipe(Effect.provide(spending));
+
+      expect(booked).toEqual({ body: '{"allowed":true}', status: 200 });
 
       yield* TestClock.adjust("20 seconds");
       yield* Deferred.await(stopHeld);

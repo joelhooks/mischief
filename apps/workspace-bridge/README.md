@@ -42,7 +42,7 @@ A clean stop (SIGTERM) first waits up to 20 seconds for running requests, then c
 
 From the first moment of a stop both ports take no new connections. On a connection that is already open they answer an uncoded 503 with `retry-after`, and nothing is started or recorded. During the 20 seconds the spend routes stay open there, because running turns book their model use on them.
 
-Creating, starting, stopping and removing containers share one lock with the lookup of the box behind a model call. Up to 16 changes run side by side. A lookup waits for the changes before it, runs alone and reads the network again, because an address can change hands in between. Changes that come after a waiting lookup wait for it.
+Creating, starting, stopping and removing containers share one lock with the lookup of the box behind a model call. Up to 16 changes run side by side. A lookup waits for the changes before it, runs alone and reads the network again, because an address can change hands in between. Changes that come after a waiting lookup wait for it. The repair after a start stops its containers without the lock: a stop only frees an address, and another box can get it only through a create or start, which takes the lock.
 
 The manager also ends long turns itself, with the same 504. The caller drops a request after 1,500 seconds (`CELLD_FETCH_TIMEOUT_S` in `apps/infra/celld.ts`), so the turn, the archive and the stop together must stay below that: 1,080 seconds for the turn, counted from the start of the request and including any wake, up to 300 for the archive after a failed turn, and 60 for stopping and recording, 1,440 in all. `docker stop` always takes its full 10 seconds of that, because the container's process 1 is `sleep infinity`, which ignores SIGTERM. The numbers live in `PROMPT_TIME_BUDGET` in `src/box/manager.ts`.
 
@@ -95,6 +95,8 @@ The worker's comma-separated `MISCHIEF_WORKSPACE_REPOS` is separate. A worker/br
 The bridge binds its exclusive loopback listener before constructing the export service or sweeping containers. A second bridge cannot sweep the first bridge's live calls. Run one bridge owner for this cache and Docker label.
 
 Until the services are ready, the listener answers every request with 503 and `retry-after`, without starting anything. A plan's think is held on that, the same as on a refused connection, and the run resumes by itself.
+
+A stop (SIGTERM) doesn't wait for running calls. A think takes minutes, and systemd ends the `docker run` clients at the same moment anyway (`KillMode=control-group`). The bridge cuts every call off with a 503, starts no container for one that was still preparing, and removes the containers: well under a second if they obey SIGTERM, about two seconds if they don't, so `TimeoutStopSec=10` is enough. Until the process is gone, a request on an open connection gets the same 503 as at start-up. The plan holds these thinks too, and runs them again.
 
 Each Docker command of the orphan sweep has 10 seconds. A container that cannot be removed, or whose check hangs, is logged and left. One whose `docker inspect` exits with an error is skipped without a log line, because it is usually gone already. In every case the sweep runs again right after start-up and then every hour. Nothing waits for it: names are random and exports expire by age. Until it is gone it still uses its share of the slice and can still call the model. If `docker ps` does not answer in time, the bridge starts without clearing anything. If `docker ps` fails, the bridge does not start.
 

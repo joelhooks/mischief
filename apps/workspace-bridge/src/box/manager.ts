@@ -100,8 +100,21 @@ export const PROMPT_TIME_BUDGET = {
   stopAndRecordIncludingTenSecondDockerStop: "60 seconds",
 } as const;
 
+const REPAIR_CONTAINER_TIMEOUT = "30 seconds";
+
+const REPAIRS_AT_ONCE = 4;
+
 const KEPT_AFTER_STOP =
   "Files and the session are kept, and tools may have run. Inspect the box, then send a new request ID for the next step.";
+
+const stillRunning = () =>
+  refusal(
+    "A prompt turn in this box was cut off, but its container could not be stopped and parked, so the turn may still be running. This call started and recorded nothing. Repeat the same request ID to try again. If this keeps failing, check the box's container on its host.",
+    409
+  );
+
+const cutOff = () =>
+  refusal(`This prompt turn was cut off. ${KEPT_AFTER_STOP}`, 504);
 
 type RetryableBoxRefusal =
   | BoxBuildRefused
@@ -618,6 +631,12 @@ export class Boxes extends Context.Service<
         const save = (box: BoxMetadata) =>
           writeJson(metadataPath(box.peonId), box);
 
+        const unlock = (ids: readonly string[]) =>
+          Ref.update(
+            locks,
+            (held) => new Set([...held].filter((id) => !ids.includes(id)))
+          );
+
         const locked = <A, E, R>(
           ids: readonly string[],
           effect: Effect.Effect<A, E, R>
@@ -642,12 +661,7 @@ export class Boxes extends Context.Service<
 
                   return yield* Effect.void;
                 }),
-                () =>
-                  Ref.update(
-                    locks,
-                    (held) =>
-                      new Set([...held].filter((id) => !ids.includes(id)))
-                  )
+                () => unlock(ids)
               );
 
               return yield* effect;
@@ -1086,8 +1100,11 @@ export class Boxes extends Context.Service<
           );
         });
 
-        const stop = Effect.fn("Boxes.stop")(function* stop(id: string) {
-          yield* docker(["stop", containerOf(id)]);
+        const stop = Effect.fn("Boxes.stop")(function* stop(
+          id: string,
+          execDocker: typeof docker = docker
+        ) {
+          yield* execDocker(["stop", containerOf(id)]);
           const stopped = yield* ready(id);
 
           if (stopped.Running || stopped.Pid !== 0) {
@@ -1215,6 +1232,146 @@ export class Boxes extends Context.Service<
             "--format",
             "{{.Names}}",
           ]).pipe(Effect.map((output) => output.trim() !== ""));
+
+        const lastPromptReceipt = Effect.fn("Boxes.lastPromptReceipt")(
+          function* lastPromptReceipt(id: string) {
+            const requests = path.join(meta(id), "requests");
+
+            const entries = (yield* fs.exists(requests))
+              ? yield* fs.readDirectory(requests)
+              : [];
+
+            let newest: string | undefined;
+            let began = 0;
+
+            for (const entry of entries) {
+              const file = path.join(requests, entry);
+              const info = yield* fs.stat(file);
+
+              const modified = Option.match(info.mtime, {
+                onNone: () => 0,
+                onSome: (date) => date.getTime(),
+              });
+
+              if (info.type === "Directory" && modified > began) {
+                newest = `${file}.json`;
+                began = modified;
+              }
+            }
+
+            return newest;
+          }
+        );
+
+        const recordOrphanedPrompt = Effect.fn("Boxes.recordOrphanedPrompt")(
+          function* recordOrphanedPrompt(id: string) {
+            const file = yield* lastPromptReceipt(id);
+
+            if (file === undefined || !(yield* fs.exists(file))) {
+              return;
+            }
+
+            const receipt = Schema.decodeOption(Schema.fromJsonString(Receipt))(
+              yield* fs.readFileString(file)
+            );
+
+            if (
+              Option.isSome(receipt) &&
+              receipt.value.result === undefined &&
+              receipt.value.error === undefined
+            ) {
+              yield* writeJson(file, {
+                error: cutOff(),
+                requestId: receipt.value.requestId,
+              });
+            }
+          }
+        );
+
+        const repairOrphan = Effect.fn("Boxes.repairOrphan")(
+          function* repairOrphan(box: BoxMetadata) {
+            const id = box.peonId;
+
+            yield* containerPresent(id).pipe(
+              Effect.flatMap((present) =>
+                present ? stop(id, runDocker) : Effect.void
+              ),
+              Effect.timeoutOrElse({
+                duration: REPAIR_CONTAINER_TIMEOUT,
+                orElse: () =>
+                  Effect.fail(
+                    refusal("Docker did not stop the container in time.", 503)
+                  ),
+              })
+            );
+            yield* recordOrphanedPrompt(id);
+            yield* save({ ...box, state: yield* nextState(box.state, "LOST") });
+            yield* Effect.logWarning(
+              "Parked a box whose prompt turn had lost its manager"
+            ).pipe(Effect.annotateLogs({ box: id }));
+          },
+          (repair, box) =>
+            repair.pipe(
+              Effect.tapError(({ message }) =>
+                Effect.logError(
+                  "Box still counts as running after its turn lost its manager. Check its container; the next request for this box repairs it again."
+                ).pipe(
+                  Effect.annotateLogs({
+                    box: box.peonId,
+                    failure: diagnosticOf(message),
+                  })
+                )
+              ),
+              Effect.mapError(stillRunning)
+            )
+        );
+
+        const lockedAndRepaired = <A, E, R>(
+          ids: readonly [string, ...string[]],
+          effect: Effect.Effect<A, E, R>
+        ) =>
+          locked(
+            ids,
+            Effect.option(load(ids[0])).pipe(
+              Effect.flatMap((box) =>
+                Option.isSome(box) && box.value.state === "running"
+                  ? repairOrphan(box.value)
+                  : Effect.void
+              ),
+              Effect.andThen(effect)
+            )
+          );
+
+        const findOrphans = Effect.fn("Boxes.findOrphans")(
+          function* findOrphans() {
+            const orphans: BoxMetadata[] = [];
+
+            for (const entry of yield* fs.readDirectory(config.metadata)) {
+              if (Schema.is(PeonId)(entry)) {
+                const box = yield* fs.exists(metadataPath(entry)).pipe(
+                  Effect.flatMap((recorded) =>
+                    recorded ? Effect.asSome(load(entry)) : Effect.succeedNone
+                  ),
+                  Effect.catch(({ message }) =>
+                    Effect.logError("Box record is unreadable").pipe(
+                      Effect.annotateLogs({
+                        box: entry,
+                        failure: diagnosticOf(message),
+                      }),
+                      Effect.as(Option.none<BoxMetadata>())
+                    )
+                  )
+                );
+
+                if (Option.isSome(box) && box.value.state === "running") {
+                  orphans.push(box.value);
+                }
+              }
+            }
+
+            return orphans;
+          }
+        );
 
         const snapshotRoot = Effect.fn("Boxes.snapshotRoot")(
           function* snapshotRoot() {
@@ -2048,7 +2205,7 @@ export class Boxes extends Context.Service<
             const id = input.peonId;
 
             if (input.action === "export") {
-              return yield* locked([id], exportBox(id, input.row));
+              return yield* lockedAndRepaired([id], exportBox(id, input.row));
             }
 
             const { requestId } = input;
@@ -2060,13 +2217,13 @@ export class Boxes extends Context.Service<
             }
 
             if (input.action === "destroy") {
-              return yield* locked(
+              return yield* lockedAndRepaired(
                 [id],
                 load(id).pipe(Effect.flatMap((box) => destroyBox(box, input)))
               );
             }
 
-            return yield* locked(
+            return yield* lockedAndRepaired(
               input.action === "clone" && input.newPeonId !== undefined
                 ? [id, input.newPeonId]
                 : [id],
@@ -2148,17 +2305,17 @@ export class Boxes extends Context.Service<
                               : Option.match(Cause.findErrorOption(cause), {
                                   onNone: () => whenCutOff,
                                   onSome: (error) =>
-                                    writeJson(receipt, { error, requestId }),
+                                    writeJson(receipt, {
+                                      error,
+                                      requestId,
+                                    }),
                                 })
                           ),
                           Effect.orDie
                         );
 
                     const recordCutOff = writeJson(receipt, {
-                      error: refusal(
-                        `This prompt turn was cut off. ${KEPT_AFTER_STOP}`,
-                        504
-                      ),
+                      error: cutOff(),
                       requestId,
                     });
 
@@ -2498,6 +2655,22 @@ export class Boxes extends Context.Service<
           },
           Effect.catchTag("PlatformError", hostFailure)
         );
+
+        const orphans = yield* findOrphans();
+
+        yield* Ref.update(
+          locks,
+          (held) => new Set([...held, ...orphans.map(({ peonId }) => peonId)])
+        );
+        yield* Effect.forEach(
+          orphans,
+          (box) =>
+            repairOrphan(box).pipe(
+              Effect.ignore,
+              Effect.ensuring(unlock([box.peonId]))
+            ),
+          { concurrency: REPAIRS_AT_ONCE, discard: true }
+        ).pipe(Effect.forkScoped);
 
         return Boxes.of({ act, create, inspect, ownerAt, tail });
       }).pipe(Effect.catchTag("PlatformError", hostFailure))

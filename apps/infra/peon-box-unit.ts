@@ -2,6 +2,12 @@ import type { UnitProps } from "@rat-king/alchemy-nest";
 
 import { opusBridgeUnit } from "./opus-bridge-unit.js";
 
+const boxManagerService = new Map([
+  ["KillMode", "mixed"],
+  ["TimeoutStopSec", "60"],
+  ["UMask", "0007"],
+]);
+
 export const peonBoxUnits = (
   host: { readonly home: string },
   config: {
@@ -55,11 +61,12 @@ export const peonBoxUnits = (
                 ];
               }
 
-              if (key === "UMask" && name === "mischief-peon-boxes.service") {
-                return [key, "0007"];
-              }
-
-              return [key, value];
+              return [
+                key,
+                name === "mischief-peon-boxes.service"
+                  ? (boxManagerService.get(key) ?? value)
+                  : value,
+              ];
             }),
           ...(environment === "peon-boxes"
             ? Object.entries(config.archive)

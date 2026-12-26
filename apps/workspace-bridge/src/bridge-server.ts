@@ -5,10 +5,15 @@ import { HttpRouter } from "effect/http";
 
 import type { Bridge } from "./bridge.js";
 import { bridgeRoutes } from "./http.js";
-import { startingServer } from "./starting-server.js";
+import { notServing, startingServer } from "./starting-server.js";
 
 export const createStartingBridge = startingServer(
-  "The workspace bridge is starting. Nothing was started for this call; park this think and retry after retry-after."
+  notServing(
+    "The workspace bridge is starting. Nothing was started for this call; park this think and retry after retry-after."
+  ),
+  notServing(
+    "The workspace bridge is stopping. Nothing was started for this call; park this think and retry after retry-after."
+  )
 );
 
 export const serveBridge = <E, R>(options: {
@@ -25,6 +30,7 @@ export const serveBridge = <E, R>(options: {
     Layer.provide(
       NodeHttpServer.layer(options.makeServer ?? createStartingBridge, {
         host: "127.0.0.1",
+        gracefulShutdownTimeout: 0,
         port: options.port,
       })
     )

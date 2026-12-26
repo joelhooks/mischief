@@ -12,12 +12,18 @@ import type { PeonPending } from "./peon-state.js";
 import { safeLastTurn } from "./peon-tail.js";
 import type { Env } from "./plan-run-object.js";
 
+const decodeRefusal = Schema.decodeUnknownOption(PeonRefused);
+
 export const peonRpc = <A>(operation: () => Promise<A>) =>
   Effect.tryPromise({
     catch: (error) =>
-      new PeonRefused({
-        reason: `Peon object call failed: ${String(error)}. Use inspectPeon before retrying; pending box operations keep their original requestId.`,
-      }),
+      Option.getOrElse(
+        decodeRefusal(error),
+        () =>
+          new PeonRefused({
+            reason: `Peon object call failed: ${String(error)}. Use inspectPeon before retrying; pending box operations keep their original requestId.`,
+          })
+      ),
     try: operation,
   });
 
@@ -144,7 +150,7 @@ export class Peon extends DurableObject<Env> {
     });
   }
 
-  private async run<A>(effect: Effect.Effect<A, PeonRefused>) {
+  private async run<A>(effect: Effect.Effect<A, PeonRefused>, prompt = false) {
     if (!boxLinkReady(this.env, false)) {
       throw new PeonRefused({
         reason:
@@ -161,12 +167,7 @@ export class Peon extends DurableObject<Env> {
           Effect.flatMap((value) =>
             Option.isSome(value)
               ? Effect.succeed(value.value)
-              : Effect.fail(
-                  new PeonRefused({
-                    reason:
-                      "This peon is already handling a call; a concurrent turn would race its workspace. Use inspectPeon and retry the same requestId when it finishes.",
-                  })
-                )
+              : this.host.busy(prompt)
           )
         )
     );
@@ -191,24 +192,23 @@ export class Peon extends DurableObject<Env> {
       readonly discardWorkspace?: true;
     }
   ) {
-    return await this.run(
-      this.host
-        .command(kind, requestId, events[kind], {
+    try {
+      return await this.run(
+        this.host.command(kind, requestId, events[kind], {
           ...disposition,
           newPeonId,
           sender,
           text,
-        })
-        .pipe(
-          Effect.catchTag("PeonRefused", (refusal) =>
-            refusal.code === undefined
-              ? Effect.fail(refusal)
-              : Effect.succeed({
-                  refusal: { code: refusal.code, reason: refusal.reason },
-                })
-          )
-        )
-    );
+        }),
+        kind === "prompt"
+      );
+    } catch (error) {
+      if (Schema.is(PeonRefused)(error)) {
+        return { refusal: Schema.encodeSync(PeonRefused)(error) };
+      }
+
+      throw error;
+    }
   }
 
   async acceptMail(requestId: string, text: string, sender: string) {

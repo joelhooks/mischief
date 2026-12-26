@@ -749,6 +749,37 @@ it.effect.each([401, 403])(
 );
 
 it.effect(
+  "a failed idle suspend keeps the original alarm and gives the prompt its retry time",
+  () =>
+    Effect.gen(function* failedIdleSuspend() {
+      const test = fixture(1000);
+      yield* test.host().initialize(entry, template, false);
+      yield* TestClock.adjust("60 seconds");
+      test.fail();
+      yield* test.host().idle("alarm").pipe(Effect.flip);
+      const pending = test.read()?.pending;
+
+      const prompt = () =>
+        test.host().command("prompt", "review", "PROMPT", { text: "review" });
+
+      expect(yield* prompt().pipe(Effect.flip)).toMatchObject({
+        code: "IdleSuspendPending",
+        retryAt: 61_000,
+      });
+      expect(test.alarm()).toBe(61_000);
+      expect(test.read()?.pending).toEqual(pending);
+      yield* TestClock.adjust("1 second");
+      yield* test.host().idle("alarm");
+      const report = yield* prompt();
+      expect(report.state).toBe("idle");
+      expect(yield* prompt()).toEqual(report);
+      expect(
+        test.calls.filter(({ operation }) => operation === "prompt")
+      ).toHaveLength(1);
+    })
+);
+
+it.effect(
   "exhausting automatic suspension leaves no timer that could restart it",
   () =>
     Effect.gen(function* exhaustedSuspend() {

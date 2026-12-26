@@ -100,7 +100,7 @@ export interface BoxConfig {
 export const PROMPT_TIME_BUDGET = {
   turnIncludingWake: "1080 seconds",
   archiveAfterFailedTurn: "5 minutes",
-  stopAndRecordIncludingTenSecondDockerStop: "60 seconds",
+  stopAndRecord: "60 seconds",
 } as const;
 
 const REPAIR_CONTAINER_TIMEOUT = "30 seconds";

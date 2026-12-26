@@ -49,7 +49,8 @@ export const promptPi = Effect.fn("Box.promptPi")(function* promptPi(
     noFollow: true,
   });
 
-  const events = promptEvents(log);
+  const model = modelOf(template);
+  const events = promptEvents(log, model);
 
   const output = yield* Runner.use(({ run }) =>
     run({
@@ -69,7 +70,7 @@ export const promptPi = Effect.fn("Box.promptPi")(function* promptPi(
         "--session",
         "/home/peon/session.jsonl",
         "--model",
-        modelOf(template),
+        model,
         "--thinking",
         template.thinking,
         "--append-system-prompt",
@@ -85,7 +86,7 @@ export const promptPi = Effect.fn("Box.promptPi")(function* promptPi(
 
   return {
     exit: output.exit,
-    model: modelOf(template),
+    model,
     output: completion.text,
     resumeMs,
     thinking: template.thinking,

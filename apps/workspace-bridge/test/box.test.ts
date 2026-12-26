@@ -417,6 +417,10 @@ printf 'changed by tool\\n' > '${root}/boxes/'"$id"'/work/result.txt'
 if [ "$input" = 'fail after writing history' ]; then
   exit 7
 fi
+if [ "$input" = 'provider unavailable' ]; then
+  printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"HTTP 503 unavailable","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}}}'
+  exit 1
+fi
 if [ "$input" = 'large event stream' ]; then
   printf '%s\\n' '{"type":"tool_execution_start","toolName":"inspect"}'
   printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"toolUse","usage":{"input":3,"output":2,"cacheRead":0,"cacheWrite":0}}}'
@@ -5820,6 +5824,32 @@ it.effect(
 );
 
 it.effect(
+  "an Astra box names the selected model on provider failure and replay",
+  () =>
+    Effect.gen(function* providerFailure() {
+      const fixture = yield* orphanFixture;
+      yield* Effect.gen(function* prompt() {
+        const boxes = yield* Boxes;
+        const create = fixture.create("astra");
+        yield* boxes.create({
+          ...create,
+          template: { ...create.template, model: "gpt-6.3-astra" },
+        });
+
+        const turn = boxes.act({
+          ...workPrompt("astra", "failed"),
+          text: "provider unavailable",
+        });
+
+        const failure = yield* Effect.flip(turn);
+        expect(failure).toMatchObject({ status: 503, state: "suspended" });
+        expect(failure.message).toContain("peon/gpt-6.3-astra provider error");
+        expect((yield* Effect.flip(turn)).message).toBe(failure.message);
+      }).pipe(Effect.provide(fixture.restart()));
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
   "a stored container without a disk temp mount can sleep, wake, clone and restore",
   () =>
     Effect.gen(function* legacy() {
@@ -5836,10 +5866,14 @@ it.effect(
         yield* fs.writeFileString(
           args,
           original
-            .replace("--init\\n", "")
+            .replace("--init\n", "")
             .replace("TMPDIR=/var/tmp", "TMPDIR=/tmp")
-            .replace(`--mount\\ntype=bind,source=${tmp},target=/var/tmp\\n`, "")
+            .replace(`--mount\ntype=bind,source=${tmp},target=/var/tmp\n`, "")
         );
+        const legacyArgs = yield* fs.readFileString(args);
+        expect(legacyArgs).not.toContain("--init");
+        expect(legacyArgs).not.toContain("/var/tmp");
+        expect(legacyArgs.split("\n")).toContain("TMPDIR=/tmp");
       }).pipe(Effect.provide(fixture.restart()));
       yield* Effect.gen(function* upgraded() {
         const boxes = yield* Boxes;

@@ -100,9 +100,9 @@ class EventFrames {
   }
 }
 
-export const promptEvents = (file: FileSystem.File) => {
+export const promptEvents = (file: FileSystem.File, model: string) => {
   const frames = new EventFrames();
-  const reader = workspaceCompletionReader();
+  const reader = workspaceCompletionReader(model);
   const toolCalls: string[] = [];
   let storedBytes = 0;
   let toolBytes = 0;

@@ -1,9 +1,26 @@
-import { Effect, Layer, Stream } from "effect";
+import { Config, Effect, Layer, Option, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { refusal } from "../protocol.js";
 import { collectStdout, drainStderr, Runner } from "../runner.js";
 import type { Command } from "../runner.js";
+
+const hostCommandSettings = [
+  "PATH",
+  "HOME",
+  "DOCKER_HOST",
+  "DOCKER_CONTEXT",
+  "DOCKER_CONFIG",
+  "DOCKER_CERT_PATH",
+  "DOCKER_TLS_VERIFY",
+  "DOCKER_API_VERSION",
+  "RATKING_CONFIG",
+] as const;
+
+type HostCommandEnvironment = {
+  readonly GIT_TERMINAL_PROMPT: string;
+  readonly LANG: string;
+} & Partial<Record<(typeof hostCommandSettings)[number], string>>;
 
 export const boxRunnerLayer = (searchPath?: string) =>
   Layer.effect(
@@ -11,19 +28,31 @@ export const boxRunnerLayer = (searchPath?: string) =>
     Effect.gen(function* makeBoxRunner() {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
+      const env: HostCommandEnvironment = {
+        GIT_TERMINAL_PROMPT: "0",
+        LANG: "C.UTF-8",
+      };
+
+      for (const name of hostCommandSettings) {
+        const value = yield* Config.option(Config.String(name)).pipe(
+          Effect.orDie
+        );
+
+        if (Option.isSome(value)) {
+          env[name] = value.value;
+        }
+      }
+
+      if (searchPath !== undefined) {
+        env.PATH = searchPath;
+      }
+
       const run = Effect.fn("BoxRunner.run")(
         function* run(command: Command) {
           const child = yield* spawner.spawn(
             ChildProcess.make(command.executable, command.args, {
-              env:
-                searchPath === undefined
-                  ? { GIT_TERMINAL_PROMPT: "0", LANG: "C.UTF-8" }
-                  : {
-                      GIT_TERMINAL_PROMPT: "0",
-                      LANG: "C.UTF-8",
-                      PATH: searchPath,
-                    },
-              extendEnv: true,
+              env,
+              extendEnv: false,
               stdin:
                 command.input === undefined
                   ? "ignore"

@@ -58,6 +58,8 @@ import { BoxImageMissing } from "../src/box/box-image-missing.js";
 import { BoxNetworkStale } from "../src/box/box-network-stale.js";
 import { BoxNetworkUnavailable } from "../src/box/box-network-unavailable.js";
 import { boxRoutes } from "../src/box/http.js";
+import { boxLinkRoutes } from "../src/box/link-http.js";
+import { BoxLinkLedger } from "../src/box/link-ledger.js";
 import { nextState } from "../src/box/machine.js";
 import { Boxes, PROMPT_TIME_BUDGET } from "../src/box/manager.js";
 import type { BoxConfig } from "../src/box/manager.js";
@@ -75,8 +77,14 @@ import type { BoxTemplate } from "../src/box/protocol.js";
 import { receiptKey } from "../src/box/receipt.js";
 import { BoxRequestHeld } from "../src/box/request-held.js";
 import { boxRunnerLayer } from "../src/box/runner.js";
+import { serveBoxLink, serveBoxManager } from "../src/box/serve.js";
 import { SpendLedger } from "../src/box/spend-ledger.js";
-import { spendMessage, spendReading } from "../src/box/spend-protocol.js";
+import {
+  ADMIT_PATH,
+  spendMessage,
+  spendReading,
+} from "../src/box/spend-protocol.js";
+import { createStartingServer } from "../src/box/starting-server.js";
 import { FullProxy, fullProxyRoutes } from "../src/full-proxy.js";
 import { refusal } from "../src/protocol.js";
 import { checked, Runner } from "../src/runner.js";
@@ -89,6 +97,7 @@ import {
   send,
   serverOptions,
   signed,
+  spendKey,
   startServer,
 } from "./box-link-fixture.js";
 import { image, piOutput, sha } from "./fixtures.js";
@@ -5453,6 +5462,15 @@ const orphanFixture = Effect.gen(function* orphanFixture() {
     );
   });
 
+  const markIdle = Effect.fnUntraced(function* markIdle(peonId: string) {
+    const record = yield* fs.readFileString(boxFile(peonId));
+
+    yield* fs.writeFileString(
+      boxFile(peonId),
+      record.replace('"state":"running"', '"state":"idle"')
+    );
+  });
+
   const reopen = Effect.fnUntraced(function* reopen(
     peonId: string,
     requestId: string
@@ -5485,6 +5503,7 @@ const orphanFixture = Effect.gen(function* orphanFixture() {
     ...fixture,
     boxFile,
     create,
+    markIdle,
     markRunning,
     orphan,
     receiptFile,
@@ -5960,4 +5979,368 @@ it.effect("four boxes are repaired at once, and the rest after them", () =>
       )
     );
   }).pipe(Effect.provide(liveBoxTest))
+);
+
+const observedServer = Effect.gen(function* observedServer() {
+  const listening = yield* Deferred.make<number>();
+
+  return {
+    makeServer: () => {
+      const server = createStartingServer();
+      server.once("listening", () => {
+        const { port } = Schema.decodeUnknownSync(
+          Schema.Struct({ port: Schema.Finite })
+        )(server.address());
+
+        Deferred.doneUnsafe(listening, Effect.succeed(port));
+      });
+
+      return server;
+    },
+    port: Deferred.await(listening),
+  };
+});
+
+const startingManager = Effect.fnUntraced(function* startingManager(
+  fixture: Effect.Success<typeof orphanFixture>,
+  options: {
+    readonly before: Parameters<(typeof fixture)["restart"]>[0];
+    readonly port?: number;
+    readonly signedLink?: boolean;
+  }
+) {
+  const server = yield* observedServer;
+  const boxes = fixture.restart(options.before);
+
+  const layer = serveBoxManager({
+    controlKey,
+    makeServer: server.makeServer,
+    port: options.port ?? 0,
+    services: SpendLedger.layer(
+      `${fixture.root}/spend.sqlite`,
+      { browser: { dailyTokens: 1000, ratePerMin: 20 } },
+      () => Effect.void
+    ).pipe(Layer.provideMerge(boxes)),
+    signedLink: options.signedLink ?? false,
+    spendKey,
+  });
+
+  return { layer, port: server.port };
+});
+
+const heldStart = Effect.gen(function* heldStart() {
+  const held = yield* Deferred.make<undefined>();
+  const release = yield* Deferred.make<undefined>();
+
+  return {
+    hold: (command: Command) =>
+      command.args[0] === "network"
+        ? Deferred.succeed(held, undefined).pipe(
+            Effect.andThen(Deferred.await(release))
+          )
+        : Effect.void,
+    held: Deferred.await(held),
+    release: Deferred.succeed(release, undefined),
+    released: Deferred.await(release),
+  };
+});
+
+const inspectRequest = (peonId: string) =>
+  HttpClientRequest.get(`http://boxes.test.invalid/v1/boxes/${peonId}`).pipe(
+    HttpClientRequest.bearerToken(Redacted.value(controlKey))
+  );
+
+const Refused = Schema.fromJsonString(
+  Schema.Struct({ error: Schema.Record(Schema.String, Schema.String) })
+);
+
+const expectStarting = Effect.fnUntraced(function* expectStarting(
+  status: number,
+  retryAfter: string | undefined,
+  body: string
+) {
+  expect(status).toBe(503);
+  expect(retryAfter).toMatch(/^[1-9]\d*$/u);
+  const { error } = yield* Schema.decodeEffect(Refused)(body);
+  expect(error.message).toContain("is starting");
+  expect(error.message).toContain("same requestId");
+  expect(error).not.toHaveProperty("code");
+});
+
+it.effect.each(["local", "signed"] as const)(
+  "over the %s link, requests during start-up are refused at once and the same prompt then runs once",
+  (mode) =>
+    Effect.gen(function* earlyRequests() {
+      const fixture = yield* orphanFixture;
+      const fs = yield* FileSystem.FileSystem;
+      const peonId = "early-prompt";
+      const start = yield* heldStart;
+      const turns = yield* Ref.make(0);
+      const signedLink = mode === "signed";
+      const ledgerFile = `${fixture.root}/box-link.sqlite`;
+      const { control, pins } = yield* linkFixture(0, ledgerFile);
+
+      const { host, stored } = yield* workerHost(
+        signedLink
+          ? control.link
+          : {
+              key: Redacted.value(controlKey),
+              mode: "local",
+              url: "http://boxes.test.invalid",
+            }
+      );
+
+      yield* Effect.gen(function* spawnThroughFirstManager() {
+        const first = yield* boxServer(fixture, fixture.runner, signedLink);
+
+        const port = signedLink
+          ? yield* startServer(
+              HttpRouter.serve(
+                boxLinkRoutes({
+                  controlKey,
+                  managerPort: first,
+                  pins,
+                  spendKey,
+                }),
+                serverOptions
+              ).pipe(Layer.provide(BoxLinkLedger.layer(ledgerFile)))
+            )
+          : first;
+
+        yield* host()
+          .initialize(
+            {
+              owner: "did:web:owner.test.invalid",
+              peonId,
+              state: "spawned",
+              template: { name: "full", version: 1 },
+              updatedAt: 0,
+            },
+            { ...fullPeonTemplate, workspace: fixture.template.workspace },
+            false
+          )
+          .pipe(
+            Effect.provideService(FetchHttpClient.Fetch, loopbackFetch(port))
+          );
+      }).pipe(Effect.scoped);
+
+      const manager = yield* startingManager(fixture, {
+        before: (command) =>
+          (command.consumeStdout === undefined
+            ? Effect.void
+            : Ref.update(turns, (count) => count + 1)
+          ).pipe(Effect.andThen(start.hold(command))),
+        signedLink,
+      });
+
+      const booting = yield* Layer.build(manager.layer).pipe(Effect.forkScoped);
+      const managerPort = yield* manager.port;
+      const ingress = yield* observedServer;
+
+      const ingressBooting = yield* Layer.build(
+        serveBoxLink({
+          controlKey,
+          ledger: Layer.unwrap(
+            start.released.pipe(Effect.as(BoxLinkLedger.layer(ledgerFile)))
+          ),
+          makeServer: ingress.makeServer,
+          managerPort,
+          pins,
+          port: 0,
+          spendKey,
+        })
+      ).pipe(Effect.forkScoped);
+
+      const port = signedLink ? yield* ingress.port : managerPort;
+      yield* start.held;
+
+      const prompt = host().command("prompt", "early", "PROMPT", {
+        text: "work",
+      });
+
+      yield* Effect.gen(function* driveWorker() {
+        const requests = `${fixture.config.metadata}/${peonId}/requests`;
+        const before = yield* fs.readDirectory(requests);
+
+        for (const request of [
+          inspectRequest(peonId),
+          HttpClientRequest.post(`http://boxes.test.invalid${ADMIT_PATH}`).pipe(
+            HttpClientRequest.bearerToken(Redacted.value(spendKey)),
+            HttpClientRequest.bodyJsonUnsafe({
+              peer: "172.30.212.9",
+              tokens: 1,
+            })
+          ),
+        ]) {
+          const response = yield* send(port, request);
+          yield* expectStarting(
+            response.status,
+            response.headers["retry-after"],
+            yield* response.text
+          );
+        }
+
+        const fault = yield* prompt.pipe(
+          Effect.match({
+            onFailure: ({ code, reason }) => ({ code, reason }),
+            onSuccess: (report) => ({ code: undefined, reason: report.fault }),
+          })
+        );
+
+        expect(fault.code).toBeUndefined();
+        expect(fault.reason).toContain("HTTP 503");
+        expect((yield* stored).value?.pending?.requestId).toBe("early");
+        expect((yield* stored).alarm).not.toBeNull();
+        expect(yield* fs.readDirectory(requests)).toEqual(before);
+        expect(yield* Ref.get(turns)).toBe(0);
+
+        yield* start.release;
+        yield* Fiber.join(booting);
+        yield* Fiber.join(ingressBooting);
+
+        while ((yield* stored).value?.pending !== null) {
+          yield* TestClock.adjust("10 seconds");
+          yield* host().idle("alarm");
+        }
+
+        expect(yield* prompt).toMatchObject({
+          lastTurn: { output: "verdict" },
+          state: "idle",
+        });
+        expect(yield* Ref.get(turns)).toBe(1);
+      }).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, loopbackFetch(port))
+      );
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "requests sent without a pause while the manager becomes ready all get one answer",
+  () =>
+    Effect.gen(function* changeover() {
+      const fixture = yield* orphanFixture;
+      const peonId = "changeover";
+      const start = yield* heldStart;
+      yield* fixture.orphan(peonId);
+      yield* fixture.markIdle(peonId);
+      const manager = yield* startingManager(fixture, { before: start.hold });
+      const booting = yield* Layer.build(manager.layer).pipe(Effect.forkScoped);
+      const port = yield* manager.port;
+      yield* start.held;
+
+      const refusedOnce = yield* Effect.forEach([1, 2, 3, 4], () =>
+        Deferred.make<undefined>()
+      );
+
+      const callers = yield* Effect.forEach(
+        refusedOnce,
+        Effect.fnUntraced(function* keepAsking(asked) {
+          const statuses: number[] = [];
+
+          while (statuses.filter((status) => status !== 503).length < 2) {
+            const response = yield* send(port, inspectRequest(peonId));
+            yield* response.text;
+            statuses.push(response.status);
+            yield* Deferred.succeed(asked, undefined);
+          }
+
+          return statuses;
+        }),
+        { concurrency: "unbounded" }
+      ).pipe(Effect.forkScoped);
+
+      yield* Effect.forEach(refusedOnce, Deferred.await, { discard: true });
+      yield* start.release;
+      yield* Fiber.join(booting);
+
+      for (const statuses of yield* Fiber.join(callers)) {
+        const ready = statuses.indexOf(200);
+        expect(ready).toBeGreaterThan(0);
+        expect(new Set(statuses.slice(0, ready))).toEqual(new Set([503]));
+        expect(new Set(statuses.slice(ready))).toEqual(new Set([200]));
+      }
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "a second manager on the same port and folders fails before it runs any docker command",
+  () =>
+    Effect.gen(function* secondManager() {
+      const fixture = yield* orphanFixture;
+      const fs = yield* FileSystem.FileSystem;
+      const peonId = "in-use";
+      yield* fixture.orphan(peonId);
+      yield* fixture.markIdle(peonId);
+
+      const live = yield* startingManager(fixture, {
+        before: () => Effect.void,
+      });
+
+      yield* Layer.build(live.layer);
+      const port = yield* live.port;
+      yield* fixture.markRunning(peonId);
+      const commands = yield* Ref.make<readonly (readonly string[])[]>([]);
+
+      const second = yield* startingManager(fixture, {
+        before: ({ args }) => Ref.update(commands, (seen) => [...seen, args]),
+        port,
+      });
+
+      const failure = yield* Effect.flip(Layer.launch(second.layer));
+      expect(Predicate.isTagged(failure, "ServeError")).toBe(true);
+      expect(failure).toMatchObject({ cause: { code: "EADDRINUSE" } });
+      expect(yield* Ref.get(commands)).toEqual([]);
+      expect(yield* fs.readFileString(fixture.boxFile(peonId))).toContain(
+        '"state":"running"'
+      );
+      expect(
+        yield* fs.readFileString(
+          `${fixture.root}/fake/mischief-peon-box-${peonId}`
+        )
+      ).toBe("running");
+      expect((yield* send(port, inspectRequest(peonId))).status).toBe(200);
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "a manager whose boxes can't be loaded closes its port and fails instead of staying in start-up",
+  () =>
+    Effect.gen(function* failedStart() {
+      const fixture = yield* orphanFixture;
+      const fs = yield* FileSystem.FileSystem;
+      const start = yield* heldStart;
+      const manager = yield* startingManager(fixture, { before: start.hold });
+
+      const running = yield* Layer.launch(manager.layer).pipe(
+        Effect.forkScoped
+      );
+
+      const port = yield* manager.port;
+      yield* start.held;
+
+      const ask = send(port, inspectRequest("none")).pipe(
+        Effect.tap((response) => response.text)
+      );
+
+      expect((yield* ask).status).toBe(503);
+      yield* fs.remove(fixture.config.metadata, { recursive: true });
+
+      const asking = yield* ask.pipe(
+        Effect.forever,
+        Effect.flip,
+        Effect.forkScoped
+      );
+
+      yield* start.release;
+      expect(yield* Effect.flip(Fiber.join(running))).toBeInstanceOf(
+        BridgeFailure
+      );
+
+      for (const { reason } of [
+        yield* Fiber.join(asking),
+        yield* Effect.flip(ask),
+      ]) {
+        expect(Predicate.isTagged(reason, "TransportError")).toBe(true);
+      }
+    }).pipe(Effect.provide(liveBoxTest))
 );

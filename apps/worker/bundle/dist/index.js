@@ -58634,6 +58634,16 @@ var catalog_v1_default = {
 };
 
 // ../../packages/core/dist/peons/templates.js
+var BoxModel = Schema7.Literals([
+  "opus",
+  "sol",
+  "astra",
+  "gpt-6.1-sol",
+  "gpt-6.2-sol",
+  "gpt-6.3-astra",
+  "claude-opus-5-5",
+  "claude-opus-5-6"
+]);
 var PeonCatalog = Schema7.Struct({
   entries: Schema7.Array(Schema7.Struct({
     cellReady: Schema7.Boolean,
@@ -58644,7 +58654,7 @@ var PeonCatalog = Schema7.Struct({
     }),
     input: Schema7.String,
     kind: Schema7.String,
-    model: Schema7.String,
+    model: Schema7.Literals([...BoxModel.literals, "gpt-6-luna"]),
     needs: Schema7.Array(Schema7.String),
     output: Schema7.String,
     owner: Schema7.String,
@@ -58675,11 +58685,21 @@ var mergePeonTemplate = (base3, overrides) => Schema7.decodeUnknownEffect(PeonTe
   workspace: base3.workspace === void 0 && overrides.workspace === void 0 ? void 0 : { ...base3.workspace, ...overrides.workspace }
 }).pipe(Effect4.mapError(() => new PeonRefused({
   reason: "Template overrides do not resolve to a valid template. Supply a complete owner/repo and 40-hex SHA workspace, positive limits (limits.memory and limits.tmp use positive integer sizes with b, k, m or g units) and millisecond timers; retry savePeonTemplate or spawnPeon."
-})), Effect4.filterOrFail((template) => template.model === "opus" || template.model === "sol", (template) => new PeonRefused({
-  reason: `Model ${template.model} is outside the slice-1 box map; substituting it would run the wrong model. Set model to opus or sol in savePeonTemplate or spawnPeon overrides. Wider models are a later slice.`
+})), Effect4.filterOrFail((template) => Schema7.is(BoxModel)(template.model), (template) => new PeonRefused({
+  reason: `Model ${template.model} is outside the slice-1 box map; substituting it would run the wrong model. Set model to opus, sol, astra, gpt-6.1-sol, gpt-6.2-sol, gpt-6.3-astra, claude-opus-5-5 or claude-opus-5-6 in savePeonTemplate or spawnPeon overrides.`
 })));
+var catalogBoxModel = (model2) => model2 === "gpt-6-luna" ? "sol" : model2;
 var builtinPeonTemplates = [
   { name: "full", template: fullPeonTemplate, version: 1 },
+  {
+    extends: { name: "full", version: 1 },
+    name: "full",
+    template: {
+      ...fullPeonTemplate,
+      limits: { ...fullPeonTemplate.limits, pids: 2048 }
+    },
+    version: 2
+  },
   {
     extends: { name: "full", version: 1 },
     name: "read-only",
@@ -58703,7 +58723,7 @@ var builtinPeonTemplates = [
       ...fullPeonTemplate,
       catalogModel: entry3.model,
       cellReady: entry3.cellReady,
-      model: entry3.model === "opus" ? "opus" : "sol",
+      model: catalogBoxModel(entry3.model),
       needs: entry3.needs,
       thinking: entry3.thinking,
       warm: {
@@ -65228,10 +65248,7 @@ var gatewayThinkerOptions = (storageFor, { apiKey, baseUrl, deepseekGo, fetch: f
       if (ref.provider === DEEPSEEK_PROVIDER) {
         return Option22.none();
       }
-      if (ref.modelId === currentOpus && agent.model !== "opus") {
-        return Option22.none();
-      }
-      const bridged = agent.model === "opus" ? { modelId: legacyOpus, provider: "claude-bridge" } : bridgeSolRef(agent, ref);
+      const bridged = bridgeSolRef(agent, ref);
       const source = models.getModel(bridged.provider, bridged.modelId);
       const { workspace } = agent;
       if (bridgeRefuses(bridged)) {
@@ -89593,7 +89610,7 @@ var peonBox = (link) => {
 };
 
 // src/peon-host.ts
-import { Clock as Clock19, Console, Effect as Effect77, Schema as Schema120 } from "effect";
+import { Clock as Clock19, Console, Effect as Effect77, Equal as Equal2, Schema as Schema120, Struct } from "effect";
 var maxFailedDrives = 6;
 var retryGuardMultiples = 4;
 var linkAlarmMs = 10 * 6e4;
@@ -89676,7 +89693,32 @@ var idleAlarm = (stored2) => {
   );
 };
 var indexOf = Schema120.decodeUnknownSync(PeonIndexEntry);
-var sameTemplate = Schema120.toEquivalence(PeonTemplate);
+var freezeSpawnModel = (template) => {
+  switch (template.model) {
+    case "opus": {
+      return { ...template, model: "claude-opus-5-6" };
+    }
+    case "sol": {
+      return { ...template, model: "gpt-6.2-sol" };
+    }
+    case "astra": {
+      return { ...template, model: "gpt-6.3-astra" };
+    }
+    default: {
+      return template;
+    }
+  }
+};
+var changedSpawnFields = (stored2, requested) => {
+  if (stored2.model === "opus" || stored2.model === "sol") {
+    const legacy = stored2.model === "opus" ? "claude-opus-5-5" : "gpt-6.1-sol";
+    return requested.model === stored2.model || requested.model === legacy ? [] : ["model"];
+  }
+  const retry = freezeSpawnModel(requested);
+  return Struct.keys(PeonTemplate.fields).filter(
+    (field) => !Equal2.equals(stored2[field], retry[field])
+  );
+};
 var acknowledgedStates = {
   destroy: "destroyed",
   hibernate: "hibernated",
@@ -89704,10 +89746,19 @@ var assertPeonSpawnable = (template) => {
       )
     );
   }
-  if (template.model !== "opus" && template.model !== "sol") {
+  if (![
+    "opus",
+    "sol",
+    "astra",
+    "gpt-6.1-sol",
+    "gpt-6.2-sol",
+    "gpt-6.3-astra",
+    "claude-opus-5-5",
+    "claude-opus-5-6"
+  ].includes(template.model)) {
     return Effect77.fail(
       failure5(
-        `Model ${template.model} is not in the box map; silently substituting would run the wrong model. Use opus or sol in spawnPeon overrides; wider models are a later slice.`
+        `Model ${template.model} is not in the box map; silently substituting would run the wrong model. Use opus, sol, astra, gpt-6.1-sol, gpt-6.2-sol, gpt-6.3-astra, claude-opus-5-5 or claude-opus-5-6 in spawnPeon overrides.`
       )
     );
   }
@@ -90291,19 +90342,25 @@ var peonHost = ({
             "Peon owner differs from its registry reservation; refusing to expose another caller's workspace. Use a fresh peonId with spawnPeon."
           );
         }
+        if (!cloned) {
+          const changed = changedSpawnFields(
+            existing.report.resolvedTemplate,
+            template
+          );
+          if (changed.length > 0) {
+            return yield* failure5(
+              `Peon ${entry3.peonId} already recorded different spawn input for ${changed.join(", ")}. Retry with the original template and overrides, or call spawnPeon with a fresh peonId.`
+            );
+          }
+        }
         const requestId4 = `spawn/${entry3.peonId}`;
         const receipt = yield* storage.receipt(requestId4);
         if (receipt !== void 0 && "refusal" in receipt && receipt.refusal !== void 0) {
           return yield* new PeonRefused(receipt.refusal);
         }
         if (existing.pending === null) {
-          const { state: state3, resolvedTemplate } = existing.report;
+          const { state: state3 } = existing.report;
           if ((state3 === "spawned" || state3 === "suspended") && receipt !== void 0 && "retryable" in receipt) {
-            if (!sameTemplate(template, resolvedTemplate)) {
-              return yield* failure5(
-                `Peon ${entry3.peonId} already recorded different spawn input. Retry with the original template and overrides, or call spawnPeon with a fresh peonId.`
-              );
-            }
             return yield* begin(
               "spawn",
               requestId4,
@@ -90326,7 +90383,7 @@ var peonHost = ({
           bytes: null,
           fault: null,
           lastTurn: null,
-          resolvedTemplate: template,
+          resolvedTemplate: cloned ? template : freezeSpawnModel(template),
           state: "spawned",
           usage: emptyPeonUsage
         }
@@ -90956,15 +91013,19 @@ var PeonTemplates = class extends DurableObject5 {
         const [row2] = this.ctx.storage.sql.exec("SELECT value FROM peon_registry WHERE id = ?", valid.peonId).toArray();
         if (row2 !== void 0) {
           const previous2 = decodeEntry(decodeRow(row2).value);
+          const reserved = () => registryFailure(
+            `Peon id ${valid.peonId} is already reserved; overwriting it would expose another caller's workspace. Retry spawnPeon with a different peonId.`
+          );
+          if (previous2.owner !== valid.owner) {
+            return yield* reserved();
+          }
           if (previous2.state === "destroyed") {
             return yield* registryFailure(
               `Peon ${valid.peonId} was destroyed at ${previous2.destroyedAt}; reusing its id would revive old mail and workspace requests. Use spawnPeon or clonePeon with a fresh id; its template was ${previous2.template.name}@${previous2.template.version}.`
             );
           }
-          if (previous2.owner !== valid.owner || previous2.creationKey !== valid.creationKey) {
-            return yield* registryFailure(
-              `Peon id ${valid.peonId} is already reserved; overwriting it would expose another caller's workspace. Retry spawnPeon with a different peonId.`
-            );
+          if (previous2.creationKey !== valid.creationKey) {
+            return yield* reserved();
           }
           return previous2;
         }
@@ -93751,7 +93812,7 @@ var reserveWatchWake = (used, key) => {
 };
 
 // src/watch-check.ts
-import { Effect as Effect93, Equal as Equal2, Option as Option75, Predicate as Predicate14, Schema as Schema139 } from "effect";
+import { Effect as Effect93, Equal as Equal3, Option as Option75, Predicate as Predicate14, Schema as Schema139 } from "effect";
 var MAX_BODY_BYTES = 64 * 1024;
 var pathPattern = /^(?:\$|[A-Za-z_][\w-]*)(?:\.[A-Za-z_][\w-]*|\[(?:0|[1-9]\d*)\])*$/u;
 var pathToken = /[A-Za-z_][\w-]*|\d+/gu;
@@ -93942,7 +94003,7 @@ var matched = (value, detail, evidence) => Effect93.try({
 );
 var matchContents = (body, expect) => {
   const found = expect.jsonPath !== void 0 || expect.equals !== void 0 ? atPath(decodeJson3(body), expect.jsonPath) : { value: body, node: body };
-  if (found === null || expect.equals !== void 0 && !Equal2.equals(expect.equals, found.value)) {
+  if (found === null || expect.equals !== void 0 && !Equal3.equals(expect.equals, found.value)) {
     return noMatch("HTTP JSON value did not match.");
   }
   const { value, node } = found;
@@ -95998,6 +96059,27 @@ var listedScan = (scan) => {
 import { Clock as Clock26, Effect as Effect103, Layer as Layer39, Schema as Schema155 } from "effect";
 import { HttpRouter as HttpRouter5, HttpServer as HttpServer5 } from "effect/http";
 import { HttpApiBuilder as HttpApiBuilder6 } from "effect/http-api";
+var spawnReference = (owner, requested, existing) => {
+  if (existing === null) {
+    return Effect103.succeed(requested);
+  }
+  if (existing.owner !== owner || existing.creationKey !== `spawn/${existing.peonId}`) {
+    return Effect103.fail(
+      new PeonRefused({
+        reason: "This peon ID is already reserved. Call spawnPeon with a fresh peonId."
+      })
+    );
+  }
+  const original = existing.template;
+  if (requested.name !== original.name || requested.version !== void 0 && requested.version !== original.version) {
+    return Effect103.fail(
+      new PeonRefused({
+        reason: `Peon ${existing.peonId} was spawned from ${original.name}@${original.version}, not the requested template. Retry spawnPeon with the original recipe or a fresh peonId.`
+      })
+    );
+  }
+  return Effect103.succeed(original);
+};
 var peonCommandRpc = (operation) => peonRpc(operation).pipe(
   Effect103.flatMap(
     (reply2) => "refusal" in reply2 ? Effect103.fail(new PeonRefused(reply2.refusal)) : Effect103.succeed(reply2)
@@ -96120,15 +96202,28 @@ var peonServices = (env, owner) => {
     resumePeon: (input) => command("resume", input),
     savePeonTemplate: (input) => peonRpc(async () => await registry().save(input)),
     spawnPeon: (input) => Effect103.gen(function* spawn() {
-      const version = yield* peonRpc(
-        async () => await registry().resolve(peonTemplateReference(input.template))
-      );
-      const template = yield* mergePeonTemplate(
-        version.template,
-        input.overrides ?? {}
-      );
-      yield* assertPeonSpawnable(template);
       const peonId = input.peonId ?? (yield* freshPeonId);
+      const requested = peonTemplateReference(input.template);
+      const previous2 = input.peonId === void 0 ? null : yield* peonRpc(async () => await registry().lookup(peonId));
+      const resolve2 = Effect103.fnUntraced(function* resolveSpawn(existing) {
+        const ref = yield* spawnReference(owner, requested, existing);
+        const version2 = yield* peonRpc(
+          async () => await registry().resolve(ref)
+        );
+        const template2 = yield* mergePeonTemplate(
+          version2.template,
+          input.overrides ?? {}
+        ).pipe(
+          Effect103.tap(assertPeonSpawnable),
+          Effect103.mapError(
+            (error) => existing === null ? error : new PeonRefused({
+              reason: `${error.reason} Retry the original spawn or use a fresh peonId for changed settings.`
+            })
+          )
+        );
+        return { version: version2, template: template2 };
+      });
+      const { version, template } = yield* resolve2(previous2);
       const now = yield* Clock26.currentTimeMillis;
       const entry3 = {
         creationKey: `spawn/${peonId}`,
@@ -96138,9 +96233,15 @@ var peonServices = (env, owner) => {
         template: { name: version.name, version: version.version },
         updatedAt: now
       };
-      yield* peonRpc(async () => await registry().claim(entry3));
+      const claimed = yield* peonRpc(
+        async () => await registry().claim(entry3)
+      );
+      const pinned = claimed.template.name === version.name && claimed.template.version === version.version ? template : (yield* resolve2(claimed)).template;
       return yield* peonRpc(
-        async () => await env.PEON.getByName(peonId).initialize(entry3, template)
+        async () => await env.PEON.getByName(peonId).initialize(
+          { ...entry3, template: claimed.template },
+          pinned
+        )
       );
     }),
     suspendPeon: (input) => command("suspend", input),

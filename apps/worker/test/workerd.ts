@@ -142,6 +142,7 @@ const configOf = (
   mailReach: string,
   boxPort: number | undefined,
   peonReaders: readonly string[],
+  peonCloners: readonly string[],
   watchOwners: readonly string[] | undefined,
   watchMail: { readonly port: number; readonly identity: string } | undefined,
   fleetAdmission: "on" | "off" | undefined,
@@ -213,6 +214,9 @@ const worker :Workerd.Worker = (
       JSON.stringify({
         ...Object.fromEntries(peonReaders.map((did) => [did, ["inspectPeon"]])),
         ...Object.fromEntries(
+          peonCloners.map((did) => [did, ["spawnPeon", "clonePeon"]])
+        ),
+        ...Object.fromEntries(
           (watchOwners ?? []).map((did) => [did, ["armWatch"]])
         ),
         [callers[0]?.id ?? ""]: [
@@ -282,6 +286,7 @@ export const prepare = (
     readonly omitAuthBinding?: "did" | "callers";
     readonly peons?: boolean;
     readonly peonReaders?: readonly string[];
+    readonly peonCloners?: readonly string[];
     readonly watchOwners?: readonly string[];
     readonly watchMail?: { readonly port: number; readonly identity: string };
   } = {}
@@ -325,6 +330,7 @@ export const prepare = (
           ),
         boxPort,
         options.peonReaders ?? [],
+        options.peonCloners ?? [],
         options.watchOwners,
         options.watchMail,
         options.fleetAdmission,

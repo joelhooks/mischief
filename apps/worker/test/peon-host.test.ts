@@ -265,6 +265,7 @@ const fixture = (guardMs = 30_000) => {
     seed: (requestId: string, receipt: typeof PeonRequestReceipt.Type) => {
       results.set(requestId, receipt);
     },
+    checkpoint: options.storage.commit,
     seedStored: (row: PeonStoredValue) => {
       stored = row;
     },
@@ -283,6 +284,200 @@ const fixture = (guardMs = 30_000) => {
   };
 };
 
+it.effect.each([
+  { model: "opus", expected: "claude-opus-5-6" },
+  { model: "claude-opus-5-5", expected: "claude-opus-5-5" },
+  { model: "claude-opus-5-6", expected: "claude-opus-5-6" },
+  { model: "sol", expected: "gpt-6.2-sol" },
+  { model: "astra", expected: "gpt-6.3-astra" },
+  { model: "gpt-6.1-sol", expected: "gpt-6.1-sol" },
+  { model: "gpt-6.2-sol", expected: "gpt-6.2-sol" },
+  { model: "gpt-6.3-astra", expected: "gpt-6.3-astra" },
+])(
+  "fresh recipes freeze $model before dispatch while clones inherit the stored model",
+  ({ model, expected }) =>
+    Effect.gen(function* freeze() {
+      const world = fixture();
+      const recipe = { ...template, model };
+
+      const report = yield* world
+        .host()
+        .initialize(
+          { ...entry, template: { name: "saved", version: 2 } },
+          recipe,
+          false
+        );
+
+      expect(report.resolvedTemplate.model).toBe(expected);
+      expect(world.calls[0]?.body?.template?.model).toBe(expected);
+      expect(recipe.model).toBe(model);
+      const clone = fixture();
+      const copied = yield* clone.host().initialize(entry, recipe, true);
+      expect(copied.resolvedTemplate.model).toBe(model);
+
+      const resumed = yield* clone
+        .host()
+        .command("resume", "restore", "RESUME");
+
+      expect(resumed.resolvedTemplate.model).toBe(model);
+    })
+);
+
+for (const state of [
+  "idle",
+  "running",
+  "suspended",
+  "pending",
+  "retryable",
+] as const) {
+  it.effect.each([
+    {
+      stored: "opus",
+      honest: ["opus", "claude-opus-5-5"],
+      conflicts: ["claude-opus-5-6", "sol"],
+    },
+    {
+      stored: "claude-opus-5-6",
+      honest: ["opus", "claude-opus-5-6"],
+      conflicts: ["claude-opus-5-5", "sol"],
+    },
+    {
+      stored: "claude-opus-5-5",
+      honest: ["claude-opus-5-5"],
+      conflicts: ["opus", "claude-opus-5-6", "sol"],
+    },
+    {
+      stored: "sol",
+      honest: ["sol", "gpt-6.1-sol"],
+      conflicts: ["opus", "gpt-6.2-sol", "astra"],
+    },
+    {
+      stored: "gpt-6.1-sol",
+      honest: ["gpt-6.1-sol"],
+      conflicts: ["sol", "gpt-6.2-sol", "astra"],
+    },
+    {
+      stored: "gpt-6.2-sol",
+      honest: ["sol", "gpt-6.2-sol"],
+      conflicts: ["gpt-6.1-sol", "astra"],
+    },
+    {
+      stored: "gpt-6.3-astra",
+      honest: ["astra", "gpt-6.3-astra"],
+      conflicts: ["sol", "gpt-6.2-sol", "opus"],
+    },
+  ])(
+    `spawn replay while ${state} preserves $stored and refuses changes before recovery`,
+    ({ stored, honest, conflicts }) =>
+      Effect.gen(function* replayIdentity() {
+        for (const model of honest) {
+          const world = fixture();
+          const host = world.host();
+
+          const report = yield* host.initialize(
+            entry,
+            { ...template, model: stored },
+            false
+          );
+
+          const requestId = `spawn/${entry.peonId}`;
+          const retryable = state === "retryable";
+
+          const checkpoint = {
+            idle: "idle",
+            running: "idle",
+            suspended: "suspended",
+            pending: "attaching",
+            retryable: "suspended",
+          } as const;
+
+          world.seedStored({
+            idleAt: 0,
+            report: {
+              ...report,
+              resolvedTemplate: { ...template, model: stored },
+              state: checkpoint[state],
+            },
+            pending:
+              state === "pending"
+                ? {
+                    kind: "spawn",
+                    requestId,
+                    boxRequestId: "pending",
+                    inputHash: "hash",
+                    resumeRequestId: "resume",
+                  }
+                : null,
+          });
+
+          if (retryable) {
+            world.seed(requestId, {
+              hash: yield* hashPeonText(JSON.stringify({ kind: "spawn" })),
+              retryable: true,
+            });
+          }
+
+          if (state === "running") {
+            world.crash();
+            yield* host
+              .command("prompt", "active", "PROMPT", { text: "original" })
+              .pipe(Effect.exit);
+            expect(world.read()?.report.state).toBe("running");
+          }
+
+          const before = structuredClone(world.read());
+          const calls = world.calls.length;
+          const writes = world.writes.length;
+          const alarm = world.alarm();
+
+          for (const different of conflicts) {
+            const failure = yield* host
+              .initialize(entry, { ...template, model: different }, false)
+              .pipe(Effect.flip);
+
+            expect(failure.reason).toContain("model");
+            expect(failure.reason).toContain("fresh peonId");
+          }
+
+          const changed = {
+            ...template,
+            model,
+            limits: { ...template.limits, cpus: template.limits.cpus + 1 },
+          };
+
+          if (stored !== "opus" && stored !== "sol") {
+            const failure = yield* host
+              .initialize(entry, changed, false)
+              .pipe(Effect.flip);
+
+            expect(failure.reason).toContain("limits");
+          }
+
+          expect(world.read()).toEqual(before);
+          expect(world.calls).toHaveLength(calls);
+          expect(world.writes).toHaveLength(writes);
+          expect(world.alarm()).toBe(alarm);
+
+          const resumed = yield* host.initialize(
+            entry,
+            stored === "opus" || stored === "sol"
+              ? changed
+              : { ...template, model },
+            false
+          );
+
+          expect(resumed.resolvedTemplate).toEqual({
+            ...template,
+            model: stored,
+          });
+          expect(resumed.state).toBe(
+            state === "suspended" ? "suspended" : "idle"
+          );
+        }
+      })
+  );
+}
+
 it.effect("pre-B rows replay the byte trace recorded on 32e68c9", () =>
   Effect.gen(function* legacyTrace() {
     const test = fixture();
@@ -290,7 +485,33 @@ it.effect("pre-B rows replay the byte trace recorded on 32e68c9", () =>
     const resumed = () =>
       test.host().command("resume", "legacy-resume", "RESUME");
 
+    yield* test.checkpoint(
+      {
+        idleAt: 0,
+        pending: {
+          boxRequestId:
+            "3360a22ad6acb3a1830d488b443f5acb2ec035c4eaf96e13f3553f452b10cefc",
+          inputHash:
+            "2b6261e974f28314ab9d1d2610ba7d3b9388754fd376a865369fba3d2fc1d35e",
+          kind: "spawn",
+          requestId: "spawn/peon-a",
+          resumeRequestId:
+            "2abab672076c9f62237cb2dcf3ca9afc8bafe24b3d0400b8a23c1b9cdf98ca6e",
+        },
+        report: {
+          ...entry,
+          state: "attaching",
+          bytes: null,
+          fault: null,
+          lastTurn: null,
+          resolvedTemplate: { ...template, model: "opus" },
+          usage: emptyPeonUsage,
+        },
+      },
+      30_000
+    );
     yield* test.host().initialize(entry, template, false);
+    expect(test.calls[0]?.body?.template?.model).toBe("opus");
     yield* TestClock.adjust("60 seconds");
     yield* test.host().idle();
     test.fail(
@@ -380,6 +601,13 @@ it.effect.each(["BoxSpawnRejected", "RetryExhausted"] as const)(
       });
 
       const before = test.calls.length;
+
+      const mismatch = yield* test
+        .host()
+        .initialize(entry, { ...template, model: "sol" }, false)
+        .pipe(Effect.flip);
+
+      expect(mismatch.reason).toContain("different spawn input for model");
       expect(
         yield* test.host().initialize(entry, template, false).pipe(Effect.flip)
       ).toMatchObject(refusal);

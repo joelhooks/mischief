@@ -76,6 +76,7 @@ import { BoxRequestHeld } from "./request-held.js";
 import { readSessionTail } from "./session-tail.js";
 import type { BoxOwner } from "./spend-protocol.js";
 import type { BoxTailCursorStale } from "./tail-cursor-stale.js";
+import { topologyLock } from "./topology-lock.js";
 import { unlanded, verifyWorkspace } from "./workspace-proof.js";
 import type { WorkspaceUnlanded } from "./workspace-unlanded.js";
 
@@ -103,6 +104,8 @@ export const PROMPT_TIME_BUDGET = {
 const REPAIR_CONTAINER_TIMEOUT = "30 seconds";
 
 const REPAIRS_AT_ONCE = 4;
+
+const CONTAINER_CHANGES_AT_ONCE = 16;
 
 const KEPT_AFTER_STOP =
   "Files and the session are kept, and tools may have run. Inspect the box, then send a new request ID for the next step.";
@@ -315,7 +318,7 @@ export class Boxes extends Context.Service<
           BoxOwner & { readonly containerId: string }
         >();
 
-        const topology = yield* Semaphore.make(1);
+        const topology = yield* topologyLock(CONTAINER_CHANGES_AT_ONCE);
 
         const runDocker = (args: readonly string[], input?: string) =>
           input === undefined
@@ -329,7 +332,7 @@ export class Boxes extends Context.Service<
 
         const docker = (args: readonly string[], input?: string) =>
           changesBoxNetwork(args)
-            ? topology.withPermit(
+            ? topology.whileChanging(
                 Effect.gen(function* changeTopology() {
                   owners.clear();
                   endpoints.clear();
@@ -624,7 +627,7 @@ export class Boxes extends Context.Service<
 
             return owner;
           },
-          (effect) => topology.withPermit(effect),
+          topology.whileStill,
           Effect.catchTag("PlatformError", hostFailure)
         );
 

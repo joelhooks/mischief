@@ -464,14 +464,7 @@ export const gatewayThinkerOptions = (
               return Option.none();
             }
 
-            if (ref.modelId === currentOpus && agent.model !== "opus") {
-              return Option.none();
-            }
-
-            const bridged =
-              agent.model === "opus"
-                ? { modelId: legacyOpus, provider: "claude-bridge" }
-                : bridgeSolRef(agent, ref);
+            const bridged = bridgeSolRef(agent, ref);
 
             const source = models.getModel(bridged.provider, bridged.modelId);
             const { workspace } = agent;

@@ -528,7 +528,9 @@ it.live(
       const failure = yield* Schema.decodeUnknownEffect(PeonRefused)(body);
 
       expect(body).not.toHaveProperty("code");
-      expect(failure.reason).toMatch(/^Peon object call failed:/u);
+      expect(failure.reason).toMatch(
+        /^Box generic-failure destroy returned HTTP 409/u
+      );
 
       const inspected = yield* post(world, "inspectPeon", { peonId });
 
@@ -592,6 +594,131 @@ const untilReport = (world: Workerd, state: string) =>
     ),
     Effect.retry({ schedule: Schedule.spaced("25 millis"), times: 200 })
   );
+
+it.live(
+  "a prompt racing the automatic suspend gets a retry time and retries run one turn",
+  () =>
+    Effect.gen(function* idleRace() {
+      const world = yield* prepare(60_000, [], undefined, { peons: true });
+      yield* start(world);
+      const peonId = "idle-race";
+      const input = { peonId, requestId: "review", text: "review" };
+
+      const spawn = yield* post(world, "spawnPeon", {
+        peonId,
+        template: "full",
+        overrides: { workspace, suspendAfter: 250 },
+      });
+
+      expect(spawn.status).toBe(200);
+      yield* readCalls(world).pipe(
+        Effect.filterOrFail(
+          (calls) => calls.some(({ path }) => path.endsWith("/suspend")),
+          () => "suspend has not reached the box"
+        ),
+        Effect.retry({ schedule: Schedule.spaced("10 millis"), times: 300 })
+      );
+      const busy = yield* post(world, "promptPeon", input);
+      expect(busy.status).toBe(422);
+      const refusal = yield* Schema.decodeUnknownEffect(PeonRefused)(busy.body);
+      expect(refusal.code).toBe("IdleSuspendPending");
+      expect(refusal.retryAt).toBeGreaterThan(0);
+      expect(refusal.reason).toContain("promptPeon");
+      yield* HttpClient.get(
+        `http://127.0.0.1:${world.boxPort}/__release-idle-suspend`
+      );
+      yield* post(world, "inspectPeon", { peonId }).pipe(
+        Effect.flatMap(({ body }) =>
+          Schema.decodeUnknownEffect(PeonReport)(body)
+        ),
+        Effect.filterOrFail(
+          (current) => current.pending === null,
+          () => "suspend still pending"
+        ),
+        Effect.retry({ schedule: Schedule.spaced("10 millis"), times: 200 })
+      );
+      const first = yield* post(world, "promptPeon", input);
+      expect(first.status).toBe(200);
+      expect((yield* post(world, "promptPeon", input)).body).toEqual(
+        first.body
+      );
+      expect(
+        (yield* readCalls(world)).filter(({ path }) => path.endsWith("/prompt"))
+      ).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  15_000
+);
+
+it.live(
+  "other pending operations tell a conflicting prompt what must finish",
+  () =>
+    Effect.gen(function* pendingConflicts() {
+      const world = yield* prepare(60_000, [], undefined, { peons: true });
+      yield* start(world);
+
+      for (const [kind, options] of Object.entries({
+        clone: { newPeonId: "copy" },
+        destroy: { discardWorkspace: true },
+        hibernate: {},
+        prompt: { text: "first" },
+        suspend: {},
+        resume: {},
+        spawn: {},
+      })) {
+        const peonId = `pending-${kind}`;
+
+        const spawn = yield* post(world, "spawnPeon", {
+          peonId,
+          template: "full",
+          overrides: { workspace },
+        });
+
+        expect(spawn.status).toBe(kind === "spawn" ? 422 : 200);
+
+        const requestId =
+          kind === "suspend"
+            ? `idle/${(yield* Schema.decodeUnknownEffect(PeonReport)(spawn.body)).updatedAt}/suspend`
+            : "original";
+
+        if (kind === "resume") {
+          expect((yield* post(world, "suspendPeon", { peonId })).status).toBe(
+            200
+          );
+        }
+
+        const original =
+          kind === "spawn"
+            ? spawn
+            : yield* post(world, `${kind}Peon`, {
+                peonId,
+                requestId,
+                ...options,
+              });
+
+        expect(original.status, JSON.stringify(original.body)).toBe(422);
+
+        const busy = yield* post(world, "promptPeon", {
+          peonId,
+          requestId: "review",
+          text: "review",
+        });
+
+        expect(busy.status).toBe(422);
+
+        const refusal = yield* Schema.decodeUnknownEffect(PeonRefused)(
+          busy.body
+        );
+
+        expect(
+          refusal.reason.startsWith(
+            `Peon ${peonId} already has pending ${kind}`
+          )
+        ).toBe(true);
+        expect(refusal.code).toBeUndefined();
+      }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  15_000
+);
 
 it.live(
   "a stopped box settles a pending suspend without racing a newer resume",

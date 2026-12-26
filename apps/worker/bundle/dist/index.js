@@ -58198,7 +58198,12 @@ var PeonReport = Schema5.Struct({
 });
 var PeonRefused = class extends Schema5.TaggedError()("PeonRefused", {
   reason: Schema5.String,
-  code: Schema5.optionalKey(Schema5.Union([PeonBoxRefusalCode, PeonTerminalCode])),
+  retryAt: Schema5.optionalKey(Schema5.Finite),
+  code: Schema5.optionalKey(Schema5.Union([
+    PeonBoxRefusalCode,
+    PeonTerminalCode,
+    Schema5.Literal("IdleSuspendPending")
+  ])),
   httpStatus: Schema5.optionalKey(Schema5.Int),
   managerCode: Schema5.optionalKey(PeonBoxRefusalCode),
   boxState: Schema5.optionalKey(PeonState)
@@ -89594,6 +89599,10 @@ var retryGuardMultiples = 4;
 var linkAlarmMs = 10 * 6e4;
 var linkMaxDelayMs = 6e4;
 var failure5 = (reason) => new PeonRefused({ reason });
+var idleSuspendId = (idleAt) => `idle/${idleAt}/suspend`;
+var concurrentCall = () => failure5(
+  "This peon is already handling a call; a concurrent turn would race its workspace. Use inspectPeon and retry the same requestId when it finishes."
+);
 var httpFailureDetails = ({ httpStatus, managerCode }) => {
   if (httpStatus === void 0) {
     return {};
@@ -90163,6 +90172,24 @@ var peonHost = ({
       })
     );
   });
+  const conflict = Effect77.fn("Peon.conflict")(function* conflict2(stored2, kind) {
+    const { pending, report: report2 } = stored2;
+    if (pending === null) {
+      return yield* concurrentCall();
+    }
+    if (kind === "prompt" && pending.kind === "suspend" && pending.sender === void 0 && pending.requestId === idleSuspendId(stored2.idleAt)) {
+      const now = yield* Clock19.currentTimeMillis;
+      const retryAt = pending.retryAt !== void 0 && pending.retryAt > now ? pending.retryAt : now + guardMs;
+      return yield* new PeonRefused({
+        code: "IdleSuspendPending",
+        reason: `Peon ${report2.peonId} is suspending after inactivity. The prompt was not queued. Retry promptPeon with the same requestId at ${retryAt} (Unix milliseconds) or once inspectPeon shows no pending operation.`,
+        retryAt
+      });
+    }
+    return yield* failure5(
+      `Peon ${report2.peonId} already has pending ${pending.kind}; a second call would race its workspace. Use inspectPeon and retry after that request completes, or destroyPeon after a recorded box fault.`
+    );
+  });
   const begin = Effect77.fn("Peon.begin")(function* begin2(kind, requestId3, event, options2 = {}) {
     const inputHash = yield* hashPeonText(
       JSON.stringify({
@@ -90187,9 +90214,7 @@ var peonHost = ({
         return options2.defer === true ? deferredRetryReport(stored2) : yield* recover();
       }
       if (stored2.pending.linkWait !== void 0 || kind !== "destroy" || stored2.report.fault === null) {
-        return yield* failure5(
-          `Peon ${stored2.report.peonId} already has pending ${stored2.pending.kind}; a second call would race its workspace. Use inspectPeon and retry after that request completes, or destroyPeon after a recorded box fault.`
-        );
+        return yield* conflict(stored2, kind);
       }
       stored2 = { ...stored2, pending: null };
     }
@@ -90241,6 +90266,9 @@ var peonHost = ({
   });
   return {
     command: begin,
+    busy: (prompt) => prompt ? requirePeon.pipe(
+      Effect77.flatMap((stored2) => conflict(stored2, "prompt"))
+    ) : Effect77.fail(concurrentCall()),
     idle: Effect77.fn("Peon.idle")(function* idle(source = "foreground") {
       const stored2 = yield* requirePeon;
       if (stored2.pending !== null) {
@@ -90249,7 +90277,7 @@ var peonHost = ({
       const now = yield* Clock19.currentTimeMillis;
       const at = idleAlarm(stored2);
       if (at !== null && at <= now) {
-        return yield* stored2.report.state === "idle" ? begin("suspend", `idle/${stored2.idleAt}/suspend`, "IDLE_TIMEOUT") : begin("hibernate", `idle/${stored2.idleAt}/hibernate`, "HIBERNATE");
+        return yield* stored2.report.state === "idle" ? begin("suspend", idleSuspendId(stored2.idleAt), "IDLE_TIMEOUT") : begin("hibernate", `idle/${stored2.idleAt}/hibernate`, "HIBERNATE");
       }
       yield* publish2(indexOf(stored2.report));
       yield* commit(stored2);
@@ -90554,10 +90582,14 @@ var fetchPeonTail = (env, { peonId, ...query }) => {
 };
 
 // src/peon-object.ts
+var decodeRefusal = Schema125.decodeUnknownOption(PeonRefused);
 var peonRpc = (operation) => Effect79.tryPromise({
-  catch: (error) => new PeonRefused({
-    reason: `Peon object call failed: ${String(error)}. Use inspectPeon before retrying; pending box operations keep their original requestId.`
-  }),
+  catch: (error) => Option64.getOrElse(
+    decodeRefusal(error),
+    () => new PeonRefused({
+      reason: `Peon object call failed: ${String(error)}. Use inspectPeon before retrying; pending box operations keep their original requestId.`
+    })
+  ),
   try: operation
 });
 var events = {
@@ -90658,7 +90690,7 @@ var Peon = class extends DurableObject4 {
       }
     });
   }
-  async run(effect) {
+  async run(effect, prompt = false) {
     if (!boxLinkReady(this.env, false)) {
       throw new PeonRefused({
         reason: this.env.MISCHIEF_BOX_LINK === "signed" ? "Signed peon boxes are unwired. Ask the desk to set MISCHIEF_PEON_BOXES=on, an HTTPS MISCHIEF_BOX_URL, and MISCHIEF_BOX_LINK_SIGNER, then retry with the same requestId." : "Peon boxes are off or unwired; starting one would bypass host authorization. Ask the desk to set MISCHIEF_PEON_BOXES=on, MISCHIEF_BOX_URL and MISCHIEF_BOX_KEY, then retry spawnPeon."
@@ -90667,11 +90699,7 @@ var Peon = class extends DurableObject4 {
     return await Effect79.runPromise(
       this.lock.withPermitsIfAvailable(1)(effect).pipe(
         Effect79.flatMap(
-          (value) => Option64.isSome(value) ? Effect79.succeed(value.value) : Effect79.fail(
-            new PeonRefused({
-              reason: "This peon is already handling a call; a concurrent turn would race its workspace. Use inspectPeon and retry the same requestId when it finishes."
-            })
-          )
+          (value) => Option64.isSome(value) ? Effect79.succeed(value.value) : this.host.busy(prompt)
         )
       )
     );
@@ -90680,21 +90708,22 @@ var Peon = class extends DurableObject4 {
     return await this.run(this.host.initialize(entry3, template, cloned));
   }
   async command(kind, requestId3, text, newPeonId, sender, disposition) {
-    return await this.run(
-      this.host.command(kind, requestId3, events[kind], {
-        ...disposition,
-        newPeonId,
-        sender,
-        text
-      }).pipe(
-        Effect79.catchTag(
-          "PeonRefused",
-          (refusal3) => refusal3.code === void 0 ? Effect79.fail(refusal3) : Effect79.succeed({
-            refusal: { code: refusal3.code, reason: refusal3.reason }
-          })
-        )
-      )
-    );
+    try {
+      return await this.run(
+        this.host.command(kind, requestId3, events[kind], {
+          ...disposition,
+          newPeonId,
+          sender,
+          text
+        }),
+        kind === "prompt"
+      );
+    } catch (error) {
+      if (Schema125.is(PeonRefused)(error)) {
+        return { refusal: Schema125.encodeSync(PeonRefused)(error) };
+      }
+      throw error;
+    }
   }
   async acceptMail(requestId3, text, sender) {
     const report2 = await this.run(

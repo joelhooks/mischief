@@ -99,6 +99,13 @@ const linkMaxDelayMs = 60_000;
 
 const failure = (reason: string) => new PeonRefused({ reason });
 
+const idleSuspendId = (idleAt: number) => `idle/${idleAt}/suspend`;
+
+const concurrentCall = () =>
+  failure(
+    "This peon is already handling a call; a concurrent turn would race its workspace. Use inspectPeon and retry the same requestId when it finishes."
+  );
+
 const httpFailureDetails = ({ httpStatus, managerCode }: PeonRefused) => {
   if (httpStatus === undefined) {
     return {};
@@ -956,6 +963,41 @@ export const peonHost = ({
     );
   });
 
+  const conflict = Effect.fn("Peon.conflict")(function* conflict(
+    stored: PeonStoredValue,
+    kind: (typeof PeonPending.Type)["kind"]
+  ) {
+    const { pending, report } = stored;
+
+    if (pending === null) {
+      return yield* concurrentCall();
+    }
+
+    if (
+      kind === "prompt" &&
+      pending.kind === "suspend" &&
+      pending.sender === undefined &&
+      pending.requestId === idleSuspendId(stored.idleAt)
+    ) {
+      const now = yield* Clock.currentTimeMillis;
+
+      const retryAt =
+        pending.retryAt !== undefined && pending.retryAt > now
+          ? pending.retryAt
+          : now + guardMs;
+
+      return yield* new PeonRefused({
+        code: "IdleSuspendPending",
+        reason: `Peon ${report.peonId} is suspending after inactivity. The prompt was not queued. Retry promptPeon with the same requestId at ${retryAt} (Unix milliseconds) or once inspectPeon shows no pending operation.`,
+        retryAt,
+      });
+    }
+
+    return yield* failure(
+      `Peon ${report.peonId} already has pending ${pending.kind}; a second call would race its workspace. Use inspectPeon and retry after that request completes, or destroyPeon after a recorded box fault.`
+    );
+  });
+
   const begin = Effect.fn("Peon.begin")(function* begin(
     kind: (typeof PeonPending.Type)["kind"],
     requestId: string,
@@ -999,9 +1041,7 @@ export const peonHost = ({
         kind !== "destroy" ||
         stored.report.fault === null
       ) {
-        return yield* failure(
-          `Peon ${stored.report.peonId} already has pending ${stored.pending.kind}; a second call would race its workspace. Use inspectPeon and retry after that request completes, or destroyPeon after a recorded box fault.`
-        );
+        return yield* conflict(stored, kind);
       }
 
       stored = { ...stored, pending: null };
@@ -1072,6 +1112,12 @@ export const peonHost = ({
 
   return {
     command: begin,
+    busy: (prompt: boolean) =>
+      prompt
+        ? requirePeon.pipe(
+            Effect.flatMap((stored) => conflict(stored, "prompt"))
+          )
+        : Effect.fail(concurrentCall()),
     idle: Effect.fn("Peon.idle")(function* idle(
       source: DriveSource = "foreground"
     ) {
@@ -1086,7 +1132,7 @@ export const peonHost = ({
 
       if (at !== null && at <= now) {
         return yield* stored.report.state === "idle"
-          ? begin("suspend", `idle/${stored.idleAt}/suspend`, "IDLE_TIMEOUT")
+          ? begin("suspend", idleSuspendId(stored.idleAt), "IDLE_TIMEOUT")
           : begin("hibernate", `idle/${stored.idleAt}/hibernate`, "HIBERNATE");
       }
 

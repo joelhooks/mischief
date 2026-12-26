@@ -238,17 +238,34 @@ const idleAlarm = (stored: PeonStoredValue) => {
 
 const indexOf = Schema.decodeUnknownSync(PeonIndexEntry);
 
-const freezeSpawnModel = (template: typeof PeonTemplate.Type) =>
-  template.model === "opus"
-    ? { ...template, model: "claude-opus-5-6" }
-    : template;
+const freezeSpawnModel = (template: typeof PeonTemplate.Type) => {
+  switch (template.model) {
+    case "opus": {
+      return { ...template, model: "claude-opus-5-6" };
+    }
+
+    case "sol": {
+      return { ...template, model: "gpt-6.2-sol" };
+    }
+
+    case "astra": {
+      return { ...template, model: "gpt-6.3-astra" };
+    }
+
+    default: {
+      return template;
+    }
+  }
+};
 
 const changedSpawnFields = (
   stored: typeof PeonTemplate.Type,
   requested: typeof PeonTemplate.Type
 ) => {
-  if (stored.model === "opus") {
-    return requested.model === "opus" || requested.model === "claude-opus-5-5"
+  if (stored.model === "opus" || stored.model === "sol") {
+    const legacy = stored.model === "opus" ? "claude-opus-5-5" : "gpt-6.1-sol";
+
+    return requested.model === stored.model || requested.model === legacy
       ? []
       : ["model"];
   }
@@ -302,13 +319,20 @@ export const assertPeonSpawnable = (template: typeof PeonTemplate.Type) => {
   }
 
   if (
-    !["opus", "sol", "claude-opus-5-5", "claude-opus-5-6"].includes(
-      template.model
-    )
+    ![
+      "opus",
+      "sol",
+      "astra",
+      "gpt-6.1-sol",
+      "gpt-6.2-sol",
+      "gpt-6.3-astra",
+      "claude-opus-5-5",
+      "claude-opus-5-6",
+    ].includes(template.model)
   ) {
     return Effect.fail(
       failure(
-        `Model ${template.model} is not in the box map; silently substituting would run the wrong model. Use opus, sol, claude-opus-5-5 or claude-opus-5-6 in spawnPeon overrides.`
+        `Model ${template.model} is not in the box map; silently substituting would run the wrong model. Use opus, sol, astra, gpt-6.1-sol, gpt-6.2-sol, gpt-6.3-astra, claude-opus-5-5 or claude-opus-5-6 in spawnPeon overrides.`
       )
     );
   }

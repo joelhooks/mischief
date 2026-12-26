@@ -8,9 +8,18 @@ import {
   PeonTombstone,
   tailPeonContract,
 } from "@mischief/core";
-import { Effect, Fiber, Layer, Option, Schedule, Schema } from "effect";
+import {
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Option,
+  Schedule,
+  Schema,
+} from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
+import { fixtureBundle } from "./fixture-bundle.js";
 import { freshCaller, kill, post, prepare, start } from "./workerd.js";
 import type { Workerd } from "./workerd.js";
 
@@ -324,6 +333,64 @@ it.live(
         200
       );
       expect((yield* inspect).body).not.toHaveProperty("lastSettled");
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "an unversioned full spawn stays on version one across an upgrade while fresh spawns and derived templates get version two",
+  () =>
+    Effect.gen(function* upgrade() {
+      const world = yield* prepare(60_000, [], undefined, { peons: true });
+      const fs = yield* FileSystem.FileSystem;
+      const entry = `${world.dir}/worker.js`;
+      const current = yield* fs.readFile(entry);
+      yield* fs.copyFile(yield* fixtureBundle("full-v1-worker.ts"), entry);
+      const before = yield* start(world);
+
+      const input = {
+        peonId: "pre-upgrade",
+        template: "full",
+        overrides: { workspace },
+      };
+
+      const original = yield* post(world, "spawnPeon", input);
+      expect(original.body).toMatchObject({
+        template: { name: "full", version: 1 },
+        resolvedTemplate: { limits: { pids: 512 } },
+      });
+      yield* kill(before);
+      yield* fs.writeFile(entry, current);
+      yield* start(world);
+      const calls = yield* readCalls(world);
+      const replay = yield* post(world, "spawnPeon", input);
+      expect(replay.body).toEqual(original.body);
+      expect(yield* readCalls(world)).toEqual(calls);
+
+      const fresh = yield* post(world, "spawnPeon", {
+        ...input,
+        peonId: "post-upgrade",
+        overrides: { workspace, model: "astra" },
+      });
+
+      expect(fresh.body).toMatchObject({
+        template: { name: "full", version: 2 },
+        resolvedTemplate: {
+          model: "gpt-6.3-astra",
+          limits: { pids: 2048, memory: "4g" },
+        },
+      });
+
+      const saved = yield* post(world, "savePeonTemplate", {
+        name: "new-recipe",
+        extends: "full",
+        overrides: { model: "sol" },
+      });
+
+      expect(saved.body).toMatchObject({
+        extends: { name: "full", version: 2 },
+        template: { limits: { pids: 2048 } },
+      });
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
 );
@@ -959,7 +1026,7 @@ it.live(
       });
 
       expect(saved.body).toMatchObject({
-        template: { limits: { cpus: 4, memory: "4g", pids: 512, tmp: "1g" } },
+        template: { limits: { cpus: 4, memory: "4g", pids: 2048, tmp: "1g" } },
         version: 1,
       });
 

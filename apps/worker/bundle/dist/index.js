@@ -58634,6 +58634,16 @@ var catalog_v1_default = {
 };
 
 // ../../packages/core/dist/peons/templates.js
+var BoxModel = Schema7.Literals([
+  "opus",
+  "sol",
+  "astra",
+  "gpt-6.1-sol",
+  "gpt-6.2-sol",
+  "gpt-6.3-astra",
+  "claude-opus-5-5",
+  "claude-opus-5-6"
+]);
 var PeonCatalog = Schema7.Struct({
   entries: Schema7.Array(Schema7.Struct({
     cellReady: Schema7.Boolean,
@@ -58644,7 +58654,7 @@ var PeonCatalog = Schema7.Struct({
     }),
     input: Schema7.String,
     kind: Schema7.String,
-    model: Schema7.String,
+    model: Schema7.Literals([...BoxModel.literals, "gpt-6-luna"]),
     needs: Schema7.Array(Schema7.String),
     output: Schema7.String,
     owner: Schema7.String,
@@ -58675,11 +58685,21 @@ var mergePeonTemplate = (base3, overrides) => Schema7.decodeUnknownEffect(PeonTe
   workspace: base3.workspace === void 0 && overrides.workspace === void 0 ? void 0 : { ...base3.workspace, ...overrides.workspace }
 }).pipe(Effect4.mapError(() => new PeonRefused({
   reason: "Template overrides do not resolve to a valid template. Supply a complete owner/repo and 40-hex SHA workspace, positive limits (limits.memory and limits.tmp use positive integer sizes with b, k, m or g units) and millisecond timers; retry savePeonTemplate or spawnPeon."
-})), Effect4.filterOrFail((template) => ["opus", "sol", "claude-opus-5-5", "claude-opus-5-6"].includes(template.model), (template) => new PeonRefused({
-  reason: `Model ${template.model} is outside the slice-1 box map; substituting it would run the wrong model. Set model to opus, sol, claude-opus-5-5 or claude-opus-5-6 in savePeonTemplate or spawnPeon overrides.`
+})), Effect4.filterOrFail((template) => Schema7.is(BoxModel)(template.model), (template) => new PeonRefused({
+  reason: `Model ${template.model} is outside the slice-1 box map; substituting it would run the wrong model. Set model to opus, sol, astra, gpt-6.1-sol, gpt-6.2-sol, gpt-6.3-astra, claude-opus-5-5 or claude-opus-5-6 in savePeonTemplate or spawnPeon overrides.`
 })));
+var catalogBoxModel = (model2) => model2 === "gpt-6-luna" ? "sol" : model2;
 var builtinPeonTemplates = [
   { name: "full", template: fullPeonTemplate, version: 1 },
+  {
+    extends: { name: "full", version: 1 },
+    name: "full",
+    template: {
+      ...fullPeonTemplate,
+      limits: { ...fullPeonTemplate.limits, pids: 2048 }
+    },
+    version: 2
+  },
   {
     extends: { name: "full", version: 1 },
     name: "read-only",
@@ -58703,7 +58723,7 @@ var builtinPeonTemplates = [
       ...fullPeonTemplate,
       catalogModel: entry3.model,
       cellReady: entry3.cellReady,
-      model: entry3.model === "opus" ? "opus" : "sol",
+      model: catalogBoxModel(entry3.model),
       needs: entry3.needs,
       thinking: entry3.thinking,
       warm: {
@@ -89676,10 +89696,26 @@ var idleAlarm = (stored2) => {
   );
 };
 var indexOf = Schema120.decodeUnknownSync(PeonIndexEntry);
-var freezeSpawnModel = (template) => template.model === "opus" ? { ...template, model: "claude-opus-5-6" } : template;
+var freezeSpawnModel = (template) => {
+  switch (template.model) {
+    case "opus": {
+      return { ...template, model: "claude-opus-5-6" };
+    }
+    case "sol": {
+      return { ...template, model: "gpt-6.2-sol" };
+    }
+    case "astra": {
+      return { ...template, model: "gpt-6.3-astra" };
+    }
+    default: {
+      return template;
+    }
+  }
+};
 var changedSpawnFields = (stored2, requested) => {
-  if (stored2.model === "opus") {
-    return requested.model === "opus" || requested.model === "claude-opus-5-5" ? [] : ["model"];
+  if (stored2.model === "opus" || stored2.model === "sol") {
+    const legacy = stored2.model === "opus" ? "claude-opus-5-5" : "gpt-6.1-sol";
+    return requested.model === stored2.model || requested.model === legacy ? [] : ["model"];
   }
   const retry = freezeSpawnModel(requested);
   return Struct.keys(PeonTemplate.fields).filter(
@@ -89713,12 +89749,19 @@ var assertPeonSpawnable = (template) => {
       )
     );
   }
-  if (!["opus", "sol", "claude-opus-5-5", "claude-opus-5-6"].includes(
-    template.model
-  )) {
+  if (![
+    "opus",
+    "sol",
+    "astra",
+    "gpt-6.1-sol",
+    "gpt-6.2-sol",
+    "gpt-6.3-astra",
+    "claude-opus-5-5",
+    "claude-opus-5-6"
+  ].includes(template.model)) {
     return Effect77.fail(
       failure5(
-        `Model ${template.model} is not in the box map; silently substituting would run the wrong model. Use opus, sol, claude-opus-5-5 or claude-opus-5-6 in spawnPeon overrides.`
+        `Model ${template.model} is not in the box map; silently substituting would run the wrong model. Use opus, sol, astra, gpt-6.1-sol, gpt-6.2-sol, gpt-6.3-astra, claude-opus-5-5 or claude-opus-5-6 in spawnPeon overrides.`
       )
     );
   }

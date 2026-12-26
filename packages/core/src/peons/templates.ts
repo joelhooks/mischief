@@ -11,6 +11,17 @@ export const PEON_CATALOG_SOURCE = {
   sha256: "8891e9fe41985ab588b7007c308f1572cab3067dea4626331b2734b235571f0a",
 };
 
+const BoxModel = Schema.Literals([
+  "opus",
+  "sol",
+  "astra",
+  "gpt-6.1-sol",
+  "gpt-6.2-sol",
+  "gpt-6.3-astra",
+  "claude-opus-5-5",
+  "claude-opus-5-6",
+]);
+
 export const PeonCatalog = Schema.Struct({
   entries: Schema.Array(
     Schema.Struct({
@@ -22,7 +33,7 @@ export const PeonCatalog = Schema.Struct({
       }),
       input: Schema.String,
       kind: Schema.String,
-      model: Schema.String,
+      model: Schema.Literals([...BoxModel.literals, "gpt-6-luna"]),
       needs: Schema.Array(Schema.String),
       output: Schema.String,
       owner: Schema.String,
@@ -71,20 +82,30 @@ export const mergePeonTemplate = (
         })
     ),
     Effect.filterOrFail(
-      (template) =>
-        ["opus", "sol", "claude-opus-5-5", "claude-opus-5-6"].includes(
-          template.model
-        ),
+      (template) => Schema.is(BoxModel)(template.model),
       (template) =>
         new PeonRefused({
-          reason: `Model ${template.model} is outside the slice-1 box map; substituting it would run the wrong model. Set model to opus, sol, claude-opus-5-5 or claude-opus-5-6 in savePeonTemplate or spawnPeon overrides.`,
+          reason: `Model ${template.model} is outside the slice-1 box map; substituting it would run the wrong model. Set model to opus, sol, astra, gpt-6.1-sol, gpt-6.2-sol, gpt-6.3-astra, claude-opus-5-5 or claude-opus-5-6 in savePeonTemplate or spawnPeon overrides.`,
         })
     )
   );
 
+export const catalogBoxModel = (
+  model: (typeof peonCatalog.entries)[number]["model"]
+) => (model === "gpt-6-luna" ? "sol" : model);
+
 export const builtinPeonTemplates: readonly (typeof PeonTemplateVersion.Type)[] =
   [
     { name: "full", template: fullPeonTemplate, version: 1 },
+    {
+      extends: { name: "full", version: 1 },
+      name: "full",
+      template: {
+        ...fullPeonTemplate,
+        limits: { ...fullPeonTemplate.limits, pids: 2048 },
+      },
+      version: 2,
+    },
     {
       extends: { name: "full", version: 1 },
       name: "read-only",
@@ -108,7 +129,7 @@ export const builtinPeonTemplates: readonly (typeof PeonTemplateVersion.Type)[] 
         ...fullPeonTemplate,
         catalogModel: entry.model,
         cellReady: entry.cellReady,
-        model: entry.model === "opus" ? "opus" : "sol",
+        model: catalogBoxModel(entry.model),
         needs: entry.needs,
         thinking: entry.thinking,
         warm: {

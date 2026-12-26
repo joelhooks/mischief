@@ -10,6 +10,8 @@ import {
 import { PeonState, PeonTemplate } from "../src/peons/schema.js";
 import {
   builtinPeonTemplates,
+  catalogBoxModel,
+  PeonCatalog,
   fullPeonTemplate,
   mergePeonTemplate,
   peonCatalog,
@@ -190,10 +192,19 @@ it.effect.prop(
 );
 
 it.effect.prop(
-  "template overrides accept only the two aliases and both pinned Opus versions",
+  "template overrides accept only three aliases and five exact box versions",
   {
     model: Schema.Union([
-      Schema.Literals(["opus", "sol", "claude-opus-5-5", "claude-opus-5-6"]),
+      Schema.Literals([
+        "opus",
+        "sol",
+        "astra",
+        "gpt-6.1-sol",
+        "gpt-6.2-sol",
+        "gpt-6.3-astra",
+        "claude-opus-5-5",
+        "claude-opus-5-6",
+      ]),
       Schema.String,
     ]),
   },
@@ -204,19 +215,50 @@ it.effect.prop(
       );
 
       if (
-        ["opus", "sol", "claude-opus-5-5", "claude-opus-5-6"].includes(model)
+        [
+          "opus",
+          "sol",
+          "astra",
+          "gpt-6.1-sol",
+          "gpt-6.2-sol",
+          "gpt-6.3-astra",
+          "claude-opus-5-5",
+          "claude-opus-5-6",
+        ].includes(model)
       ) {
         expect(Result.isSuccess(result)).toBe(true);
       } else {
         expect(Result.isFailure(result)).toBe(true);
 
         if (Result.isFailure(result)) {
-          expect(result.failure.reason).toContain(
-            "opus, sol, claude-opus-5-5 or claude-opus-5-6"
-          );
+          expect(result.failure.reason).toContain("gpt-6.3-astra");
           expect(result.failure.reason).toContain("spawnPeon");
         }
       }
+    })
+);
+
+const withModel = (model: string) => ({
+  ...peonCatalog,
+  entries: peonCatalog.entries.map((entry) => ({ ...entry, model })),
+});
+
+it.effect(
+  "catalog entries preserve Astra and reject unknown models instead of routing them to Sol",
+  () =>
+    Effect.gen(function* catalogModels() {
+      for (const model of ["astra", "gpt-6.3-astra"]) {
+        const decoded = yield* Schema.decodeUnknownEffect(PeonCatalog)(
+          withModel(model)
+        );
+
+        for (const entry of decoded.entries) {
+          expect(catalogBoxModel(entry.model)).toBe(model);
+        }
+      }
+
+      expect(Schema.is(PeonCatalog)(withModel("astra-unknown"))).toBe(false);
+      expect(catalogBoxModel("gpt-6-luna")).toBe("sol");
     })
 );
 

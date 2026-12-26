@@ -288,7 +288,11 @@ it.effect.each([
   { model: "opus", expected: "claude-opus-5-6" },
   { model: "claude-opus-5-5", expected: "claude-opus-5-5" },
   { model: "claude-opus-5-6", expected: "claude-opus-5-6" },
-  { model: "sol", expected: "sol" },
+  { model: "sol", expected: "gpt-6.2-sol" },
+  { model: "astra", expected: "gpt-6.3-astra" },
+  { model: "gpt-6.1-sol", expected: "gpt-6.1-sol" },
+  { model: "gpt-6.2-sol", expected: "gpt-6.2-sol" },
+  { model: "gpt-6.3-astra", expected: "gpt-6.3-astra" },
 ])(
   "fresh recipes freeze $model before dispatch while clones inherit the stored model",
   ({ model, expected }) =>
@@ -344,8 +348,23 @@ for (const state of [
     },
     {
       stored: "sol",
-      honest: ["sol"],
-      conflicts: ["opus", "claude-opus-5-6", "claude-opus-5-5"],
+      honest: ["sol", "gpt-6.1-sol"],
+      conflicts: ["opus", "gpt-6.2-sol", "astra"],
+    },
+    {
+      stored: "gpt-6.1-sol",
+      honest: ["gpt-6.1-sol"],
+      conflicts: ["sol", "gpt-6.2-sol", "astra"],
+    },
+    {
+      stored: "gpt-6.2-sol",
+      honest: ["sol", "gpt-6.2-sol"],
+      conflicts: ["gpt-6.1-sol", "astra"],
+    },
+    {
+      stored: "gpt-6.3-astra",
+      honest: ["astra", "gpt-6.3-astra"],
+      conflicts: ["sol", "gpt-6.2-sol", "opus"],
     },
   ])(
     `spawn replay while ${state} preserves $stored and refuses changes before recovery`,
@@ -426,7 +445,7 @@ for (const state of [
             limits: { ...template.limits, cpus: template.limits.cpus + 1 },
           };
 
-          if (stored !== "opus") {
+          if (stored !== "opus" && stored !== "sol") {
             const failure = yield* host
               .initialize(entry, changed, false)
               .pipe(Effect.flip);
@@ -441,7 +460,9 @@ for (const state of [
 
           const resumed = yield* host.initialize(
             entry,
-            stored === "opus" ? changed : { ...template, model },
+            stored === "opus" || stored === "sol"
+              ? changed
+              : { ...template, model },
             false
           );
 

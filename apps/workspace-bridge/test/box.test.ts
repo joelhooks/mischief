@@ -73,6 +73,7 @@ import {
 } from "../src/box/protocol.js";
 import type { BoxTemplate } from "../src/box/protocol.js";
 import { receiptKey } from "../src/box/receipt.js";
+import { BoxRequestHeld } from "../src/box/request-held.js";
 import { boxRunnerLayer } from "../src/box/runner.js";
 import { SpendLedger } from "../src/box/spend-ledger.js";
 import { spendMessage, spendReading } from "../src/box/spend-protocol.js";
@@ -4362,7 +4363,7 @@ for (const loseExportReply of [false, true]) {
   );
 }
 
-const signedHost = Effect.fnUntraced(function* signedHost(
+const workerHost = Effect.fnUntraced(function* workerHost(
   link: Parameters<typeof peonBox>[0]
 ) {
   const store = yield* Ref.make<{
@@ -4434,7 +4435,7 @@ it.effect(
       );
 
       const port = yield* boot;
-      const { host, stored } = yield* signedHost(control.link);
+      const { host, stored } = yield* workerHost(control.link);
       yield* host()
         .initialize(
           {
@@ -5009,7 +5010,7 @@ it.effect.each(["dropped connection", "turn limit"] as const)(
       const replay = yield* box.prompt("stuck");
       expect(replay.status).toBe(409);
       const refused = yield* replay.text;
-      expect(refused).toContain("began but has no committed result");
+      expect(refused).toContain("Repeat the same request ID to try again");
       expect(refused).not.toContain('"code"');
       expect(yield* box.turns).toBe(1);
     }).pipe(Effect.provide(liveBoxTest))
@@ -5507,11 +5508,12 @@ const actOnceFree = Effect.fnUntraced(function* actOnceFree(
 });
 
 const expectCutOff = Effect.fnUntraced(function* expectCutOff(
-  action: Parameters<(typeof Boxes.Service)["act"]>[0]
+  action: Parameters<(typeof Boxes.Service)["act"]>[0],
+  state: "idle" | "suspended" = "suspended"
 ) {
   const failure = yield* Effect.flip(actOnceFree(action));
   expect(failure).toBeInstanceOf(PromptFailed);
-  expect(failure).toMatchObject({ state: "suspended", status: 504 });
+  expect(failure).toMatchObject({ state, status: 504 });
   expect(failure.message).toContain("This prompt turn was cut off");
 });
 
@@ -5580,7 +5582,7 @@ it.effect.each(["full", "browser"] as const)(
 );
 
 it.effect(
-  "a box whose container won't stop stays running with its receipt open, and the next request repairs it",
+  "a box whose container won't stop refuses every request without recording it, and the same request works once it stops",
   () =>
     Effect.gen(function* stubbornContainer() {
       const fixture = yield* orphanFixture;
@@ -5589,12 +5591,34 @@ it.effect(
       const refused = yield* Deferred.make<undefined>();
       yield* fixture.orphan("stubborn", "healthy");
       const prompt = workPrompt("stubborn", "orphaned");
+      const fresh = workPrompt("stubborn", "fresh");
 
       yield* Effect.gen(function* stubborn() {
-        const held = yield* Effect.flip(actOnceFree(prompt));
-        expect(held).toBeInstanceOf(BridgeFailure);
-        expect(held.message).toContain("began but has no committed result");
-        expect(held.status).toBe(409);
+        const requests = `${fixture.config.metadata}/stubborn/requests`;
+        const before = yield* fs.readDirectory(requests);
+
+        for (const action of [
+          prompt,
+          fresh,
+          { action: "suspend", peonId: "stubborn", requestId: "sleep" },
+          { action: "export", peonId: "stubborn" },
+          {
+            action: "destroy",
+            discardWorkspace: true,
+            peonId: "stubborn",
+            requestId: "destroy",
+          },
+        ] as const) {
+          const refusedAction = yield* Effect.flip(actOnceFree(action));
+          expect(refusedAction).toBeInstanceOf(BridgeFailure);
+          expect(refusedAction).not.toBeInstanceOf(BoxRequestHeld);
+          expect(refusedAction.status).toBe(409);
+          expect(refusedAction.message).toContain(
+            "Repeat the same request ID to try again"
+          );
+        }
+
+        expect(yield* fs.readDirectory(requests)).toEqual(before);
         expect(
           yield* fs.readFileString(
             yield* fixture.receiptFile("stubborn", "orphaned")
@@ -5611,10 +5635,8 @@ it.effect(
         yield* expectCutOff(workPrompt("healthy", "orphaned"));
 
         yield* Ref.set(stuck, false);
-        yield* expectCutOff(prompt);
-        expect(
-          yield* actOnceFree(workPrompt("stubborn", "next"))
-        ).toMatchObject({ output: "verdict" });
+        expect(yield* actOnceFree(fresh)).toMatchObject({ output: "verdict" });
+        yield* expectCutOff(prompt, "idle");
       }).pipe(
         Effect.provide(
           fixture.restart((command) => {
@@ -5808,7 +5830,93 @@ it.effect.each(["receipt", "box record"] as const)(
     }).pipe(Effect.provide(liveBoxTest))
 );
 
-it.effect("at most four boxes are repaired at once", () =>
+it.effect.each(["local", "signed"] as const)(
+  "over the %s link, the Worker never stores a peon as running for good when its box can't be repaired yet",
+  (mode) =>
+    Effect.gen(function* workerKeepsAccess() {
+      const fixture = yield* orphanFixture;
+      const stuck = yield* Ref.make(false);
+      const peonId = "worker-stubborn";
+
+      const runner = Runner.of({
+        run: (command) =>
+          Ref.get(stuck).pipe(
+            Effect.flatMap((refuse) =>
+              refuse && isStopOf(command, peonId)
+                ? Effect.fail(refusal("Fixture container won't stop", 503))
+                : fixture.runner.run(command)
+            )
+          ),
+      });
+
+      const manager = yield* boxServer(fixture, runner, mode === "signed");
+
+      const { boot, control } = yield* linkFixture(
+        manager,
+        `${fixture.root}/box-link.sqlite`
+      );
+
+      const port = mode === "signed" ? yield* boot : manager;
+
+      const { host, stored } = yield* workerHost(
+        mode === "signed"
+          ? control.link
+          : {
+              key: Redacted.value(controlKey),
+              mode,
+              url: "http://boxes.test.invalid",
+            }
+      );
+
+      const prompt = (requestId: string) =>
+        host().command("prompt", requestId, "PROMPT", { text: "work" });
+
+      yield* Effect.gen(function* driveWorker() {
+        yield* host().initialize(
+          {
+            owner: "did:web:owner.test.invalid",
+            peonId,
+            state: "spawned",
+            template: { name: "full", version: 1 },
+            updatedAt: 0,
+          },
+          { ...fullPeonTemplate, workspace: fixture.template.workspace },
+          false
+        );
+        yield* prompt("first");
+        yield* fixture.markRunning(peonId);
+        yield* Ref.set(stuck, true);
+
+        const refused = yield* Effect.flip(prompt("next"));
+        expect(refused.code).toBeUndefined();
+        expect((yield* stored).value).toMatchObject({
+          pending: { requestId: "next" },
+          report: { state: "suspended" },
+        });
+        expect((yield* stored).alarm).not.toBeNull();
+
+        while ((yield* stored).value?.pending !== null) {
+          yield* TestClock.adjust("10 seconds");
+          yield* host().idle("alarm");
+        }
+
+        expect((yield* stored).value?.report).toMatchObject({
+          state: "suspended",
+          terminalFault: { code: "RetryExhausted", requestId: "next" },
+        });
+
+        yield* Ref.set(stuck, false);
+        expect(yield* prompt("next")).toMatchObject({
+          lastTurn: { output: "verdict" },
+          state: "idle",
+        });
+      }).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, loopbackFetch(port))
+      );
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect("four boxes are repaired at once, and the rest after them", () =>
   Effect.gen(function* manyOrphans() {
     const fixture = yield* orphanFixture;
     const peonIds = ["one", "two", "three", "four", "five", "six"];
@@ -5833,9 +5941,9 @@ it.effect("at most four boxes are repaired at once", () =>
       yield* Deferred.succeed(release, undefined);
 
       for (const peonId of peonIds) {
-        expect(
-          yield* actOnceFree({ action: "suspend", peonId, requestId: "sleep" })
-        ).toMatchObject({ state: "suspended" });
+        yield* boxes
+          .inspect(peonId)
+          .pipe(Effect.repeat({ until: ({ state }) => state === "suspended" }));
       }
     }).pipe(
       Effect.provide(

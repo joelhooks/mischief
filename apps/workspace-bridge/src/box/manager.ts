@@ -107,6 +107,12 @@ const REPAIRS_AT_ONCE = 4;
 const KEPT_AFTER_STOP =
   "Files and the session are kept, and tools may have run. Inspect the box, then send a new request ID for the next step.";
 
+const stillRunning = () =>
+  refusal(
+    "A prompt turn in this box was cut off, but its container could not be stopped and parked, so the turn may still be running. This call started and recorded nothing. Repeat the same request ID to try again. If this keeps failing, check the box's container on its host.",
+    409
+  );
+
 const cutOff = () =>
   refusal(`This prompt turn was cut off. ${KEPT_AFTER_STOP}`, 504);
 
@@ -1306,7 +1312,7 @@ export class Boxes extends Context.Service<
           },
           (repair, box) =>
             repair.pipe(
-              Effect.catch(({ message }) =>
+              Effect.tapError(({ message }) =>
                 Effect.logError(
                   "Box still counts as running after its turn lost its manager. Check its container; the next request for this box repairs it again."
                 ).pipe(
@@ -1315,7 +1321,8 @@ export class Boxes extends Context.Service<
                     failure: diagnosticOf(message),
                   })
                 )
-              )
+              ),
+              Effect.mapError(stillRunning)
             )
         );
 
@@ -1325,11 +1332,12 @@ export class Boxes extends Context.Service<
         ) =>
           locked(
             ids,
-            load(ids[0]).pipe(
+            Effect.option(load(ids[0])).pipe(
               Effect.flatMap((box) =>
-                box.state === "running" ? repairOrphan(box) : Effect.void
+                Option.isSome(box) && box.value.state === "running"
+                  ? repairOrphan(box.value)
+                  : Effect.void
               ),
-              Effect.ignore,
               Effect.andThen(effect)
             )
           );
@@ -2657,7 +2665,10 @@ export class Boxes extends Context.Service<
         yield* Effect.forEach(
           orphans,
           (box) =>
-            repairOrphan(box).pipe(Effect.ensuring(unlock([box.peonId]))),
+            repairOrphan(box).pipe(
+              Effect.ignore,
+              Effect.ensuring(unlock([box.peonId]))
+            ),
           { concurrency: REPAIRS_AT_ONCE, discard: true }
         ).pipe(Effect.forkScoped);
 

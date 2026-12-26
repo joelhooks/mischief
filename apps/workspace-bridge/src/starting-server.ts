@@ -1,22 +1,29 @@
 import { createServer } from "@mischief/model-bridge/server";
 
-export const startingServer = (message: string) => {
-  const starting = JSON.stringify({
-    error: { message, type: "workspace_bridge_error" },
-  });
+type RequestHandler = NonNullable<Parameters<typeof createServer>[1]>;
 
-  const refuseUntilReady: Parameters<typeof createServer>[1] = (
-    _request,
-    response
-  ) => {
-    response
-      .writeHead(503, {
-        "cache-control": "no-store",
-        "content-type": "application/json",
-        "retry-after": "3",
-      })
-      .end(starting);
+export const notServing = (message: string) => ({
+  body: { error: { message, type: "workspace_bridge_error" } },
+  headers: {
+    "cache-control": "no-store",
+    "content-type": "application/json",
+    "retry-after": "3",
+  },
+  status: 503,
+});
+
+export const refuseAll = (
+  refusal: ReturnType<typeof notServing>
+): RequestHandler => {
+  const body = JSON.stringify(refusal.body);
+
+  return (_request, response) => {
+    response.writeHead(refusal.status, refusal.headers).end(body);
   };
+};
+
+export const startingServer = (message: string) => {
+  const refuseUntilReady = refuseAll(notServing(message));
 
   return () => {
     const server = createServer().on("request", refuseUntilReady);

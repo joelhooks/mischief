@@ -146,6 +146,6 @@ export const linkFixture = Effect.fn("fixture.boxIngress")(
       ).pipe(Layer.provide(BoxLinkLedger.layer(ledgerPath)))
     );
 
-    return { control, spend, boot };
+    return { control, spend, pins, boot };
   }
 );

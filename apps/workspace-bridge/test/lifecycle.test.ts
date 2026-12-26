@@ -46,6 +46,7 @@ it.effect.prop(
               ),
             () => Ref.update(active, (n) => n - 1)
           ),
+        prepareFailures: Effect.succeed(0),
         sweep: Effect.void,
       });
 
@@ -106,6 +107,7 @@ it.effect(
                   () => Effect.never,
                   () => Ref.set(released, true)
                 ),
+              prepareFailures: Effect.succeed(0),
               sweep: Effect.void,
             })
           )
@@ -148,6 +150,7 @@ it.effect(
                 Effect.andThen(Deferred.succeed(closed, true))
               )
           ),
+        prepareFailures: Effect.succeed(0),
         sweep: Effect.void,
       });
 

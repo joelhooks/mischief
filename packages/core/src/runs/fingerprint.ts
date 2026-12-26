@@ -1,22 +1,27 @@
-import { Effect, Option, Schema } from "effect";
+import { Array as Arr, Effect, Option, Predicate, Schema } from "effect";
 import * as Digest from "effect/crypto/Digest";
 import { Hex } from "effect/encoding";
 import type { AnyActor } from "xstate";
 
 export const canonical = (value: Schema.Json): string => {
-  if (Schema.is(Schema.Array(Schema.Json))(value)) {
+  if (Arr.isArray<Schema.Json>(value)) {
     return `[${value.map((item) => canonical(item)).join(",")}]`;
   }
 
-  if (Schema.is(Schema.Record(Schema.String, Schema.Json))(value)) {
-    const fields = Object.entries(value)
-      .toSorted(([left], [right]) => (left < right ? -1 : 1))
-      .map(([name, field]) => `${JSON.stringify(name)}:${canonical(field)}`);
-
-    return `{${fields.join(",")}}`;
+  if (
+    Predicate.isNull(value) ||
+    Predicate.isString(value) ||
+    Predicate.isNumber(value) ||
+    Predicate.isBoolean(value)
+  ) {
+    return JSON.stringify(value);
   }
 
-  return JSON.stringify(value);
+  const fields = Object.entries(value)
+    .toSorted(([left], [right]) => (left < right ? -1 : 1))
+    .map(([name, field]) => `${JSON.stringify(name)}:${canonical(field)}`);
+
+  return `{${fields.join(",")}}`;
 };
 
 export const fingerprintOf = (

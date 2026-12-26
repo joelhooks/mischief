@@ -262,8 +262,13 @@ export class PeonRefused extends Schema.TaggedError<PeonRefused>()(
   "PeonRefused",
   {
     reason: Schema.String,
+    retryAt: Schema.optionalKey(Schema.Finite),
     code: Schema.optionalKey(
-      Schema.Union([PeonBoxRefusalCode, PeonTerminalCode])
+      Schema.Union([
+        PeonBoxRefusalCode,
+        PeonTerminalCode,
+        Schema.Literal("IdleSuspendPending"),
+      ])
     ),
     httpStatus: Schema.optionalKey(Schema.Int),
     managerCode: Schema.optionalKey(PeonBoxRefusalCode),

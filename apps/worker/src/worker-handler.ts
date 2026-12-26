@@ -1,4 +1,5 @@
 // @effect-diagnostics asyncFunction:off -- the Worker's fetch handler is a Promise API.
+import { callerName } from "@mischief/core";
 import { mischiefApiSpec } from "@mischief/plan-run";
 import { staticResolver } from "@rat-king/mailbox-client/auth";
 import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
@@ -6,7 +7,12 @@ import { Effect, Layer, Option, Result, Schema } from "effect";
 
 import { callerThinksFrom, FLEET_CALLER_THINKS_VAR } from "./caller-thinks.js";
 import { serveDeskWake } from "./desk-waker-http.js";
-import { MAX_FLEET_BODY_BYTES, readFleetBody } from "./fleet-body.js";
+import {
+  bodyTooLarge,
+  FLEET_BODY_TOO_LARGE,
+  readFleetBody,
+  withReadBody,
+} from "./fleet-body.js";
 import {
   credentialMatches,
   fleetCredentialRefusal,
@@ -187,77 +193,64 @@ const fleetReachChecked = (capability: string) =>
   capability === "createSchedule" ||
   capability === "reviseRun";
 
-const refuseDirectoryBody = (
-  name: string,
-  capability: string,
-  kind:
-    | "FleetBodyTooLarge"
-    | "FleetCredentialScanLimit"
-    | "FleetSubmissionRefused",
-  message: string
-) => {
+const logBodyRefusal = (name: string, capability: string, kind: string) => {
   Effect.runSync(
     Effect.logInfo(
       `Fleet request body refused ${JSON.stringify({ name, capability, kind })}`
     )
   );
-
-  return {
-    refusal: Response.json(
-      { error: kind, message },
-      { status: kind === "FleetBodyTooLarge" ? 413 : 403 }
-    ),
-  };
 };
 
-const directoryBody = async (
-  request: Request,
-  env: LookupEvidenceEnv,
-  name: string,
-  capability: string,
-  issuer: string
-) => {
-  const refusal = fleetCapabilityRefusal(env, name, capability);
+const credentialResponse = (name: string, capability: string, body: string) => {
+  const message = fleetReachChecked(capability)
+    ? fleetCredentialRefusal(body)
+    : null;
 
-  if (refusal !== null) {
+  if (message === null) {
+    return null;
+  }
+
+  const error = fleetScanUnfinished(message)
+    ? "FleetCredentialScanLimit"
+    : "FleetSubmissionRefused";
+
+  logBodyRefusal(name, capability, error);
+
+  return Response.json({ error, message }, { status: 403 });
+};
+
+const admitBody = async (
+  request: Request,
+  capability: string,
+  issuer: string,
+  fleetName: string | undefined
+) => {
+  const body = await readFleetBody(request);
+
+  if (body === null) {
+    logBodyRefusal(
+      fleetName ?? Option.getOrElse(callerName(issuer), () => issuer),
+      capability,
+      "FleetBodyTooLarge"
+    );
+
     return {
       refusal: await auditPublicReply(
         capability,
         issuer,
         "",
-        refusal,
-        fleetDenialMessage(capability)
+        bodyTooLarge(),
+        FLEET_BODY_TOO_LARGE
       ),
     };
   }
 
-  const body = await readFleetBody(request);
+  const refusal =
+    fleetName === undefined
+      ? null
+      : credentialResponse(fleetName, capability, body);
 
-  if (body === null) {
-    return refuseDirectoryBody(
-      name,
-      capability,
-      "FleetBodyTooLarge",
-      `Directory requests may carry at most ${MAX_FLEET_BODY_BYTES} bytes. Send a smaller JSON body and retry.`
-    );
-  }
-
-  const credentialRefusal = fleetReachChecked(capability)
-    ? fleetCredentialRefusal(body)
-    : null;
-
-  if (credentialRefusal !== null) {
-    return refuseDirectoryBody(
-      name,
-      capability,
-      fleetScanUnfinished(credentialRefusal)
-        ? "FleetCredentialScanLimit"
-        : "FleetSubmissionRefused",
-      credentialRefusal
-    );
-  }
-
-  return { body };
+  return refusal === null ? { body, fleetName, issuer } : { refusal };
 };
 
 const admit = async (
@@ -366,7 +359,7 @@ const admit = async (
     };
   }
 
-  let submissionBody: string | undefined;
+  const { iss: issuer } = caller.success;
 
   if (resolved !== undefined) {
     try {
@@ -375,26 +368,22 @@ const admit = async (
       Effect.runSync(Effect.logWarning("Verified fleet key was not confirmed"));
     }
 
-    const checked = await directoryBody(
-      request,
-      env,
-      resolved.name,
-      capability,
-      caller.success.iss
-    );
+    const denied = fleetCapabilityRefusal(env, resolved.name, capability);
 
-    if ("refusal" in checked) {
-      return { refusal: checked.refusal };
+    if (denied !== null) {
+      return {
+        refusal: await auditPublicReply(
+          capability,
+          issuer,
+          "",
+          denied,
+          fleetDenialMessage(capability)
+        ),
+      };
     }
-
-    submissionBody = checked.body;
   }
 
-  return {
-    body: async () => submissionBody ?? (await request.text()),
-    fleetName,
-    issuer: caller.success.iss,
-  };
+  return await admitBody(request, capability, issuer, fleetName);
 };
 
 const requestBodyRefusal = (
@@ -491,7 +480,8 @@ const respond = async (
     return admission.refusal;
   }
 
-  const { fleetName, issuer } = admission;
+  const { body, fleetName, issuer } = admission;
+  const admitted = withReadBody(request, body);
 
   if (request.method === "GET" && pathname === openApi.path) {
     const base = mischiefApiSpec();
@@ -508,15 +498,15 @@ const respond = async (
   }
 
   if (route === "deskWake") {
-    return await serveDeskWake(request, env, issuer, fleetName);
+    return await serveDeskWake(admitted, env, issuer, fleetName);
   }
 
   if (route === "watch") {
-    return await serveWatch(request, env, issuer, fleetName);
+    return await serveWatch(admitted, env, issuer, fleetName);
   }
 
   if (route === "peon") {
-    return await servePeon(request, env, issuer, capability);
+    return await servePeon(admitted, env, issuer, capability);
   }
 
   if (route === "thinking") {
@@ -549,7 +539,6 @@ const respond = async (
     }
   }
 
-  const body = await admission.body();
   const fleetMail = fleetName !== undefined;
 
   onBody({ body, capability, issuer }, fleetMail);
@@ -645,7 +634,7 @@ export const workerHandler = (scan: typeof credentialMatches) => {
         if (listed !== undefined) {
           await background(
             Effect.runPromise(
-              scanListed(env.MISCHIEF_LISTED_SCAN, listed, (digests) =>
+              scanListed(env, listed, (digests) =>
                 Effect.tryPromise(
                   async () =>
                     await env.POSTBOX.getByName(POSTBOX_NAME).matchHashes(

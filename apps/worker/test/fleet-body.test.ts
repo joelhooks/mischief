@@ -1,7 +1,11 @@
 import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 
-import { MAX_FLEET_BODY_BYTES, readFleetBody } from "../src/fleet-body.js";
+import {
+  MAX_FLEET_BODY_BYTES,
+  readFleetBody,
+  withReadBody,
+} from "../src/fleet-body.js";
 
 it.effect("caps unknown-length bodies before requesting the next chunk", () =>
   Effect.gen(function* cappedStream() {
@@ -58,4 +62,26 @@ it.effect(
       ).toBeNull();
       expect(oversized.bodyUsed).toBe(false);
     })
+);
+
+it.effect("hands a read body on with the request it came in", () =>
+  Effect.gen(function* handsOn() {
+    const text = '{"runId":"é"}';
+
+    const request = new Request("https://example.invalid/submitPlan", {
+      body: text,
+      headers: { "content-length": "14", "content-type": "application/json" },
+      method: "POST",
+    });
+
+    expect(withReadBody(request, text)).toBe(request);
+    yield* Effect.promise(readFleetBody.bind(null, request));
+
+    const again = withReadBody(request, text);
+
+    expect(again.url).toBe(request.url);
+    expect(again.method).toBe("POST");
+    expect([...again.headers]).toEqual([["content-type", "application/json"]]);
+    expect(yield* Effect.promise(again.text.bind(again))).toBe(text);
+  })
 );

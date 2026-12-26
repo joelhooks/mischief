@@ -115,9 +115,13 @@ With admission on, newly registered desks and workers no longer need routine cal
 Directory callers are refused when a submission looks like it carries a credential. Listed callers never are. `MISCHIEF_LISTED_SCAN` decides whether their submissions are scanned at all:
 
 - `off` is the default. Nothing is scanned.
-- `log` scans `submitPlan`, `createSchedule` and `reviseRun` after the response is ready, and writes one `Listed submission scan` line for each submission, clean ones included. Every request gets the same answer as with `off`.
+- `log` scans `submitPlan`, `createSchedule` and `reviseRun` after the response is ready, and writes one `Listed submission scan` line for each submission, clean ones included. Every request gets the same answer as with `off`. It needs an end time in `MISCHIEF_LISTED_SCAN_UNTIL`.
 
-Any other value fails the build. To turn it on or off, set the variable and roll out the config like any other setting. No class, binding or migration changes. Read the lines in the celld journal; `apps/worker/PROVENANCE.md` explains each field.
+`MISCHIEF_LISTED_SCAN_UNTIL` is a UTC time like `2027-01-09T04:00:00Z`. From that moment the Worker behaves as with `off`, without a new rollout. With `log`, the build fails if the time is missing, unreadable or more than 21 days away. A time in the past is allowed and means off. With `off` the setting is ignored.
+
+The first submission after the end leaves one line, `The listed scan window ended at` and the time, once each time the Worker starts. To scan for longer, set a new time and roll out again.
+
+Any other value of `MISCHIEF_LISTED_SCAN` fails the build. To turn it on or off, set the variables and roll out the config like any other setting. No class, binding or migration changes. Read the lines in the celld journal; `apps/worker/PROVENANCE.md` explains each field.
 
 ## Document-only caller access
 

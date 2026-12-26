@@ -48,13 +48,18 @@ it.effect(
         for (const unit of units) {
           const lines = unit.sections.flatMap((section) => section.lines);
           expect(unit.scope).toBe("user");
-          expect(lines).toContainEqual(["KillMode", "control-group"]);
+          const manager = unit.name === "mischief-peon-boxes.service";
+          expect(lines).toContainEqual([
+            "KillMode",
+            manager ? "mixed" : "control-group",
+          ]);
+          expect(lines).toContainEqual([
+            "TimeoutStopSec",
+            manager ? "60" : "10",
+          ]);
           expect(lines).toContainEqual(["SuccessExitStatus", "130"]);
           expect(lines).toContainEqual(["NoNewPrivileges", "true"]);
-          expect(lines).toContainEqual([
-            "UMask",
-            unit.name === "mischief-peon-boxes.service" ? "0007" : "0077",
-          ]);
+          expect(lines).toContainEqual(["UMask", manager ? "0007" : "0077"]);
           expect(lines).toContainEqual([
             "EnvironmentFile",
             `/home/fixture/.config/mischief/${unit.name.replace("mischief-", "").replace(".service", "")}.env`,

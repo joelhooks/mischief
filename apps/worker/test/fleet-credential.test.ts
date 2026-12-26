@@ -3,10 +3,18 @@ import { Schema } from "effect";
 
 import { MAX_FLEET_BODY_BYTES } from "../src/fleet-body.js";
 import {
+  credentialMatches,
   FLEET_KEY_MARKERS,
   FLEET_SCAN_LIMIT,
   fleetCredentialRefusal,
+  LOGGED_TEXT_LIMIT,
 } from "../src/fleet-credential.js";
+import {
+  afterFiller,
+  behindNestedJson,
+  madeUp,
+  nestedKey,
+} from "./credential-samples.js";
 
 it("refuses private JWKs with nested metadata in JSON and pretty-printed briefs", () => {
   const jwk = {
@@ -49,6 +57,24 @@ it("refuses private JWKs with nested metadata in JSON and pretty-printed briefs"
       })
     )
   ).toBeNull();
+});
+
+it("refuses what the logged scan's limits leave unread", () => {
+  for (const [brief, outcome] of [
+    [afterFiller(LOGGED_TEXT_LIMIT, `ghp_${madeUp(41, 36)}`), "text-limit"],
+    [behindNestedJson(nestedKey(42)), "nested-json-limit"],
+  ] as const) {
+    const body = JSON.stringify({ docs: { brief } });
+
+    expect(credentialMatches(body, 20)).toEqual({
+      matches: [],
+      outcome,
+      total: 0,
+    });
+    expect(fleetCredentialRefusal(body)).toBe(
+      "this brief carries a credential; pass its secret-store name instead"
+    );
+  }
 });
 
 it("shares the brace-walk budget across the submission", () => {

@@ -9,7 +9,7 @@ This file is the repo law for agents and contributors. It holds commands, valida
 Workspace `package.json` files declare the pinned stack. [README.md](./README.md#what-is-in-the-stack) summarizes it. Keep dependencies exact. Repo-local config wins. Record drift instead of silently migrating the project.
 
 - pnpm workspaces + Turborepo (`apps/*`, `packages/*`)
-- Node `>=24.18.0` and pnpm `11.3.0`
+- Node `>=24.22.1` and pnpm `11.3.0`
 - Effect `4.1.4` and `@effect/platform-node` `4.1.4`, one runtime family. Bumping it is its own change.
 - XState `6.0.0-beta.1` for finite lifecycles, retries, cancellation, and resumability
 - `@xstate/effect` `1.0.0-beta.0` bridges the two: machines run as scoped Effects via `createEffectActor`, side effects are declared `createEffectLogic` actors. Both pins come from npm; `vendor/README.md` keeps the rules for the next unpublished pin
@@ -145,7 +145,7 @@ These are Mischief's product rules. Durable intent lives in `VISION.md`; the app
 - Domains are folders named for their job. Planned: `plans/` (store, validator, compiler), `runs/` (`DurableHost`), `thinking/` (pi-durable), `judging/` (Jev), `comms/` (Rat King), `identity/`. Core owns the ports; adapters live outside core and are provided at composition.
 - `rat-stack-boundaries/no-core-adapters` keeps provider adapters out of core. `rat-stack-boundaries/no-cross-layer-imports` enforces dependency direction: `apps/cli` → `packages/core` → `packages/capability` → Effect/XState. Packages do not import apps; `apps/infra` owns its Stack wiring.
 - `rat-stack-boundaries/no-hand-rolled-surface` keeps `Rpc.make`, `RpcGroup.make`, `HttpApi*`, `Tool.make`, and `Toolkit.make` inside `packages/capability`; everything else projects contracts.
-- `rat-stack-patterns` (`scripts/oxlint-plugin-patterns.ts`): `contract-binding-matches-name`, `no-module-level-mutable-state` (module `let`/`var` leaks across Worker requests), `acquire-release-constructs-in-acquire-body`, and `watch-effect-actors`.
+- `rat-stack-patterns` (`scripts/oxlint-plugin-patterns.ts`): `contract-binding-matches-name`, `no-module-level-mutable-state` (module `let`/`var` leaks across Worker requests), `no-raw-doc-lookup` (a doc is found only through `storedDoc`), `acquire-release-constructs-in-acquire-body`, and `watch-effect-actors`.
 - `packages/core/src/file-inspector.ts` is the reference service shape: a `Context.Service` class whose `make` captures its dependencies, with `static layer` beside it. `packages/core/src/config-service.ts` derives a service from Effect `Config`; `AppConfig` mirrors `.env.schema`.
 - `packages/core/src/inspect-machine.ts` is the reference lifecycle: the machine owns states, declared `createEffectLogic` actors own side effects and typed failures. Effect-backed machines start only under `createEffectActor`, never `createActor`. The plan lifecycle (`loading → stepping → committing → waiting | done | refused`) follows this shape.
 - Devtools are capabilities: `devtools(capabilities)` adds the `rat_*` capabilities, recorded through `CallWatch`. `rat-stack-boundaries/no-devtools-in-production` keeps devtools out of deployed entries; `--devtools` binds `127.0.0.1` only.

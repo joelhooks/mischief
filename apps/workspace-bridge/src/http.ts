@@ -90,9 +90,12 @@ export const bridgeRoutes = (key: Redacted.Redacted) =>
     HttpRouter.add(
       "GET",
       "/healthz",
-      Bridge.use(({ inFlight }) => inFlight).pipe(
-        Effect.map((running) =>
+      Bridge.use(({ inFlight, prepareFailures }) =>
+        Effect.all({ running: inFlight, prepareFailures })
+      ).pipe(
+        Effect.map(({ running, prepareFailures }) =>
           HttpServerResponse.jsonUnsafe({
+            prepareFailures,
             queued: 0,
             running,
             version: "0.1.0",

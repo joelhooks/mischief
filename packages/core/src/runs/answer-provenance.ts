@@ -5,7 +5,7 @@ const ProvenanceId = Schema.String.check(
   Schema.isMaxLength(200)
 );
 
-const IsoInstant = Schema.String.check(
+export const IsoInstant = Schema.String.check(
   Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u),
   Schema.makeFilter(
     (value) =>

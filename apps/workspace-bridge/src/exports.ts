@@ -13,6 +13,8 @@ import {
 } from "effect";
 import type { PlatformError, Scope } from "effect";
 
+import { unmonitored } from "./preparation.js";
+import type { Preparation } from "./preparation.js";
 import { Sha, refusal } from "./protocol.js";
 import type { Workspace } from "./protocol.js";
 import { checked, Runner } from "./runner.js";
@@ -74,7 +76,8 @@ export class Exports extends Context.Service<
   Exports,
   {
     readonly checkout: (
-      workspace: Workspace
+      workspace: Workspace,
+      preparation?: Preparation
     ) => Effect.Effect<Checkout, BridgeFailure, Scope.Scope>;
     readonly gc: Effect.Effect<void, BridgeFailure>;
   }
@@ -87,8 +90,10 @@ export class Exports extends Context.Service<
         const path = yield* Path.Path;
         const runner = yield* Runner;
 
-        const execute = (command: Command) =>
-          checked(command).pipe(Effect.provideService(Runner, runner));
+        const execute = (command: Command, failureStatus: 400 | 503 = 400) =>
+          checked(command, failureStatus).pipe(
+            Effect.provideService(Runner, runner)
+          );
 
         const safe = (target: string) =>
           safePath(target).pipe(
@@ -247,7 +252,10 @@ export class Exports extends Context.Service<
           );
 
         const checkout = Effect.fn("WorkspaceExports.checkout")(
-          function* checkout(workspace: Workspace) {
+          function* checkout(
+            workspace: Workspace,
+            preparation: Preparation = unmonitored
+          ) {
             if (!Schema.is(Sha)(workspace.sha)) {
               return yield* refusal(
                 "Invalid workspace sha. Send exactly 40 lowercase hex characters, not a branch or short sha."
@@ -265,6 +273,13 @@ export class Exports extends Context.Service<
               );
             }
 
+            yield* preparation.enter("export");
+            yield* Effect.logInfo(
+              JSON.stringify({
+                event: "box_prepare_started",
+                repo: workspace.repo,
+              })
+            );
             yield* gc;
             const { sha } = workspace;
             const target = path.join(exports, sha);
@@ -282,6 +297,8 @@ export class Exports extends Context.Service<
                   encodeURIComponent(workspace.repo)
                 );
 
+                yield* preparation.enter("mirror_clone");
+
                 if (!(yield* fs.exists(mirror))) {
                   const temporary = yield* fs.makeTempDirectoryScoped({
                     directory: root,
@@ -289,19 +306,44 @@ export class Exports extends Context.Service<
                   });
 
                   const cloned = path.join(temporary, "mirror");
-                  yield* execute({
-                    args: ["clone", "--mirror", "--", remote, cloned],
-                    executable: "git",
-                  });
+                  yield* execute(
+                    {
+                      args: [
+                        "clone",
+                        "--quiet",
+                        "--mirror",
+                        "--",
+                        remote,
+                        cloned,
+                      ],
+                      executable: "git",
+                    },
+                    503
+                  );
                   yield* fs.rename(cloned, mirror);
                 }
 
                 yield* safe(mirror);
-                yield* execute({
-                  args: ["--git-dir", mirror, "fetch", "--prune", "origin"],
-                  executable: "git",
-                });
+                yield* preparation.passed("mirror_clone");
+                yield* preparation.enter("fetch");
+                yield* execute(
+                  {
+                    args: [
+                      "--git-dir",
+                      mirror,
+                      "fetch",
+                      "--quiet",
+                      "--prune",
+                      "origin",
+                    ],
+                    executable: "git",
+                  },
+                  503
+                );
+                yield* preparation.passed("fetch");
+                yield* preparation.enter("export");
                 yield* capacity();
+                yield* preparation.enter("missing_commit");
                 yield* execute({
                   args: [
                     "--git-dir",
@@ -312,6 +354,8 @@ export class Exports extends Context.Service<
                   ],
                   executable: "git",
                 });
+                yield* preparation.passed("missing_commit");
+                yield* preparation.enter("export");
                 let digest: string;
                 let publication: string | undefined;
 

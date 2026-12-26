@@ -32,7 +32,11 @@ exports[`box units stay absent by default and use separate private host environm
           ],
           [
             "KillMode",
-            "control-group",
+            "mixed",
+          ],
+          [
+            "LimitCORE",
+            "1",
           ],
           [
             "MemoryHigh",
@@ -64,7 +68,7 @@ exports[`box units stay absent by default and use separate private host environm
           ],
           [
             "TimeoutStopSec",
-            "10",
+            "60",
           ],
           [
             "Type",
@@ -115,6 +119,10 @@ exports[`box units stay absent by default and use separate private host environm
           [
             "KillMode",
             "control-group",
+          ],
+          [
+            "LimitCORE",
+            "1",
           ],
           [
             "MemoryHigh",

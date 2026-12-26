@@ -570,7 +570,9 @@ export const verifyWorkspace = Effect.fn("Box.verifyWorkspace")(
       git(args).pipe(
         Effect.flatMap((result) =>
           result.exit === 0 &&
-          (args[0] !== "for-each-ref" || (result.stderr ?? "").trim() === "")
+          (args[0] !== "for-each-ref" ||
+            (result.stderrTruncated !== true &&
+              (result.stderr ?? "").trim() === ""))
             ? Effect.succeed(result.stdout)
             : Effect.fail(
                 unlanded(

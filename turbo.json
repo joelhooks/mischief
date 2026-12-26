@@ -35,6 +35,7 @@
     },
     "@mischief/infra#test": {
       "dependsOn": ["build", "@mischief/worker#build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/research-egress/**"],
       "outputs": [],
       "passThroughEnv": ["VITEST_MAX_WORKERS"]
     },

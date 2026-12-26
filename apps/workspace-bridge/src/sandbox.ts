@@ -18,9 +18,11 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import { Exports, safePath } from "./exports.js";
 import { workspaceCompletion } from "./pi-output.js";
+import { preparationMonitor } from "./preparation.js";
 import { peonModelOf, refusal } from "./protocol.js";
 import type { WorkspaceRequest } from "./protocol.js";
 import { Runner } from "./runner.js";
+import type { Command } from "./runner.js";
 
 export const SHELL_TOOLS = ["read", "grep", "find", "ls", "bash"] as const;
 
@@ -35,6 +37,10 @@ export const ContainerName = Schema.String.check(
 );
 
 export const OUTPUT_TOKEN_CAP = 128_000;
+
+const CLEANUP_COMMAND_LIMIT = "10 seconds";
+
+const CLEANUPS_AT_ONCE = 8;
 
 export const thinkingOf = (effort: WorkspaceRequest["reasoning"]["effort"]) =>
   effort === "none" || effort === "minimal" ? "low" : effort;
@@ -131,8 +137,10 @@ export class Sandbox extends Context.Service<
   Sandbox,
   {
     readonly run: (
-      request: WorkspaceRequest
+      request: WorkspaceRequest,
+      deadline?: number
     ) => Effect.Effect<Completion, BridgeFailure>;
+    readonly prepareFailures: Effect.Effect<number>;
     readonly sweep: Effect.Effect<void, BridgeFailure>;
   }
 >()("@mischief/workspace-bridge/Sandbox") {
@@ -155,59 +163,51 @@ export class Sandbox extends Context.Service<
         const path = yield* Path.Path;
         const crypto = yield* SecureRandom.SecureRandom;
         const exports = yield* Exports;
+        const monitor = yield* preparationMonitor;
         const active = yield* Ref.make(new Set<string>());
         const primed = yield* Deferred.make<boolean>();
         const leaderChosen = yield* Ref.make(false);
 
-        const remove = (name: string) =>
-          runner
-            .run({ args: ["rm", "--force", name], executable: "docker" })
-            .pipe(
-              Effect.flatMap((output) =>
-                output.exit === 0
-                  ? Effect.void
-                  : runner
-                      .run({
-                        args: ["ps", "-aq", "--filter", `name=^${name}$`],
-                        executable: "docker",
-                      })
-                      .pipe(
-                        Effect.flatMap((remaining) =>
-                          remaining.exit === 0 && remaining.stdout.trim() === ""
-                            ? Effect.void
-                            : Effect.fail(
-                                refusal(
-                                  "Docker teardown failed. Inspect the labeled peon containers on the host before retrying.",
-                                  503
-                                )
-                              )
-                        )
-                      )
-              )
-            );
+        const remove = (name: string, run = runner.run) =>
+          run({ args: ["rm", "--force", name], executable: "docker" }).pipe(
+            Effect.flatMap((output) =>
+              output.exit === 0
+                ? Effect.void
+                : run({
+                    args: ["ps", "-aq", "--filter", `name=^${name}$`],
+                    executable: "docker",
+                  }).pipe(
+                    Effect.flatMap((remaining) =>
+                      remaining.exit === 0 && remaining.stdout.trim() === ""
+                        ? Effect.void
+                        : Effect.fail(
+                            refusal(
+                              "Docker teardown failed. Inspect the labeled peon containers on the host before retrying.",
+                              503
+                            )
+                          )
+                    )
+                  )
+            )
+          );
 
-        const sweep = Effect.gen(function* sweepOrphans() {
-          const listed = yield* runner.run({
-            args: ["ps", "-aq", "--filter", "label=mischief.peon=1"],
-            executable: "docker",
-          });
+        const runBriefly = (command: Command) =>
+          runner.run(command).pipe(
+            Effect.timeoutOrElse({
+              duration: CLEANUP_COMMAND_LIMIT,
+              orElse: () =>
+                Effect.fail(
+                  refusal(
+                    `docker ${command.args[0]} did not answer within ${CLEANUP_COMMAND_LIMIT}.`,
+                    503
+                  )
+                ),
+            })
+          );
 
-          if (listed.exit !== 0) {
-            return yield* refusal(
-              "Docker orphan sweep failed. Check Docker before starting the workspace bridge.",
-              503
-            );
-          }
-
-          for (const id of listed.stdout.trim().split("\n").filter(Boolean)) {
-            if (!/^[0-9a-f]{12,64}$/u.test(id)) {
-              return yield* refusal(
-                "Docker returned an invalid container id during orphan sweep. Inspect Docker before retrying.",
-                503
-              );
-            }
-
-            const inspected = yield* runner.run({
+        const clearOrphan = Effect.fn("WorkspaceSandbox.clearOrphan")(
+          function* clearOrphan(id: string) {
+            const inspected = yield* runBriefly({
               args: ["inspect", "--format", "{{.Name}}", id],
               executable: "docker",
             });
@@ -219,11 +219,55 @@ export class Sandbox extends Context.Service<
               Schema.is(ContainerName)(name) &&
               !(yield* Ref.get(active)).has(name)
             ) {
-              yield* remove(name);
+              yield* remove(name, runBriefly);
             }
+          },
+          (effect, id) =>
+            effect.pipe(
+              Effect.catch(({ message }) =>
+                Effect.logError(
+                  `The orphan sweep could not check or clear peon container ${id}; the next sweep tries again. ${message}`
+                )
+              )
+            )
+        );
+
+        const sweep = Effect.gen(function* sweepOrphans() {
+          const answer = yield* runner
+            .run({
+              args: ["ps", "-aq", "--filter", "label=mischief.peon=1"],
+              executable: "docker",
+            })
+            .pipe(Effect.timeoutOption(CLEANUP_COMMAND_LIMIT));
+
+          if (Option.isNone(answer)) {
+            return yield* Effect.logError(
+              `docker ps did not list leftover peon containers within ${CLEANUP_COMMAND_LIMIT}; none were cleared and the next sweep tries again.`
+            );
           }
 
-          return yield* Effect.void;
+          const listed = answer.value;
+
+          if (listed.exit !== 0) {
+            return yield* refusal(
+              "Docker orphan sweep failed. Check Docker before starting the workspace bridge.",
+              503
+            );
+          }
+
+          const ids = listed.stdout.trim().split("\n").filter(Boolean);
+
+          if (ids.some((id) => !/^[0-9a-f]{12,64}$/u.test(id))) {
+            return yield* refusal(
+              "Docker returned an invalid container id during orphan sweep. Inspect Docker before retrying.",
+              503
+            );
+          }
+
+          return yield* Effect.forEach(ids, clearOrphan, {
+            concurrency: CLEANUPS_AT_ONCE,
+            discard: true,
+          });
         });
 
         yield* sweep;
@@ -235,7 +279,8 @@ export class Sandbox extends Context.Service<
         );
 
         const run = Effect.fn("WorkspaceSandbox.run")(function* run(
-          request: WorkspaceRequest
+          request: WorkspaceRequest,
+          deadline?: number
         ) {
           const model = yield* peonModelOf(request.model);
 
@@ -249,7 +294,25 @@ export class Sandbox extends Context.Service<
             );
           }
 
-          const checkout = yield* exports.checkout(request.workspace);
+          const input = promptOf(request);
+
+          if (new TextEncoder().encode(input).byteLength > 8 * 1024 * 1024) {
+            return yield* refusal(
+              "The workspace prompt exceeds 8 MiB. Reduce the input before retrying.",
+              413
+            );
+          }
+
+          const preparation = yield* monitor.begin(
+            request.workspace.repo,
+            deadline
+          );
+
+          const checkout = yield* exports.checkout(
+            request.workspace,
+            preparation
+          );
+
           yield* safePath(checkout.path).pipe(
             Effect.provideService(FileSystem.FileSystem, fs),
             Effect.provideService(Path.Path, path),
@@ -260,15 +323,8 @@ export class Sandbox extends Context.Service<
               )
             )
           );
-          const input = promptOf(request);
-
-          if (new TextEncoder().encode(input).byteLength > 8 * 1024 * 1024) {
-            return yield* refusal(
-              "The workspace prompt exceeds 8 MiB. Reduce the input before retrying.",
-              413
-            );
-          }
-
+          yield* preparation.passed("export");
+          yield* preparation.enter("start");
           yield* (yield* Ref.getAndSet(leaderChosen, true))
             ? Deferred.await(primed)
             : Effect.addFinalizer(() => Deferred.succeed(primed, true));
@@ -325,6 +381,8 @@ export class Sandbox extends Context.Service<
 
           const onStdout = (chunk: Uint8Array) =>
             Effect.gen(function* observeModelReply() {
+              yield* preparation.started;
+
               const lines = (
                 pendingLine + decoder.decode(chunk, { stream: true })
               ).split("\n");
@@ -363,10 +421,19 @@ export class Sandbox extends Context.Service<
             toolCalls: toolCalls(output.stdout),
           });
 
+          if ([125, 126, 127].includes(output.exit)) {
+            return yield* refusal(
+              `Docker could not start the workspace (exit ${output.exit}). Check the image and Docker service, then retry.`,
+              503
+            );
+          }
+
+          yield* preparation.started;
+
           return yield* workspaceCompletion(output.stdout, output.exit, model);
         }, Effect.scoped);
 
-        return Sandbox.of({ run, sweep });
+        return Sandbox.of({ run, sweep, prepareFailures: monitor.count });
       })
     );
 }

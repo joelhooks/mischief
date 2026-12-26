@@ -5,7 +5,15 @@ import { createServer } from "node:net";
 
 import { peonContracts } from "@mischief/core";
 import type { DocumentsValue } from "@rat-king/mailbox-client/auth";
-import { Effect, FileSystem, Option, Path, Schedule, Schema } from "effect";
+import {
+  DateTime,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Schedule,
+  Schema,
+} from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
 import { bearer, freshCaller, MISCHIEF_DID } from "./callers.js";
@@ -115,6 +123,10 @@ export const freePort = Effect.callback<number>((resume) => {
   });
 });
 
+export const anHourFromNow = DateTime.now.pipe(
+  Effect.map((now) => DateTime.formatIso(DateTime.add(now, { hours: 1 })))
+);
+
 const textBinding = (name: string, value: string | undefined) =>
   value === undefined
     ? ""
@@ -140,6 +152,7 @@ const configOf = (
   admissionReservedNames: string | undefined,
   deskWakeSender: string | undefined,
   listedScan: string | undefined,
+  listedScanUntil: string,
   evidenceBindings: string,
   authBindings: string
 ) => `using Workerd = import "/workerd/workerd.capnp";
@@ -177,6 +190,7 @@ const worker :Workerd.Worker = (
     (name = "MISCHIEF_DESK_WAKE", text = "on"),
     ${textBinding("MISCHIEF_DESK_WAKE_SENDER", deskWakeSender)}
     ${textBinding("MISCHIEF_LISTED_SCAN", listedScan)}
+    ${textBinding("MISCHIEF_LISTED_SCAN_UNTIL", listedScanUntil)}
     ${evidenceBindings}
     (name = "POSTBOX", durableObjectNamespace = "Postbox"),
     (name = "SCHEDULE", durableObjectNamespace = "Schedule"),
@@ -264,6 +278,7 @@ export const prepare = (
     readonly admissionReservedNames?: string;
     readonly deskWakeSender?: string;
     readonly listedScan?: string;
+    readonly listedScanUntil?: string | undefined;
     readonly stepKinds?: string;
     readonly mayMail?: readonly string[];
     readonly mailReach?: string;
@@ -325,6 +340,7 @@ export const prepare = (
         options.admissionReservedNames,
         options.deskWakeSender,
         options.listedScan,
+        options.listedScanUntil ?? (yield* anHourFromNow),
         textBinding("MISCHIEF_ARM_OPERATOR", options.evidence?.operatorDid) +
           textBinding(
             "MISCHIEF_LOOKUP_OPERATOR_DOCUMENT",

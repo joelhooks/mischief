@@ -44,12 +44,14 @@ import {
   escalate,
   escalationText,
   fixEscalationAtFirstSubmit,
-  failedText,
+  alarmOnFailure,
   heldText,
   holdAlarmTargets,
   alarmOnHolds,
   mailOnce,
 } from "./escalation.js";
+import { digestName } from "./failure-digest.js";
+import type { FailureItem } from "./failure-digest.js";
 import type { FleetDirectory } from "./fleet-directory-object.js";
 import {
   FLEET_MAIL_HEADER,
@@ -86,6 +88,7 @@ export interface Env {
   readonly MISCHIEF_FLEET_DEFAULTS?: string;
   readonly MISCHIEF_FLEET_CALLER_THINKS?: string;
   readonly MISCHIEF_LISTED_SCAN?: string;
+  readonly MISCHIEF_LISTED_SCAN_UNTIL?: string;
   readonly MISCHIEF_ADMISSION_RESERVED_NAMES?: string;
   readonly WATCH?: DurableObjectNamespace<WatchObject>;
   readonly MISCHIEF_WATCH_HTTP_HOSTS?: string;
@@ -320,6 +323,9 @@ export class PlanRun extends DurableObject<Env> {
     const postbox = () => env.POSTBOX.get(env.POSTBOX.idFromName(POSTBOX_NAME));
 
     const mailPorts = {
+      collect: async (did: string, item: FailureItem) => {
+        await env.CALLER_THINKS.getByName(digestName(did)).collect(item);
+      },
       mailReach: () => env.MISCHIEF_MAIL_REACH,
       selfOnly: this.fleetMail.selfOnly,
       objectName: () => objectOf(ctx.storage),
@@ -375,7 +381,9 @@ export class PlanRun extends DurableObject<Env> {
             `${runId} failed at ${failures.map(({ key }) => key).join(", ")}`
           ).pipe(
             Effect.andThen(
-              mailEscalation(runId, notice, failedText(runId, failures))
+              mailWired
+                ? alarmOnFailure(mailPorts)(runId, failures, notice)
+                : Effect.void
             )
           ),
         held: (runId, held, notice) =>

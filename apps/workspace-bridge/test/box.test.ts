@@ -1,7 +1,11 @@
 import { normalizeContext } from "@earendil-works/pi-ai";
 import type { Model } from "@earendil-works/pi-ai";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
-import { NodeHttpServer, NodeServices } from "@effect/platform-node";
+import {
+  NodeHttpClient,
+  NodeHttpServer,
+  NodeServices,
+} from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { toHttpApi } from "@mischief/capability/http-api";
 import { fullPeonTemplate } from "@mischief/core";
@@ -10,6 +14,7 @@ import { base64url, Claims, unbase64url } from "@rat-king/mailbox-client/auth";
 import {
   Clock,
   Deferred,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -20,6 +25,7 @@ import {
   Redacted,
   Ref,
   Schema,
+  Scope,
   Stream,
 } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
@@ -57,8 +63,11 @@ import { BoxImageMissing } from "../src/box/box-image-missing.js";
 import { BoxNetworkStale } from "../src/box/box-network-stale.js";
 import { BoxNetworkUnavailable } from "../src/box/box-network-unavailable.js";
 import { boxRoutes } from "../src/box/http.js";
+import { boxLinkRoutes } from "../src/box/link-http.js";
+import { BoxLinkLedger } from "../src/box/link-ledger.js";
 import { nextState } from "../src/box/machine.js";
-import { Boxes } from "../src/box/manager.js";
+import { Boxes, PROMPT_TIME_BUDGET } from "../src/box/manager.js";
+import type { BoxConfig } from "../src/box/manager.js";
 import { modelOf } from "../src/box/pi.js";
 import { PromptFailed } from "../src/box/prompt-failed.js";
 import {
@@ -71,12 +80,21 @@ import {
 } from "../src/box/protocol.js";
 import type { BoxTemplate } from "../src/box/protocol.js";
 import { receiptKey } from "../src/box/receipt.js";
+import { BoxRequestHeld } from "../src/box/request-held.js";
 import { boxRunnerLayer } from "../src/box/runner.js";
+import { serveBoxLink, serveBoxManager } from "../src/box/serve.js";
 import { SpendLedger } from "../src/box/spend-ledger.js";
-import { spendMessage, spendReading } from "../src/box/spend-protocol.js";
+import {
+  ADMIT_PATH,
+  RECORD_PATH,
+  spendMessage,
+  spendReading,
+} from "../src/box/spend-protocol.js";
+import { createStartingServer } from "../src/box/starting-server.js";
 import { FullProxy, fullProxyRoutes } from "../src/full-proxy.js";
 import { refusal } from "../src/protocol.js";
 import { checked, Runner } from "../src/runner.js";
+import type { Command } from "../src/runner.js";
 import {
   controlKey,
   linkFixture,
@@ -85,9 +103,11 @@ import {
   send,
   serverOptions,
   signed,
+  spendKey,
   startServer,
 } from "./box-link-fixture.js";
 import { image, piOutput, sha } from "./fixtures.js";
+import { observedServer } from "./server-fixture.js";
 
 const piHeader =
   '{"type":"session","version":3,"id":"f4f15679-4146-4f95-8917-09c60abe812b","timestamp":"2026-01-01T00:00:00Z","cwd":"/work"}';
@@ -339,6 +359,16 @@ if find "$2" -type d ! -perm 0770 | grep -q .; then
   exit 1
 fi
 exec /usr/bin/du "$@"
+`,
+    { mode: 0o700 }
+  );
+  yield* fs.writeFileString(
+    `${root}/bin/sync`,
+    `#!/bin/sh
+set -eu
+test "$1" = -f
+test -d "$2"
+printf 'sync %s\\n' "$*" >> '${root}/commands'
 `,
     { mode: 0o700 }
   );
@@ -1385,10 +1415,22 @@ it.effect(
           }
         }
 
+        const flushes = fs
+          .readFileString(`${fixture.root}/commands`)
+          .pipe(
+            Effect.map((commands) =>
+              commands.split("\n").filter((line) => line.startsWith("sync "))
+            )
+          );
+
+        expect(yield* flushes).toEqual([]);
         expect(yield* destroy()).toMatchObject({
           state: "destroyed",
           exportReceipt: { id: latest, replicaState: "verified" },
         });
+        expect(yield* flushes).toEqual([
+          `sync -f ${fixture.config.metadata}/${peonId}`,
+        ]);
         expect(yield* fs.readDirectory(primary)).toHaveLength(4);
         expect(
           yield* fs.readFileString(
@@ -1409,7 +1451,8 @@ it.effect(
           )
         )
       )
-    )
+    ),
+  { timeout: 30_000 }
 );
 
 it.effect(
@@ -2930,6 +2973,15 @@ it.effect(
           "/usr/bin/find: '/outside': Permission denied\n"
         );
         expect((yield* Effect.flip(boxes.inspect("source"))).status).toBe(503);
+
+        const allowed =
+          "/usr/bin/find: '/box/home/.claude/projects': Permission denied\n";
+
+        yield* fs.writeFileString(
+          `${fixture.root}/recovery-error`,
+          `${allowed.repeat(Math.floor(65_536 / allowed.length)).padEnd(65_536, " ")}unexpected diagnostic\n`
+        );
+        expect((yield* Effect.flip(boxes.inspect("source"))).status).toBe(503);
         yield* fs.remove(`${fixture.root}/recovery-error`);
         yield* boxes.inspect("source");
         yield* fs.writeFileString(`${fixture.root}/outside-box`, "unchanged", {
@@ -3826,14 +3878,29 @@ it.live(
 );
 
 const boxServer = (
-  fixture: Effect.Success<typeof harness>,
+  fixture: { readonly config: BoxConfig },
   runner: typeof Runner.Service,
-  signedLink: boolean
+  signedLink: boolean,
+  actSettled: Effect.Effect<unknown> = Effect.void
 ) =>
   startServer(
     HttpRouter.serve(boxRoutes(controlKey, signedLink), serverOptions).pipe(
       Layer.provide(
-        Boxes.layer(fixture.config).pipe(Layer.provide(ArchivePort.memory))
+        Layer.effect(
+          Boxes,
+          Boxes.pipe(
+            Effect.map((boxes) =>
+              Boxes.of({
+                ...boxes,
+                act: (input) =>
+                  boxes.act(input).pipe(Effect.ensuring(actSettled)),
+              })
+            )
+          )
+        ).pipe(
+          Layer.provide(Boxes.layer(fixture.config)),
+          Layer.provide(ArchivePort.memory)
+        )
       ),
       Layer.provide(Layer.succeed(Runner, runner))
     )
@@ -4312,7 +4379,7 @@ for (const loseExportReply of [false, true]) {
   );
 }
 
-const signedHost = Effect.fnUntraced(function* signedHost(
+const workerHost = Effect.fnUntraced(function* workerHost(
   link: Parameters<typeof peonBox>[0]
 ) {
   const store = yield* Ref.make<{
@@ -4384,7 +4451,7 @@ it.effect(
       );
 
       const port = yield* boot;
-      const { host, stored } = yield* signedHost(control.link);
+      const { host, stored } = yield* workerHost(control.link);
       yield* host()
         .initialize(
           {
@@ -4825,4 +4892,2020 @@ it.effect(
         )
       )
     )
+);
+
+it.effect(
+  "the longest turn, its archive and its container stop together end before the caller drops the request",
+  () =>
+    Effect.sync(() => {
+      const callerDropsRequestAfter = Duration.seconds(1500);
+
+      const longestRequest = Object.values(PROMPT_TIME_BUDGET).reduce(
+        (total, part) => total + Duration.toSeconds(part),
+        0
+      );
+
+      expect(longestRequest).toBeLessThan(
+        Duration.toSeconds(callerDropsRequestAfter)
+      );
+    })
+);
+
+const endlessTurn = Effect.fnUntraced(function* endlessTurn(
+  peonId: string,
+  whileRunning: Effect.Effect<unknown>
+) {
+  const fixture = yield* harness;
+  const fs = yield* FileSystem.FileSystem;
+  const turns = yield* Ref.make(0);
+  const started = yield* Deferred.make<undefined>();
+  const settled = yield* Deferred.make<undefined>();
+  const text = "never finishes";
+
+  const runner = Runner.of({
+    run: (command) =>
+      command.input === text && command.consumeStdout !== undefined
+        ? Ref.update(turns, (count) => count + 1).pipe(
+            Effect.andThen(Deferred.succeed(started, undefined)),
+            Effect.andThen(whileRunning),
+            Effect.andThen(Effect.never)
+          )
+        : fixture.runner.run(command),
+  });
+
+  const config: BoxConfig = { ...fixture.config, promptTimeout: "10 minutes" };
+
+  const port = yield* boxServer(
+    { config },
+    runner,
+    false,
+    Deferred.succeed(settled, undefined)
+  );
+
+  const post = (target: string, payload: Schema.Json) =>
+    send(
+      port,
+      HttpClientRequest.post(target).pipe(
+        HttpClientRequest.bearerToken(controlKey),
+        HttpClientRequest.bodyJsonUnsafe(payload)
+      ),
+      target
+    );
+
+  yield* post("/v1/boxes", {
+    peonId,
+    requestId: "create",
+    template: fixture.template,
+  }).pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+
+  return {
+    container: fs.readFileString(
+      `${fixture.root}/fake/mischief-peon-box-${peonId}`
+    ),
+    failStops: fs.writeFileString(`${fixture.root}/stop-stuck`, ""),
+    metadata: fs
+      .readFileString(`${fixture.config.metadata}/${peonId}/box.json`)
+      .pipe(
+        Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(Metadata)))
+      ),
+    prompt: (requestId: string, prompt = text) =>
+      post(`/v1/boxes/${peonId}/prompt`, { requestId, text: prompt }),
+    settled: Deferred.await(settled),
+    started: Deferred.await(started),
+    turns: Ref.get(turns),
+  };
+});
+
+it.effect(
+  "a caller that drops its connection mid-turn finds a coded failure under the same request ID",
+  () =>
+    Effect.gen(function* droppedTurn() {
+      const box = yield* endlessTurn("dropped-turn", Effect.void);
+      const connection = yield* box.prompt("dropped").pipe(Effect.forkScoped);
+      yield* box.started;
+      yield* Fiber.interrupt(connection);
+      yield* box.settled;
+
+      expect(yield* box.container).toBe("stopped");
+      expect((yield* box.metadata).state).toBe("suspended");
+
+      const replay = yield* box.prompt("dropped");
+      expect(replay.status).toBe(504);
+      expect(yield* replay.json).toMatchObject({
+        error: { code: "PromptFailed", state: "suspended" },
+      });
+      expect(yield* replay.text).toContain("Files and the session are kept");
+      expect(yield* box.turns).toBe(1);
+
+      const next = yield* box.prompt("next", "continue");
+      expect(next.status).toBe(200);
+      expect(yield* next.json).toMatchObject({ output: "verdict" });
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect.each(["dropped connection", "turn limit"] as const)(
+  "a %s whose container stop fails stays held, because the turn may still be running",
+  (ending) =>
+    Effect.gen(function* stuckContainer() {
+      const box = yield* endlessTurn(
+        "stuck-container",
+        ending === "turn limit" ? TestClock.adjust("10 minutes") : Effect.void
+      );
+
+      yield* box.failStops;
+      const connection = yield* box.prompt("stuck").pipe(Effect.forkScoped);
+      yield* box.started;
+
+      if (ending === "dropped connection") {
+        yield* Fiber.interrupt(connection);
+      }
+
+      yield* box.settled;
+      expect(yield* box.container).toBe("running");
+
+      const replay = yield* box.prompt("stuck");
+      expect(replay.status).toBe(409);
+      const refused = yield* replay.text;
+      expect(refused).toContain("Repeat the same request ID to try again");
+      expect(refused).not.toContain('"code"');
+      expect(yield* box.turns).toBe(1);
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect.each([
+  { wake: 0, turn: 599, turns: 1, outcome: "finishes" },
+  { wake: 0, turn: 601, turns: 1, outcome: "is stopped" },
+  { wake: 240, turn: 359, turns: 1, outcome: "finishes" },
+  { wake: 240, turn: 361, turns: 1, outcome: "is stopped" },
+  { wake: 600, turn: 1, turns: 0, outcome: "is stopped" },
+] as const)(
+  "under a 600 second limit, a $wake second wake and a $turn second turn $outcome",
+  ({ outcome, turn, turns, wake }) =>
+    Effect.gen(function* limitedTurn() {
+      const fixture = yield* harness;
+      const fs = yield* FileSystem.FileSystem;
+      const wakeSeconds = yield* Ref.make(0);
+      const started = yield* Ref.make(0);
+      const text = "timed turn";
+
+      const runner = Runner.of({
+        run: Effect.fnUntraced(function* runTimed(command) {
+          const output = yield* fixture.runner.run(command);
+
+          if (command.executable === "docker" && command.args[0] === "start") {
+            yield* TestClock.adjust(
+              Duration.seconds(yield* Ref.get(wakeSeconds))
+            );
+          }
+
+          if (command.input === text && command.consumeStdout !== undefined) {
+            yield* Ref.update(started, (count) => count + 1);
+            yield* TestClock.adjust(Duration.seconds(turn));
+          }
+
+          return output;
+        }),
+      });
+
+      yield* Effect.gen(function* timedBox() {
+        const boxes = yield* Boxes;
+        const peonId = "timed-turn";
+        yield* boxes.create({
+          peonId,
+          requestId: "create",
+          template: fixture.template,
+        });
+
+        if (wake > 0) {
+          yield* boxes.act({ action: "suspend", peonId, requestId: "sleep" });
+          yield* Ref.set(wakeSeconds, wake);
+        }
+
+        const prompt = boxes
+          .act({ action: "prompt", peonId, requestId: "timed", text })
+          .pipe(
+            Effect.match({
+              onFailure: (failure) => failure,
+              onSuccess: (result) => result,
+            })
+          );
+
+        const ended = yield* prompt;
+
+        if (outcome === "finishes") {
+          expect(ended).toMatchObject({ output: "verdict" });
+          expect(yield* boxes.inspect(peonId)).toMatchObject({ state: "idle" });
+        } else {
+          expect(ended).toBeInstanceOf(PromptFailed);
+          expect(ended).toMatchObject({ state: "suspended", status: 504 });
+          expect(JSON.stringify(ended)).toMatch(
+            /limit of 600 seconds.+Files and the session are kept/u
+          );
+          expect(yield* prompt).toEqual(ended);
+          expect(yield* boxes.inspect(peonId)).toMatchObject({
+            processes: 0,
+            state: "suspended",
+          });
+
+          const parked = yield* fs
+            .readFileString(`${fixture.config.metadata}/${peonId}/box.json`)
+            .pipe(
+              Effect.flatMap(
+                Schema.decodeEffect(Schema.fromJsonString(Metadata))
+              )
+            );
+
+          expect(parked.archive).toBeDefined();
+        }
+
+        expect(yield* Ref.get(started)).toBe(turns);
+        yield* Ref.set(wakeSeconds, 0);
+        expect(
+          yield* boxes.act({
+            action: "prompt",
+            peonId,
+            requestId: "next",
+            text: "continue",
+          })
+        ).toMatchObject({ output: "verdict" });
+      }).pipe(
+        Effect.provide(
+          Boxes.layer({
+            ...fixture.config,
+            promptTimeout: "600 seconds",
+          }).pipe(Layer.provide(ArchivePort.memory))
+        ),
+        Effect.provideService(Runner, runner)
+      );
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+const holdOnce = Effect.fnUntraced(function* holdOnce() {
+  const reached = yield* Deferred.make<undefined>();
+  const release = yield* Deferred.make<undefined>();
+
+  return {
+    hold: Deferred.succeed(reached, undefined).pipe(
+      Effect.flatMap((first) => (first ? Deferred.await(release) : Effect.void))
+    ),
+    reached: Deferred.await(reached),
+    release: Deferred.succeed(release, undefined),
+  };
+});
+
+const dropWhileHeld = Effect.fnUntraced(function* dropWhileHeld<A, E>(
+  request: Effect.Effect<A, E>,
+  held: Effect.Success<ReturnType<typeof holdOnce>>
+) {
+  const running = yield* Effect.forkChild(request);
+  yield* held.reached;
+  running.interruptUnsafe();
+  yield* held.release;
+  yield* Fiber.await(running);
+});
+
+type AfterTurn = "idle save" | "receipt write" | "copy into the container";
+
+const finishedTurn = Effect.fnUntraced(function* finishedTurn(
+  peonId: string,
+  at: AfterTurn,
+  step: Effect.Effect<unknown, BridgeFailure>
+) {
+  const fixture = yield* harness;
+  const fs = yield* FileSystem.FileSystem;
+  const turns = yield* Ref.make(0);
+  const text = "finishes";
+  const metadata = `${fixture.config.metadata}/${peonId}`;
+
+  const files = {
+    "copy into the container": undefined,
+    "idle save": `${metadata}/box.json`,
+    "receipt write": `${metadata}/requests/${yield* receiptKey("finished")}.json`,
+  };
+
+  const afterTurn = Ref.get(turns).pipe(
+    Effect.flatMap((count) => (count === 0 ? Effect.void : step))
+  );
+
+  const runner = Runner.of({
+    run: (command) => {
+      if (command.input === text && command.consumeStdout !== undefined) {
+        return fixture.runner
+          .run(command)
+          .pipe(Effect.tap(() => Ref.update(turns, (count) => count + 1)));
+      }
+
+      return at === "copy into the container" &&
+        command.args[0] === "exec" &&
+        command.args.includes("--input-type=module")
+        ? afterTurn.pipe(Effect.andThen(fixture.runner.run(command)))
+        : fixture.runner.run(command);
+    },
+  });
+
+  const storage = FileSystem.FileSystem.of({
+    ...fs,
+    rename: (from, to) =>
+      to === files[at]
+        ? afterTurn.pipe(Effect.orDie, Effect.andThen(fs.rename(from, to)))
+        : fs.rename(from, to),
+  });
+
+  return {
+    manager: Boxes.layer(fixture.config).pipe(
+      Layer.provide(ArchivePort.memory),
+      Layer.provide(Layer.succeed(Runner, runner)),
+      Layer.provide(Layer.succeed(FileSystem.FileSystem, storage))
+    ),
+    prompt: { action: "prompt", peonId, requestId: "finished", text },
+    next: { action: "prompt", peonId, requestId: "next", text: "continue" },
+    create: { peonId, requestId: "create", template: fixture.template },
+    turns: Ref.get(turns),
+  } as const;
+});
+
+it.effect.each([
+  "idle save",
+  "receipt write",
+  "copy into the container",
+] as const)(
+  "a caller that drops a finished turn during its %s finds the result under the same request ID",
+  (at) =>
+    Effect.gen(function* droppedAfterTurn() {
+      const held = yield* holdOnce();
+      const turn = yield* finishedTurn("dropped-finish", at, held.hold);
+
+      yield* Effect.gen(function* dropFinished() {
+        const boxes = yield* Boxes;
+        yield* boxes.create(turn.create);
+        yield* dropWhileHeld(boxes.act(turn.prompt), held);
+
+        expect(yield* boxes.inspect(turn.prompt.peonId)).toMatchObject({
+          processes: 0,
+          state: "suspended",
+        });
+        expect(yield* boxes.act(turn.prompt)).toMatchObject({
+          exit: 0,
+          output: "verdict",
+        });
+        expect(yield* turn.turns).toBe(1);
+        expect(yield* boxes.act(turn.next)).toMatchObject({
+          output: "verdict",
+        });
+      }).pipe(Effect.provide(turn.manager));
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "a manager that dies after recording a finished turn leaves its result and a box that takes the next prompt",
+  () =>
+    Effect.gen(function* diedAfterTurn() {
+      const held = yield* holdOnce();
+
+      const turn = yield* finishedTurn(
+        "died-finish",
+        "copy into the container",
+        held.hold
+      );
+
+      yield* Effect.gen(function* dyingManager() {
+        const boxes = yield* Boxes;
+        yield* boxes.create(turn.create);
+        yield* Effect.forkChild(boxes.act(turn.prompt));
+        yield* held.reached;
+
+        yield* Effect.gen(function* restartedManager() {
+          const restarted = yield* Boxes;
+          expect(yield* restarted.act(turn.prompt)).toMatchObject({
+            output: "verdict",
+          });
+          expect(yield* turn.turns).toBe(1);
+          expect(yield* restarted.act(turn.next)).toMatchObject({
+            output: "verdict",
+          });
+        }).pipe(Effect.provide(turn.manager, { local: true }));
+      }).pipe(Effect.provide(turn.manager));
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "a finished turn whose copy into the container fails is reported as failed, also on replay",
+  () =>
+    Effect.gen(function* failedCopy() {
+      const turn = yield* finishedTurn(
+        "failed-copy",
+        "copy into the container",
+        Effect.fail(refusal("Fixture copy failed", 503))
+      );
+
+      yield* Effect.gen(function* failCopy() {
+        const boxes = yield* Boxes;
+        yield* boxes.create(turn.create);
+
+        for (const attempt of ["fresh", "replay"]) {
+          const failure = yield* Effect.flip(boxes.act(turn.prompt));
+          expect(failure, attempt).toBeInstanceOf(PromptFailed);
+          expect(failure, attempt).toMatchObject({
+            message: "Fixture copy failed",
+            state: "suspended",
+            status: 503,
+          });
+        }
+
+        expect(yield* turn.turns).toBe(1);
+      }).pipe(Effect.provide(turn.manager));
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect.each([
+  { at: "container stop", ending: "failed by itself", status: 502 },
+  { at: "archive", ending: "failed by itself", status: 502 },
+  { at: "container stop", ending: "passed the limit", status: 504 },
+  { at: "archive", ending: "passed the limit", status: 504 },
+] as const)(
+  "a turn that $ending and is cut off during its $at keeps its own failure under the same request ID",
+  ({ at, ending, status }) =>
+    Effect.gen(function* cutAfterFailure() {
+      const fixture = yield* harness;
+      const held = yield* holdOnce();
+
+      const text =
+        ending === "passed the limit"
+          ? "outlasts the limit"
+          : "fail after writing history";
+
+      const memory = yield* ArchivePort.pipe(
+        Effect.provide(ArchivePort.memory)
+      );
+
+      const archive = Layer.succeed(ArchivePort, {
+        ...memory,
+        open:
+          at === "archive"
+            ? held.hold.pipe(Effect.andThen(memory.open))
+            : memory.open,
+      });
+
+      const runner = Runner.of({
+        run: Effect.fnUntraced(function* runFailing(command) {
+          if (at === "container stop" && command.args[0] === "stop") {
+            yield* held.hold;
+          }
+
+          const output = yield* fixture.runner.run(command);
+
+          if (
+            ending === "passed the limit" &&
+            command.input === text &&
+            command.consumeStdout !== undefined
+          ) {
+            yield* TestClock.adjust("601 seconds");
+          }
+
+          return output;
+        }),
+      });
+
+      yield* Effect.gen(function* cutFailure() {
+        const boxes = yield* Boxes;
+        const peonId = "cut-failure";
+        yield* boxes.create({
+          peonId,
+          requestId: "create",
+          template: fixture.template,
+        });
+
+        const prompt = boxes.act({
+          action: "prompt",
+          peonId,
+          requestId: "failed",
+          text,
+        });
+
+        yield* dropWhileHeld(prompt, held);
+
+        const failure = yield* Effect.flip(prompt);
+        expect(failure).toBeInstanceOf(PromptFailed);
+        expect(failure).toMatchObject({ state: "suspended", status });
+        expect(failure.message.includes("limit of 600 seconds")).toBe(
+          ending === "passed the limit"
+        );
+      }).pipe(
+        Effect.provide(
+          Boxes.layer({
+            ...fixture.config,
+            promptTimeout: "600 seconds",
+          }).pipe(
+            Layer.provide(Layer.merge(archive, Layer.succeed(Runner, runner)))
+          )
+        )
+      );
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+const isStopOf = (command: Command, peonId: string) =>
+  command.args[0] === "stop" &&
+  command.args[1] === `mischief-peon-box-${peonId}`;
+
+const workPrompt = (peonId: string, requestId: string) =>
+  ({ action: "prompt", peonId, requestId, text: "work" }) as const;
+
+const orphanFixture = Effect.gen(function* orphanFixture() {
+  const fixture = yield* harness;
+  const fs = yield* FileSystem.FileSystem;
+
+  const boxFile = (peonId: string) =>
+    `${fixture.config.metadata}/${peonId}/box.json`;
+
+  const receiptFile = (peonId: string, requestId: string) =>
+    receiptKey(requestId).pipe(
+      Effect.map(
+        (key) => `${fixture.config.metadata}/${peonId}/requests/${key}.json`
+      )
+    );
+
+  const restart = (
+    before: (command: Command) => Effect.Effect<void, BridgeFailure> = () =>
+      Effect.void,
+    storage = fs
+  ) =>
+    Boxes.layer({
+      ...fixture.config,
+      browserImage: `example/browser@sha256:${"b".repeat(64)}`,
+    }).pipe(
+      Layer.provide(ArchivePort.memory),
+      Layer.provide(
+        Layer.succeed(
+          Runner,
+          Runner.of({
+            run: (command) =>
+              before(command).pipe(Effect.andThen(fixture.runner.run(command))),
+          })
+        )
+      ),
+      Layer.provide(Layer.succeed(FileSystem.FileSystem, storage))
+    );
+
+  const create = (peonId: string) => ({
+    peonId,
+    requestId: "create",
+    template: fixture.template,
+  });
+
+  const markRunning = Effect.fnUntraced(function* markRunning(peonId: string) {
+    const box = yield* fs
+      .readFileString(boxFile(peonId))
+      .pipe(
+        Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(Metadata)))
+      );
+
+    yield* fs.writeFileString(
+      boxFile(peonId),
+      JSON.stringify({ ...box, state: "running" })
+    );
+    yield* fs.writeFileString(
+      `${fixture.root}/fake/mischief-peon-box-${peonId}`,
+      "running"
+    );
+  });
+
+  const markIdle = Effect.fnUntraced(function* markIdle(peonId: string) {
+    const record = yield* fs.readFileString(boxFile(peonId));
+
+    yield* fs.writeFileString(
+      boxFile(peonId),
+      record.replace('"state":"running"', '"state":"idle"')
+    );
+  });
+
+  const reopen = Effect.fnUntraced(function* reopen(
+    peonId: string,
+    requestId: string
+  ) {
+    yield* fs.writeFileString(
+      yield* receiptFile(peonId, requestId),
+      JSON.stringify({ requestId })
+    );
+  });
+
+  const orphan = Effect.fnUntraced(function* orphan(
+    ...peonIds: readonly string[]
+  ) {
+    yield* Effect.gen(function* finishTurns() {
+      const boxes = yield* Boxes;
+
+      for (const peonId of peonIds) {
+        yield* boxes.create(create(peonId));
+        yield* boxes.act(workPrompt(peonId, "orphaned"));
+      }
+    }).pipe(Effect.provide(restart()));
+
+    for (const peonId of peonIds) {
+      yield* markRunning(peonId);
+      yield* reopen(peonId, "orphaned");
+    }
+  });
+
+  return {
+    ...fixture,
+    boxFile,
+    create,
+    markIdle,
+    markRunning,
+    orphan,
+    receiptFile,
+    reopen,
+    restart,
+  };
+});
+
+const actOnceFree = Effect.fnUntraced(function* actOnceFree(
+  action: Parameters<(typeof Boxes.Service)["act"]>[0]
+) {
+  const boxes = yield* Boxes;
+
+  return yield* boxes
+    .inspect(action.peonId)
+    .pipe(
+      Effect.ignore,
+      Effect.andThen(boxes.act(action)),
+      Effect.retry({ while: ({ message }) => message.includes("Box is busy") })
+    );
+});
+
+const expectCutOff = Effect.fnUntraced(function* expectCutOff(
+  action: Parameters<(typeof Boxes.Service)["act"]>[0],
+  state: "idle" | "suspended" = "suspended"
+) {
+  const failure = yield* Effect.flip(actOnceFree(action));
+  expect(failure).toBeInstanceOf(PromptFailed);
+  expect(failure).toMatchObject({ state, status: 504 });
+  expect(failure.message).toContain("This prompt turn was cut off");
+});
+
+it.effect.each(["full", "browser"] as const)(
+  "a restarted manager stops the turn a dead manager left running in a %s box and records it as cut off",
+  (imageKey) =>
+    Effect.gen(function* deadManager() {
+      const fixture = yield* orphanFixture;
+      const peonId = "dead-manager";
+      const started = yield* Deferred.make<undefined>();
+      const turns = yield* Ref.make(0);
+
+      const countTurns = (command: Command) =>
+        command.consumeStdout === undefined
+          ? Effect.void
+          : Ref.update(turns, (count) => count + 1);
+
+      const hangInTurn = (command: Command) =>
+        command.consumeStdout === undefined
+          ? Effect.void
+          : countTurns(command).pipe(
+              Effect.andThen(Deferred.succeed(started, undefined)),
+              Effect.andThen(Effect.never)
+            );
+
+      yield* Effect.gen(function* dyingManager() {
+        const dying = yield* Boxes;
+        yield* dying.create({
+          ...fixture.create(peonId),
+          template:
+            imageKey === "full"
+              ? fixture.template
+              : {
+                  ...fixture.template,
+                  browser: { hosts: ["qa.example.test"] },
+                  imageKey,
+                },
+        });
+        const prompt = workPrompt(peonId, "orphaned");
+        yield* Effect.forkChild(dying.act(prompt));
+        yield* Deferred.await(started);
+
+        yield* Effect.gen(function* restartedManager() {
+          const boxes = yield* Boxes;
+          yield* expectCutOff(prompt);
+          expect(yield* Ref.get(turns)).toBe(1);
+          expect(yield* boxes.inspect(peonId)).toMatchObject({
+            processes: 0,
+            state: "suspended",
+          });
+          expect(yield* boxes.act(workPrompt(peonId, "next"))).toMatchObject({
+            output: "verdict",
+          });
+          yield* boxes.act({ action: "export", peonId });
+          expect(
+            yield* boxes.act({
+              action: "destroy",
+              discardWorkspace: true,
+              peonId,
+              requestId: "destroy",
+            })
+          ).toMatchObject({ state: "destroyed" });
+        }).pipe(Effect.provide(fixture.restart(countTurns), { local: true }));
+      }).pipe(Effect.provide(fixture.restart(hangInTurn)));
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "a box whose container won't stop refuses every request without recording it, and the same request works once it stops",
+  () =>
+    Effect.gen(function* stubbornContainer() {
+      const fixture = yield* orphanFixture;
+      const fs = yield* FileSystem.FileSystem;
+      const stuck = yield* Ref.make(true);
+      const refused = yield* Deferred.make<undefined>();
+      yield* fixture.orphan("stubborn", "healthy");
+      const prompt = workPrompt("stubborn", "orphaned");
+      const fresh = workPrompt("stubborn", "fresh");
+
+      yield* Effect.gen(function* stubborn() {
+        const requests = `${fixture.config.metadata}/stubborn/requests`;
+        const before = yield* fs.readDirectory(requests);
+
+        for (const action of [
+          prompt,
+          fresh,
+          { action: "suspend", peonId: "stubborn", requestId: "sleep" },
+          { action: "export", peonId: "stubborn" },
+          {
+            action: "destroy",
+            discardWorkspace: true,
+            peonId: "stubborn",
+            requestId: "destroy",
+          },
+        ] as const) {
+          const refusedAction = yield* Effect.flip(actOnceFree(action));
+          expect(refusedAction).toBeInstanceOf(BridgeFailure);
+          expect(refusedAction).not.toBeInstanceOf(BoxRequestHeld);
+          expect(refusedAction.status).toBe(409);
+          expect(refusedAction.message).toContain(
+            "Repeat the same request ID to try again"
+          );
+        }
+
+        expect(yield* fs.readDirectory(requests)).toEqual(before);
+        expect(
+          yield* fs.readFileString(
+            yield* fixture.receiptFile("stubborn", "orphaned")
+          )
+        ).toBe(JSON.stringify({ requestId: "orphaned" }));
+        expect(yield* fs.readFileString(fixture.boxFile("stubborn"))).toContain(
+          '"state":"running"'
+        );
+
+        const boxes = yield* Boxes;
+        yield* boxes
+          .inspect("healthy")
+          .pipe(Effect.repeat({ until: ({ state }) => state === "suspended" }));
+        yield* expectCutOff(workPrompt("healthy", "orphaned"));
+
+        yield* Ref.set(stuck, false);
+        expect(yield* actOnceFree(fresh)).toMatchObject({ output: "verdict" });
+        yield* expectCutOff(prompt, "idle");
+      }).pipe(
+        Effect.provide(
+          fixture.restart((command) => {
+            if (isStopOf(command, "healthy")) {
+              return Deferred.await(refused);
+            }
+
+            return Ref.get(stuck).pipe(
+              Effect.flatMap((refuse) =>
+                refuse && isStopOf(command, "stubborn")
+                  ? Deferred.succeed(refused, undefined).pipe(
+                      Effect.andThen(
+                        Effect.fail(
+                          refusal("Fixture container won't stop", 503)
+                        )
+                      )
+                    )
+                  : Effect.void
+              )
+            );
+          })
+        )
+      );
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect.each([
+  { requestId: "orphaned", result: { output: "finished" } },
+  {
+    error: new BridgeFailure({ message: "Known failure", status: 502 }),
+    requestId: "orphaned",
+  },
+])("a repair leaves a committed receipt and older open ones alone", (receipt) =>
+  Effect.gen(function* committedReceipt() {
+    const fixture = yield* orphanFixture;
+    const fs = yield* FileSystem.FileSystem;
+    const peonId = "committed";
+    const committed = JSON.stringify(receipt);
+
+    yield* Effect.gen(function* twoTurns() {
+      const boxes = yield* Boxes;
+      yield* boxes.create(fixture.create(peonId));
+      yield* boxes.act(workPrompt(peonId, "older"));
+      yield* boxes.act(workPrompt(peonId, "orphaned"));
+    }).pipe(Effect.provide(fixture.restart()));
+    yield* fixture.markRunning(peonId);
+    yield* fixture.reopen(peonId, "older");
+    const file = yield* fixture.receiptFile(peonId, "orphaned");
+    yield* fs.writeFileString(file, committed);
+
+    yield* Effect.gen(function* repaired() {
+      expect(yield* actOnceFree(workPrompt(peonId, "next"))).toMatchObject({
+        output: "verdict",
+      });
+      expect(yield* fs.readFileString(file)).toBe(committed);
+      expect(
+        yield* fs.readFileString(yield* fixture.receiptFile(peonId, "older"))
+      ).toBe(JSON.stringify({ requestId: "older" }));
+    }).pipe(Effect.provide(fixture.restart()));
+  }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect("a container that is gone counts as stopped", () =>
+  Effect.gen(function* missingContainer() {
+    const fixture = yield* orphanFixture;
+    const fs = yield* FileSystem.FileSystem;
+    const peonId = "gone";
+    yield* fixture.orphan(peonId);
+    yield* fs.remove(`${fixture.root}/fake/mischief-peon-box-${peonId}`);
+
+    yield* Effect.gen(function* withoutContainer() {
+      yield* expectCutOff(workPrompt(peonId, "orphaned"));
+      yield* actOnceFree({ action: "export", peonId });
+      expect(
+        yield* actOnceFree({
+          action: "destroy",
+          discardWorkspace: true,
+          peonId,
+          requestId: "destroy",
+        })
+      ).toMatchObject({ state: "destroyed" });
+    }).pipe(
+      Effect.provide(
+        fixture.restart((command) =>
+          isStopOf(command, peonId)
+            ? Effect.fail(refusal("No such container", 503))
+            : Effect.void
+        )
+      )
+    );
+  }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "broken and unreadable box records don't stop the others being repaired",
+  () =>
+    Effect.gen(function* brokenRecord() {
+      const fixture = yield* orphanFixture;
+      const fs = yield* FileSystem.FileSystem;
+      yield* fixture.orphan("a-broken", "a-locked", "b-good");
+      yield* fs.writeFileString(fixture.boxFile("a-broken"), "{broken");
+      yield* fs.chmod(fixture.boxFile("a-locked"), 0o000);
+
+      yield* Effect.gen(function* besideBroken() {
+        yield* expectCutOff(workPrompt("b-good", "orphaned"));
+        expect(
+          yield* Effect.flip(actOnceFree(workPrompt("a-broken", "next")))
+        ).toMatchObject({ status: 503 });
+        expect(yield* fs.readFileString(fixture.boxFile("a-broken"))).toBe(
+          "{broken"
+        );
+      }).pipe(Effect.provide(fixture.restart()));
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "a box under repair is busy, and a hanging container stop holds up neither other boxes nor that box for good",
+  () =>
+    Effect.gen(function* hangingStop() {
+      const fixture = yield* orphanFixture;
+      const held = yield* holdOnce();
+      yield* fixture.orphan("a-hanging", "b-orphan");
+
+      yield* Effect.gen(function* whileHanging() {
+        const boxes = yield* Boxes;
+        yield* held.reached;
+
+        const busy = yield* Effect.flip(
+          boxes.act(workPrompt("a-hanging", "during-repair"))
+        );
+
+        expect(busy.status).toBe(409);
+        expect(busy.message).toContain("Box is busy");
+
+        yield* expectCutOff(workPrompt("b-orphan", "orphaned"));
+        yield* boxes.create(fixture.create("c-new"));
+        expect(
+          yield* boxes.act({
+            action: "suspend",
+            peonId: "c-new",
+            requestId: "sleep",
+          })
+        ).toMatchObject({ state: "suspended" });
+
+        yield* TestClock.adjust("30 seconds");
+        yield* expectCutOff(workPrompt("a-hanging", "orphaned"));
+        expect(
+          yield* boxes.act(workPrompt("a-hanging", "during-repair"))
+        ).toMatchObject({ output: "verdict" });
+      }).pipe(
+        Effect.provide(
+          fixture.restart((command) =>
+            isStopOf(command, "a-hanging") ? held.hold : Effect.void
+          )
+        )
+      );
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect.each(["receipt", "box record"] as const)(
+  "a manager that dies while writing the %s of a repair leaves work the next one finishes",
+  (at) =>
+    Effect.gen(function* halfRepaired() {
+      const fixture = yield* orphanFixture;
+      const fs = yield* FileSystem.FileSystem;
+      const held = yield* holdOnce();
+      const peonId = "half-repaired";
+      yield* fixture.orphan(peonId);
+
+      const file =
+        at === "receipt"
+          ? yield* fixture.receiptFile(peonId, "orphaned")
+          : fixture.boxFile(peonId);
+
+      const storage = FileSystem.FileSystem.of({
+        ...fs,
+        rename: (from, to) =>
+          (to === file ? held.hold : Effect.void).pipe(
+            Effect.andThen(fs.rename(from, to))
+          ),
+      });
+
+      yield* Effect.gen(function* dyingRepair() {
+        yield* Boxes;
+        yield* held.reached;
+        yield* expectCutOff(workPrompt(peonId, "orphaned")).pipe(
+          Effect.andThen(actOnceFree(workPrompt(peonId, "next"))),
+          Effect.provide(fixture.restart(), { local: true })
+        );
+      }).pipe(Effect.provide(fixture.restart(undefined, storage)));
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect.each(["local", "signed"] as const)(
+  "over the %s link, the Worker never stores a peon as running for good when its box can't be repaired yet",
+  (mode) =>
+    Effect.gen(function* workerKeepsAccess() {
+      const fixture = yield* orphanFixture;
+      const stuck = yield* Ref.make(false);
+      const peonId = "worker-stubborn";
+
+      const runner = Runner.of({
+        run: (command) =>
+          Ref.get(stuck).pipe(
+            Effect.flatMap((refuse) =>
+              refuse && isStopOf(command, peonId)
+                ? Effect.fail(refusal("Fixture container won't stop", 503))
+                : fixture.runner.run(command)
+            )
+          ),
+      });
+
+      const manager = yield* boxServer(fixture, runner, mode === "signed");
+
+      const { boot, control } = yield* linkFixture(
+        manager,
+        `${fixture.root}/box-link.sqlite`
+      );
+
+      const port = mode === "signed" ? yield* boot : manager;
+
+      const { host, stored } = yield* workerHost(
+        mode === "signed"
+          ? control.link
+          : {
+              key: Redacted.value(controlKey),
+              mode,
+              url: "http://boxes.test.invalid",
+            }
+      );
+
+      const prompt = (requestId: string) =>
+        host().command("prompt", requestId, "PROMPT", { text: "work" });
+
+      yield* Effect.gen(function* driveWorker() {
+        yield* host().initialize(
+          {
+            owner: "did:web:owner.test.invalid",
+            peonId,
+            state: "spawned",
+            template: { name: "full", version: 1 },
+            updatedAt: 0,
+          },
+          { ...fullPeonTemplate, workspace: fixture.template.workspace },
+          false
+        );
+        yield* prompt("first");
+        yield* fixture.markRunning(peonId);
+        yield* Ref.set(stuck, true);
+
+        const refused = yield* Effect.flip(prompt("next"));
+        expect(refused.code).toBeUndefined();
+        expect((yield* stored).value).toMatchObject({
+          pending: { requestId: "next" },
+          report: { state: "suspended" },
+        });
+        expect((yield* stored).alarm).not.toBeNull();
+
+        while ((yield* stored).value?.pending !== null) {
+          yield* TestClock.adjust("10 seconds");
+          yield* host().idle("alarm");
+        }
+
+        expect((yield* stored).value?.report).toMatchObject({
+          state: "suspended",
+          terminalFault: { code: "RetryExhausted", requestId: "next" },
+        });
+
+        yield* Ref.set(stuck, false);
+        expect(yield* prompt("next")).toMatchObject({
+          lastTurn: { output: "verdict" },
+          state: "idle",
+        });
+      }).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, loopbackFetch(port))
+      );
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect("four boxes are repaired at once, and the rest after them", () =>
+  Effect.gen(function* manyOrphans() {
+    const fixture = yield* orphanFixture;
+    const peonIds = ["one", "two", "three", "four", "five", "six"];
+    const stops = yield* Ref.make(0);
+    const four = yield* Deferred.make<undefined>();
+    const release = yield* Deferred.make<undefined>();
+
+    yield* Effect.gen(function* createAll() {
+      const boxes = yield* Boxes;
+
+      for (const peonId of peonIds) {
+        yield* boxes.create(fixture.create(peonId));
+      }
+    }).pipe(Effect.provide(fixture.restart()));
+    yield* Effect.forEach(peonIds, fixture.markRunning, { discard: true });
+
+    yield* Effect.gen(function* repairAll() {
+      const boxes = yield* Boxes;
+      yield* Deferred.await(four);
+      yield* boxes.inspect("one");
+      expect(yield* Ref.get(stops)).toBe(4);
+      yield* Deferred.succeed(release, undefined);
+
+      for (const peonId of peonIds) {
+        yield* boxes
+          .inspect(peonId)
+          .pipe(Effect.repeat({ until: ({ state }) => state === "suspended" }));
+      }
+    }).pipe(
+      Effect.provide(
+        fixture.restart((command) =>
+          command.args[0] === "stop"
+            ? Ref.updateAndGet(stops, (count) => count + 1).pipe(
+                Effect.tap((count) =>
+                  count === 4 ? Deferred.succeed(four, undefined) : Effect.void
+                ),
+                Effect.andThen(Deferred.await(release))
+              )
+            : Effect.void
+        )
+      )
+    );
+  }).pipe(Effect.provide(liveBoxTest))
+);
+
+const startingManager = Effect.fnUntraced(function* startingManager(
+  fixture: Effect.Success<typeof orphanFixture>,
+  options: {
+    readonly before: Parameters<(typeof fixture)["restart"]>[0];
+    readonly port?: number;
+    readonly signedLink?: boolean;
+  }
+) {
+  const server = yield* observedServer(createStartingServer);
+  const boxes = fixture.restart(options.before);
+
+  const layer = serveBoxManager({
+    controlKey,
+    makeServer: server.makeServer,
+    port: options.port ?? 0,
+    services: SpendLedger.layer(
+      `${fixture.root}/spend.sqlite`,
+      {
+        browser: { dailyTokens: 1000, ratePerMin: 20 },
+        full: { dailyTokens: 1000, ratePerMin: 20 },
+      },
+      () => Effect.void
+    ).pipe(Layer.provideMerge(boxes)),
+    signedLink: options.signedLink ?? false,
+    spendKey,
+  });
+
+  return { layer, port: server.port };
+});
+
+const heldStart = Effect.gen(function* heldStart() {
+  const held = yield* Deferred.make<undefined>();
+  const release = yield* Deferred.make<undefined>();
+
+  return {
+    hold: (command: Command) =>
+      command.args[0] === "network"
+        ? Deferred.succeed(held, undefined).pipe(
+            Effect.andThen(Deferred.await(release))
+          )
+        : Effect.void,
+    held: Deferred.await(held),
+    release: Deferred.succeed(release, undefined),
+    released: Deferred.await(release),
+  };
+});
+
+const inspectRequest = (peonId: string) =>
+  HttpClientRequest.get(`http://boxes.test.invalid/v1/boxes/${peonId}`).pipe(
+    HttpClientRequest.bearerToken(Redacted.value(controlKey))
+  );
+
+const Refused = Schema.fromJsonString(
+  Schema.Struct({ error: Schema.Record(Schema.String, Schema.String) })
+);
+
+const expectStarting = Effect.fnUntraced(function* expectStarting(
+  status: number,
+  retryAfter: string | undefined,
+  body: string
+) {
+  expect(status).toBe(503);
+  expect(retryAfter).toMatch(/^[1-9]\d*$/u);
+  const { error } = yield* Schema.decodeEffect(Refused)(body);
+  expect(error.message).toContain("is starting");
+  expect(error.message).toContain("same requestId");
+  expect(error).not.toHaveProperty("code");
+});
+
+it.effect.each(["local", "signed"] as const)(
+  "over the %s link, requests during start-up are refused at once and the same prompt then runs once",
+  (mode) =>
+    Effect.gen(function* earlyRequests() {
+      const fixture = yield* orphanFixture;
+      const fs = yield* FileSystem.FileSystem;
+      const peonId = "early-prompt";
+      const start = yield* heldStart;
+      const turns = yield* Ref.make(0);
+      const signedLink = mode === "signed";
+      const ledgerFile = `${fixture.root}/box-link.sqlite`;
+      const { control, pins } = yield* linkFixture(0, ledgerFile);
+
+      const { host, stored } = yield* workerHost(
+        signedLink
+          ? control.link
+          : {
+              key: Redacted.value(controlKey),
+              mode: "local",
+              url: "http://boxes.test.invalid",
+            }
+      );
+
+      yield* Effect.gen(function* spawnThroughFirstManager() {
+        const first = yield* boxServer(fixture, fixture.runner, signedLink);
+
+        const port = signedLink
+          ? yield* startServer(
+              HttpRouter.serve(
+                boxLinkRoutes({
+                  controlKey,
+                  managerPort: first,
+                  pins,
+                  spendKey,
+                }),
+                serverOptions
+              ).pipe(Layer.provide(BoxLinkLedger.layer(ledgerFile)))
+            )
+          : first;
+
+        yield* host()
+          .initialize(
+            {
+              owner: "did:web:owner.test.invalid",
+              peonId,
+              state: "spawned",
+              template: { name: "full", version: 1 },
+              updatedAt: 0,
+            },
+            { ...fullPeonTemplate, workspace: fixture.template.workspace },
+            false
+          )
+          .pipe(
+            Effect.provideService(FetchHttpClient.Fetch, loopbackFetch(port))
+          );
+      }).pipe(Effect.scoped);
+
+      const manager = yield* startingManager(fixture, {
+        before: (command) =>
+          (command.consumeStdout === undefined
+            ? Effect.void
+            : Ref.update(turns, (count) => count + 1)
+          ).pipe(Effect.andThen(start.hold(command))),
+        signedLink,
+      });
+
+      const booting = yield* Layer.build(manager.layer).pipe(Effect.forkScoped);
+      const managerPort = yield* manager.port;
+      const ingress = yield* observedServer(createStartingServer);
+
+      const ingressBooting = yield* Layer.build(
+        serveBoxLink({
+          controlKey,
+          ledger: Layer.unwrap(
+            start.released.pipe(Effect.as(BoxLinkLedger.layer(ledgerFile)))
+          ),
+          makeServer: ingress.makeServer,
+          managerPort,
+          pins,
+          port: 0,
+          spendKey,
+        })
+      ).pipe(Effect.forkScoped);
+
+      const port = signedLink ? yield* ingress.port : managerPort;
+      yield* start.held;
+
+      const prompt = host().command("prompt", "early", "PROMPT", {
+        text: "work",
+      });
+
+      yield* Effect.gen(function* driveWorker() {
+        const requests = `${fixture.config.metadata}/${peonId}/requests`;
+        const before = yield* fs.readDirectory(requests);
+
+        for (const request of [
+          inspectRequest(peonId),
+          HttpClientRequest.post(`http://boxes.test.invalid${ADMIT_PATH}`).pipe(
+            HttpClientRequest.bearerToken(Redacted.value(spendKey)),
+            HttpClientRequest.bodyJsonUnsafe({
+              peer: "172.30.212.9",
+              tokens: 1,
+            })
+          ),
+        ]) {
+          const response = yield* send(port, request);
+          yield* expectStarting(
+            response.status,
+            response.headers["retry-after"],
+            yield* response.text
+          );
+        }
+
+        const fault = yield* prompt.pipe(
+          Effect.match({
+            onFailure: ({ code, reason }) => ({ code, reason }),
+            onSuccess: (report) => ({ code: undefined, reason: report.fault }),
+          })
+        );
+
+        expect(fault.code).toBeUndefined();
+        expect(fault.reason).toContain("HTTP 503");
+        expect((yield* stored).value?.pending?.requestId).toBe("early");
+        expect((yield* stored).alarm).not.toBeNull();
+        expect(yield* fs.readDirectory(requests)).toEqual(before);
+        expect(yield* Ref.get(turns)).toBe(0);
+
+        yield* start.release;
+        yield* Fiber.join(booting);
+        yield* Fiber.join(ingressBooting);
+
+        while ((yield* stored).value?.pending !== null) {
+          yield* TestClock.adjust("10 seconds");
+          yield* host().idle("alarm");
+        }
+
+        expect(yield* prompt).toMatchObject({
+          lastTurn: { output: "verdict" },
+          state: "idle",
+        });
+        expect(yield* Ref.get(turns)).toBe(1);
+      }).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, loopbackFetch(port))
+      );
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "requests sent without a pause while the manager becomes ready all get one answer",
+  () =>
+    Effect.gen(function* changeover() {
+      const fixture = yield* orphanFixture;
+      const peonId = "changeover";
+      const start = yield* heldStart;
+      yield* fixture.orphan(peonId);
+      yield* fixture.markIdle(peonId);
+      const manager = yield* startingManager(fixture, { before: start.hold });
+      const booting = yield* Layer.build(manager.layer).pipe(Effect.forkScoped);
+      const port = yield* manager.port;
+      yield* start.held;
+
+      const refusedOnce = yield* Effect.forEach([1, 2, 3, 4], () =>
+        Deferred.make<undefined>()
+      );
+
+      const callers = yield* Effect.forEach(
+        refusedOnce,
+        Effect.fnUntraced(function* keepAsking(asked) {
+          const statuses: number[] = [];
+
+          while (statuses.filter((status) => status !== 503).length < 2) {
+            const response = yield* send(port, inspectRequest(peonId));
+            yield* response.text;
+            statuses.push(response.status);
+            yield* Deferred.succeed(asked, undefined);
+          }
+
+          return statuses;
+        }),
+        { concurrency: "unbounded" }
+      ).pipe(Effect.forkScoped);
+
+      yield* Effect.forEach(refusedOnce, Deferred.await, { discard: true });
+      yield* start.release;
+      yield* Fiber.join(booting);
+
+      for (const statuses of yield* Fiber.join(callers)) {
+        const ready = statuses.indexOf(200);
+        expect(ready).toBeGreaterThan(0);
+        expect(new Set(statuses.slice(0, ready))).toEqual(new Set([503]));
+        expect(new Set(statuses.slice(ready))).toEqual(new Set([200]));
+      }
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "a second manager on the same port and folders fails before it runs any docker command",
+  () =>
+    Effect.gen(function* secondManager() {
+      const fixture = yield* orphanFixture;
+      const fs = yield* FileSystem.FileSystem;
+      const peonId = "in-use";
+      yield* fixture.orphan(peonId);
+      yield* fixture.markIdle(peonId);
+
+      const live = yield* startingManager(fixture, {
+        before: () => Effect.void,
+      });
+
+      yield* Layer.build(live.layer);
+      const port = yield* live.port;
+      yield* fixture.markRunning(peonId);
+      const commands = yield* Ref.make<readonly (readonly string[])[]>([]);
+
+      const second = yield* startingManager(fixture, {
+        before: ({ args }) => Ref.update(commands, (seen) => [...seen, args]),
+        port,
+      });
+
+      const failure = yield* Effect.flip(Layer.launch(second.layer));
+      expect(Predicate.isTagged(failure, "ServeError")).toBe(true);
+      expect(failure).toMatchObject({ cause: { code: "EADDRINUSE" } });
+      expect(yield* Ref.get(commands)).toEqual([]);
+      expect(yield* fs.readFileString(fixture.boxFile(peonId))).toContain(
+        '"state":"running"'
+      );
+      expect(
+        yield* fs.readFileString(
+          `${fixture.root}/fake/mischief-peon-box-${peonId}`
+        )
+      ).toBe("running");
+      expect((yield* send(port, inspectRequest(peonId))).status).toBe(200);
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "a manager whose boxes can't be loaded closes its port and fails instead of staying in start-up",
+  () =>
+    Effect.gen(function* failedStart() {
+      const fixture = yield* orphanFixture;
+      const fs = yield* FileSystem.FileSystem;
+      const start = yield* heldStart;
+      const manager = yield* startingManager(fixture, { before: start.hold });
+
+      const running = yield* Layer.launch(manager.layer).pipe(
+        Effect.forkScoped
+      );
+
+      const port = yield* manager.port;
+      yield* start.held;
+
+      const ask = send(port, inspectRequest("none")).pipe(
+        Effect.tap((response) => response.text)
+      );
+
+      expect((yield* ask).status).toBe(503);
+      yield* fs.remove(fixture.config.metadata, { recursive: true });
+
+      const asking = yield* ask.pipe(
+        Effect.forever,
+        Effect.flip,
+        Effect.forkScoped
+      );
+
+      yield* start.release;
+      expect(yield* Effect.flip(Fiber.join(running))).toBeInstanceOf(
+        BridgeFailure
+      );
+
+      for (const { reason } of [
+        yield* Fiber.join(asking),
+        yield* Effect.flip(ask),
+      ]) {
+        expect(Predicate.isTagged(reason, "TransportError")).toBe(true);
+      }
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+const localLink = (key: Redacted.Redacted) =>
+  ({
+    key: Redacted.value(key),
+    mode: "local",
+    url: "http://boxes.test.invalid",
+  }) as const;
+
+const stoppingManager = Effect.fnUntraced(function* stoppingManager(
+  before: (command: Command) => Effect.Effect<void, BridgeFailure>,
+  mode: "local" | "signed" = "local"
+) {
+  const fixture = yield* orphanFixture;
+  const fs = yield* FileSystem.FileSystem;
+  const signedLink = mode === "signed";
+  const manager = yield* startingManager(fixture, { before, signedLink });
+  const process = yield* Scope.make("parallel");
+  yield* Effect.addFinalizer(() => Scope.close(process, Exit.void));
+
+  yield* Layer.buildWithScope(manager.layer, yield* Scope.fork(process));
+  const managerPort = yield* manager.port;
+  const ledgerFile = `${fixture.root}/box-link.sqlite`;
+  const links = yield* linkFixture(managerPort, ledgerFile);
+  const ingress = yield* observedServer(createStartingServer);
+
+  if (signedLink) {
+    yield* Layer.buildWithScope(
+      serveBoxLink({
+        controlKey,
+        ledger: BoxLinkLedger.layer(ledgerFile),
+        makeServer: ingress.makeServer,
+        managerPort,
+        pins: links.pins,
+        port: 0,
+        spendKey,
+      }),
+      yield* Scope.fork(process)
+    );
+  }
+
+  const port = signedLink ? yield* ingress.port : managerPort;
+
+  const ask = Effect.fnUntraced(function* ask(
+    target: string,
+    payload?: Schema.Json,
+    operationId?: string
+  ) {
+    const response = yield* send(
+      port,
+      yield* signed(
+        signedLink ? links.control.link : localLink(controlKey),
+        target,
+        payload,
+        operationId
+      )
+    );
+
+    return { body: yield* response.text, status: response.status };
+  });
+
+  const prompt = (peonId: string, requestId: string) =>
+    ask(
+      `/v1/boxes/${peonId}/prompt`,
+      { requestId, text: requestId },
+      requestId
+    );
+
+  const spend = Effect.fnUntraced(function* spend(
+    path: typeof ADMIT_PATH | typeof RECORD_PATH,
+    payload: Schema.Json,
+    operationId: string
+  ) {
+    const response = yield* send(
+      port,
+      yield* signed(
+        signedLink ? links.spend.link : localLink(spendKey),
+        path,
+        payload,
+        operationId
+      )
+    );
+
+    return { body: yield* response.text, status: response.status };
+  });
+
+  return {
+    ...fixture,
+    ask,
+    port: manager.port,
+    container: (peonId: string) =>
+      fs.readFileString(`${fixture.root}/fake/mischief-peon-box-${peonId}`),
+    prompt,
+    spend,
+    receipt: (peonId: string, requestId: string) =>
+      fixture
+        .receiptFile(peonId, requestId)
+        .pipe(Effect.flatMap((file) => fs.readFileString(file))),
+    spawn: (peonId: string) =>
+      ask(
+        "/v1/boxes",
+        { ...fixture.create(peonId), requestId: `create-${peonId}` },
+        `create-${peonId}`
+      ).pipe(
+        Effect.tap(({ status }) =>
+          Effect.sync(() => {
+            expect(status).toBe(200);
+          })
+        )
+      ),
+    state: (peonId: string) =>
+      fs.readFileString(fixture.boxFile(peonId)).pipe(
+        Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(Metadata))),
+        Effect.map(({ state }) => state)
+      ),
+    stop: Effect.gen(function* stopServing() {
+      const stopping = yield* Scope.close(process, Exit.void).pipe(
+        Effect.forkScoped({ startImmediately: true })
+      );
+
+      yield* ask("/v1/boxes/none").pipe(
+        Effect.flip,
+        Effect.eventually,
+        Effect.provide(Layer.fresh(NodeHttpClient.layerUndici))
+      );
+
+      return stopping;
+    }),
+  };
+});
+
+const boxOf = ({ args }: Command) =>
+  args
+    .find((arg) => arg.startsWith("mischief-peon-box-"))
+    ?.slice("mischief-peon-box-".length) ?? "";
+
+const eightBoxes = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `box-${n}`);
+
+const eightTurns = Effect.fnUntraced(function* eightTurns(
+  onStop: (peonId: string) => Effect.Effect<void, BridgeFailure>
+) {
+  const started = yield* Ref.make(0);
+  const all = yield* Deferred.make<undefined>();
+
+  const manager = yield* stoppingManager((command) => {
+    if (command.consumeStdout !== undefined) {
+      return Ref.updateAndGet(started, (count) => count + 1).pipe(
+        Effect.tap((count) =>
+          count === eightBoxes.length
+            ? Deferred.succeed(all, undefined)
+            : Effect.void
+        ),
+        Effect.andThen(Effect.never)
+      );
+    }
+
+    return command.args[0] === "stop" ? onStop(boxOf(command)) : Effect.void;
+  });
+
+  yield* Effect.forEach(eightBoxes, manager.spawn, { discard: true });
+
+  const callers = yield* Effect.forEach(
+    eightBoxes,
+    (peonId) => manager.prompt(peonId, "turn"),
+    { concurrency: "unbounded" }
+  ).pipe(Effect.forkScoped);
+
+  yield* Deferred.await(all);
+
+  return { ...manager, callers };
+});
+
+it.effect(
+  "eight running turns are stopped side by side at shutdown, then parked and recorded as cut off",
+  () =>
+    Effect.gen(function* eightStops() {
+      const stops = yield* Ref.make(0);
+      const allStopping = yield* Deferred.make<undefined>();
+      const release = yield* Deferred.make<undefined>();
+
+      const manager = yield* eightTurns(() =>
+        Ref.updateAndGet(stops, (count) => count + 1).pipe(
+          Effect.tap((count) =>
+            count === eightBoxes.length
+              ? Deferred.succeed(allStopping, undefined)
+              : Effect.void
+          ),
+          Effect.andThen(Deferred.await(release))
+        )
+      );
+
+      const stopping = yield* manager.stop;
+      yield* TestClock.adjust("19 seconds");
+      expect(yield* Ref.get(stops)).toBe(0);
+      yield* TestClock.adjust("1 second");
+      yield* Deferred.await(allStopping);
+
+      for (const peonId of eightBoxes) {
+        expect(yield* manager.state(peonId)).toBe("running");
+        expect(yield* manager.receipt(peonId, "turn")).not.toContain("error");
+      }
+
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(stopping);
+
+      for (const peonId of eightBoxes) {
+        expect(yield* manager.container(peonId)).toBe("stopped");
+        expect(yield* manager.state(peonId)).toBe("suspended");
+        expect(yield* manager.receipt(peonId, "turn")).toContain(
+          '"status":504'
+        );
+      }
+
+      for (const { body, status } of yield* Fiber.join(manager.callers)) {
+        expect(status).toBe(503);
+        expect(body).not.toContain('"code"');
+      }
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect.each(["hangs", "is refused"] as const)(
+  "at shutdown, a container stop that %s leaves that turn open for the next start and the other seven recorded",
+  (ending) =>
+    Effect.gen(function* oneStuckStop() {
+      const stuck = "box-3";
+      const release = yield* Deferred.make<undefined>();
+
+      const manager = yield* eightTurns((peonId) => {
+        if (peonId !== stuck) {
+          return Effect.void;
+        }
+
+        return ending === "hangs"
+          ? Deferred.await(release)
+          : Effect.fail(refusal("Docker refused to stop it.", 503));
+      });
+
+      const stopping = yield* manager.stop;
+      yield* TestClock.adjust("20 seconds");
+
+      for (const peonId of eightBoxes) {
+        if (peonId !== stuck) {
+          yield* manager
+            .state(peonId)
+            .pipe(Effect.repeat({ until: (state) => state === "suspended" }));
+          yield* manager
+            .receipt(peonId, "turn")
+            .pipe(
+              Effect.repeat({ until: (text) => text.includes('"status":504') })
+            );
+        }
+      }
+
+      if (ending === "is refused") {
+        yield* Fiber.join(stopping);
+      }
+
+      expect(yield* manager.state(stuck)).toBe("running");
+      expect(yield* manager.receipt(stuck, "turn")).toBe(
+        JSON.stringify({ requestId: "turn" })
+      );
+      yield* Deferred.succeed(release, undefined);
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect("a turn that finishes while the manager waits keeps its result", () =>
+  Effect.gen(function* finishedInTime() {
+    const started = yield* Deferred.make<undefined>();
+    const finish = yield* Deferred.make<undefined>();
+
+    const manager = yield* stoppingManager(({ consumeStdout }) =>
+      consumeStdout === undefined
+        ? Effect.void
+        : Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(finish))
+          )
+    );
+
+    yield* manager.spawn("in-time");
+
+    const caller = yield* manager
+      .prompt("in-time", "turn")
+      .pipe(Effect.forkScoped);
+
+    yield* Deferred.await(started);
+    const stopping = yield* manager.stop;
+    yield* TestClock.adjust("19 seconds");
+    yield* Deferred.succeed(finish, undefined);
+    const { body, status } = yield* Fiber.join(caller);
+    expect(status).toBe(200);
+    expect(body).toContain("verdict");
+    yield* TestClock.adjust("1 second");
+    yield* Fiber.join(stopping);
+    expect(yield* manager.state("in-time")).toBe("idle");
+    expect(yield* manager.receipt("in-time", "turn")).toContain("verdict");
+  }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect.each(["export", "destroy"] as const)(
+  "at shutdown, a running %s is finished and answered",
+  (action) =>
+    Effect.gen(function* finishedAction() {
+      const armed = yield* Ref.make(false);
+      const held = yield* Deferred.make<undefined>();
+      const finish = yield* Deferred.make<undefined>();
+      const last = action === "destroy" ? "rm" : "stop";
+
+      const manager = yield* stoppingManager(({ args }) =>
+        Ref.get(armed).pipe(
+          Effect.flatMap((hold) =>
+            hold && args[0] === last
+              ? Deferred.succeed(held, undefined).pipe(
+                  Effect.andThen(Deferred.await(finish))
+                )
+              : Effect.void
+          )
+        )
+      );
+
+      const peonId = "leaving";
+      yield* manager.spawn(peonId);
+      yield* manager.prompt(peonId, "turn");
+      const exporting = manager.ask(`/v1/boxes/${peonId}/export`, {});
+
+      if (action === "destroy") {
+        expect((yield* exporting).status).toBe(200);
+      }
+
+      yield* Ref.set(armed, true);
+
+      const caller = yield* (
+        action === "export"
+          ? exporting
+          : send(
+              yield* manager.port,
+              HttpClientRequest.delete(
+                `http://boxes.test.invalid/v1/boxes/${peonId}`
+              ).pipe(
+                HttpClientRequest.bearerToken(controlKey),
+                HttpClientRequest.bodyJsonUnsafe({
+                  discardWorkspace: true,
+                  requestId: "destroy",
+                })
+              )
+            ).pipe(
+              Effect.flatMap((response) =>
+                response.text.pipe(
+                  Effect.map((body) => ({ body, status: response.status }))
+                )
+              )
+            )
+      ).pipe(Effect.forkScoped);
+
+      yield* Deferred.await(held);
+      const stopping = yield* manager.stop;
+      yield* TestClock.adjust("19 seconds");
+      yield* Deferred.succeed(finish, undefined);
+      const { body, status } = yield* Fiber.join(caller);
+      expect(status).toBe(200);
+      expect(body).toContain("exportReceipt");
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(stopping);
+      expect(yield* manager.state(peonId)).toBe(
+        action === "destroy" ? "destroyed" : "suspended"
+      );
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect.each(["local", "signed"] as const)(
+  "over the %s link, a request on an open connection is refused at once during shutdown, while running turns can still book model use",
+  (mode) =>
+    Effect.gen(function* lateRequests() {
+      const inspecting = yield* Ref.make(0);
+      const allInspecting = yield* Deferred.make<undefined>();
+      const answer = yield* Deferred.make<undefined>();
+      const running = yield* Deferred.make<undefined>();
+      const stopHeld = yield* Deferred.make<undefined>();
+      const release = yield* Deferred.make<undefined>();
+      const turns = yield* Ref.make(0);
+      const fs = yield* FileSystem.FileSystem;
+
+      const manager = yield* stoppingManager((command) => {
+        if (command.consumeStdout !== undefined) {
+          return Ref.update(turns, (count) => count + 1).pipe(
+            Effect.andThen(Deferred.succeed(running, undefined)),
+            Effect.andThen(Effect.never)
+          );
+        }
+
+        if (command.args[0] === "inspect" && boxOf(command) === "asked") {
+          return Ref.updateAndGet(inspecting, (count) => count + 1).pipe(
+            Effect.tap((count) =>
+              count === 3
+                ? Deferred.succeed(allInspecting, undefined)
+                : Effect.void
+            ),
+            Effect.andThen(Deferred.await(answer))
+          );
+        }
+
+        return command.args[0] === "stop"
+          ? Deferred.succeed(stopHeld, undefined).pipe(
+              Effect.andThen(Deferred.await(release))
+            )
+          : Effect.void;
+      }, mode);
+
+      yield* manager.spawn("asked");
+      yield* manager.spawn("busy");
+      yield* fs.writeFileString(
+        `${manager.root}/network-inventory`,
+        JSON.stringify({
+          "container-busy": {
+            IPv4Address: "172.30.212.9/24",
+            Name: "mischief-peon-box-busy",
+          },
+        })
+      );
+      yield* manager.prompt("busy", "turn").pipe(Effect.forkScoped);
+      yield* Deferred.await(running);
+
+      const connections = yield* Effect.forEach([1, 2, 3], () =>
+        Layer.build(
+          Layer.fresh(NodeHttpClient.layerUndiciOptions({ connections: 1 }))
+        )
+      );
+
+      const inspections = yield* Effect.forEach(
+        connections,
+        (connection) =>
+          manager.ask("/v1/boxes/asked").pipe(Effect.provide(connection)),
+        { concurrency: "unbounded" }
+      ).pipe(Effect.forkScoped);
+
+      yield* Deferred.await(allInspecting);
+      const stopping = yield* manager.stop;
+      yield* Deferred.succeed(answer, undefined);
+
+      for (const { status } of yield* Fiber.join(inspections)) {
+        expect(status).toBe(200);
+      }
+
+      const [waiting, spending, late] = connections;
+
+      if (
+        waiting === undefined ||
+        spending === undefined ||
+        late === undefined
+      ) {
+        return yield* Effect.die("Expected three open connections");
+      }
+
+      const refused = manager.prompt("asked", "late");
+      const first = yield* refused.pipe(Effect.provide(waiting));
+      expect(first.status).toBe(503);
+      expect(first.body).toContain("is stopping");
+      expect(first.body).toContain("same requestId");
+      expect(first.body).not.toContain('"code"');
+
+      const receipt = "9e4c0c2c-7d53-4c0e-9d4b-0d3a4c1b2a10";
+
+      const permit = yield* manager
+        .spend(
+          ADMIT_PATH,
+          {
+            outputTokens: 10,
+            peer: "172.30.212.9",
+            requestId: receipt,
+            tokens: 1,
+          },
+          receipt
+        )
+        .pipe(Effect.provide(spending));
+
+      expect(permit.status).toBe(200);
+      expect(permit.body).toContain(receipt);
+
+      const booked = yield* manager
+        .spend(RECORD_PATH, { receipt, settled: true, tokens: 7 }, "record")
+        .pipe(Effect.provide(spending));
+
+      expect(booked).toEqual({ body: '{"allowed":true}', status: 200 });
+
+      yield* TestClock.adjust("20 seconds");
+      yield* Deferred.await(stopHeld);
+      const second = yield* refused.pipe(Effect.provide(late));
+      expect(second).toEqual(first);
+      expect(yield* Ref.get(turns)).toBe(1);
+      expect(
+        yield* fs.exists(yield* manager.receiptFile("asked", "late"))
+      ).toBe(false);
+      yield* Deferred.succeed(release, undefined);
+
+      return yield* Fiber.join(stopping);
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "a model call waits until every container change is done, then looks its box up again",
+  () =>
+    Effect.gen(function* sharedAddress() {
+      const fixture = yield* orphanFixture;
+      const fs = yield* FileSystem.FileSystem;
+      const stops = yield* Ref.make(0);
+      const both = yield* Deferred.make<undefined>();
+
+      const releases = {
+        first: yield* Deferred.make<undefined>(),
+        second: yield* Deferred.make<undefined>(),
+      };
+
+      const inventory = (peonId: string) =>
+        fs.writeFileString(
+          `${fixture.root}/network-inventory`,
+          JSON.stringify({
+            [`container-${peonId}`]: {
+              IPv4Address: "172.30.212.9/24",
+              Name: `mischief-peon-box-${peonId}`,
+            },
+          })
+        );
+
+      yield* Effect.gen(function* twoStops() {
+        const boxes = yield* Boxes;
+
+        for (const peonId of ["first", "second", "third"]) {
+          yield* boxes.create(fixture.create(peonId));
+        }
+
+        const suspend = (peonId: string) =>
+          boxes
+            .act({ action: "suspend", peonId, requestId: "suspend" })
+            .pipe(Effect.forkScoped);
+
+        yield* inventory("first");
+        expect(yield* boxes.ownerAt("172.30.212.9")).toMatchObject({
+          peonId: "first",
+        });
+
+        const first = yield* suspend("first");
+        const second = yield* suspend("second");
+        yield* Deferred.await(both);
+
+        const owner = yield* boxes
+          .ownerAt("172.30.212.9")
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+
+        yield* Deferred.succeed(releases.first, undefined);
+        yield* Fiber.join(first);
+        yield* boxes.inspect("third");
+        expect(owner.pollUnsafe()).toBeUndefined();
+        yield* inventory("third");
+        yield* Deferred.succeed(releases.second, undefined);
+        yield* Fiber.join(second);
+        expect(yield* Fiber.join(owner)).toMatchObject({ peonId: "third" });
+      }).pipe(
+        Effect.provide(
+          fixture.restart((command) => {
+            const peonId = boxOf(command);
+
+            return command.args[0] === "stop" &&
+              (peonId === "first" || peonId === "second")
+              ? Ref.updateAndGet(stops, (count) => count + 1).pipe(
+                  Effect.tap((count) =>
+                    count === 2
+                      ? Deferred.succeed(both, undefined)
+                      : Effect.void
+                  ),
+                  Effect.andThen(Deferred.await(releases[peonId]))
+                )
+              : Effect.void;
+          })
+        )
+      );
+    }).pipe(Effect.provide(liveBoxTest))
 );

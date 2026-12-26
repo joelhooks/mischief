@@ -205,6 +205,7 @@ const refusals = new Map([
 ]);
 
 export class FakeBox extends DurableObject {
+  private readonly releaseIdleSuspend = Deferred.makeUnsafe<undefined>();
   private readonly releaseStoppedInspect = Deferred.makeUnsafe<undefined>();
   private readonly releaseStaleResume = Deferred.makeUnsafe<undefined>();
   private stoppedInspects = 0;
@@ -418,6 +419,14 @@ export class FakeBox extends DurableObject {
     return staleResume();
   }
 
+  private static holdPending(path: string, body: typeof RequestBody.Type) {
+    return (
+      body.peonId === "pending-spawn" ||
+      (path.startsWith("/v1/boxes/pending-") &&
+        path !== "/v1/boxes/pending-resume/suspend")
+    );
+  }
+
   override async fetch(request: Request) {
     const path = new URL(request.url).pathname;
 
@@ -430,6 +439,7 @@ export class FakeBox extends DurableObject {
     }
 
     const releases = new Map([
+      ["/__release-idle-suspend", this.releaseIdleSuspend],
       ["/__release-stopped-inspect", this.releaseStoppedInspect],
       ["/__release-stale-resume", this.releaseStaleResume],
     ]);
@@ -465,6 +475,17 @@ export class FakeBox extends DurableObject {
 
     const key = `${path}/${body.requestId}`;
     await this.ctx.storage.put("calls", [...calls, callOf(path, body)]);
+
+    if (path === "/v1/boxes/idle-race/suspend") {
+      await Effect.runPromise(Deferred.await(this.releaseIdleSuspend));
+    }
+
+    if (FakeBox.holdPending(path, body)) {
+      return Response.json(
+        { error: "Temporarily unavailable" },
+        { status: 503 }
+      );
+    }
 
     if (path.endsWith("/prompt")) {
       return await this.promptBox(path, key, body.text);

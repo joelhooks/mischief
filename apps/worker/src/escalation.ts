@@ -1,18 +1,19 @@
 // @effect-diagnostics asyncFunction:off -- Durable Object RPC stubs are Promise APIs.
-import { EscalateToSchema } from "@mischief/core";
+import { EscalateToSchema, fleetNameOf } from "@mischief/core";
 import type { Held, QuestionInput, StepFailure } from "@mischief/core";
 import type { SqlStorage } from "@mischief/plan-run";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
 
 import { withDeadline } from "./call-deadline.js";
 import type { ObjectCall } from "./call-deadline.js";
+import type { FailureItem } from "./failure-digest.js";
 import { recipientReachReason } from "./fleet-mail-policy.js";
 import type { PostboxRpc } from "./postbox-mail.js";
 
 const TARGET =
   "CREATE TABLE IF NOT EXISTS mischief_escalate_to (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL)";
 
-const SEALED =
+export const SEALED =
   "CREATE TABLE IF NOT EXISTS mischief_escalations (notice TEXT PRIMARY KEY, envelope TEXT NOT NULL, message_id TEXT NOT NULL)";
 
 const HOST_DEFAULT = "";
@@ -117,7 +118,7 @@ export const holdAlarmText = (
       ({ error, key, provider, status }) =>
         `State ${key}: ${provider}, HTTP ${status ?? "unknown"}. Last error: ${error === "" ? "not available in this older run" : error}`
     ),
-    `Fix the model proxy, then call resumeRun {"runId":"${runId}"} under the identity that submitted the run. The automatic attempt budget will not reset.`,
+    `Resolve the reported error, then call resumeRun {"runId":"${runId}"} under the identity that submitted the run. The automatic attempt budget will not reset.`,
   ].join("\n");
 
 export const failedText = (runId: string, failures: readonly StepFailure[]) =>
@@ -142,10 +143,11 @@ export const holdAlarmTargets = (text: string | undefined) =>
 
 export const heldText = (
   runId: string,
-  { cause, key, provider, resumeAfter, since, status }: Held
+  { cause, error, key, provider, resumeAfter, since, status }: Held
 ) =>
   [
     `Mischief run ${runId} is held at state ${key}: its model provider ${provider} is unavailable (${cause}${status === null ? "" : `, HTTP ${status}`}). The run is waiting-for-provider, not failed.`,
+    ...(error === "" ? [] : [`Last error: ${error}`]),
     "",
     JSON.stringify({
       cause,
@@ -273,7 +275,7 @@ export const mailConfirmed = (
   to: string,
   notice: string,
   text: string
-) => {
+): Effect.Effect<void, string> => {
   ports.storage.sql.exec(SEALED);
 
   return Option.match(ports.objectName(), {
@@ -295,6 +297,7 @@ export const mailConfirmed = (
 };
 
 export interface CallerMailPorts {
+  readonly collect?: (did: string, item: FailureItem) => Promise<void>;
   readonly selfOnly?: () => boolean;
   readonly mailReach?: () => string | undefined;
   readonly objectName: () => Option.Option<string>;
@@ -326,34 +329,180 @@ export const callerMailOnce =
           );
     });
 
+const submitterOf = (ports: CallerMailPorts) => {
+  const did = Option.getOrElse(
+    Option.map(ports.objectName(), (name) =>
+      name.slice(0, name.lastIndexOf("/"))
+    ),
+    () => "unknown"
+  );
+
+  return { did, mailbox: Option.getOrUndefined(fleetNameOf(did)) };
+};
+
+const grouped = Effect.fn("Mischief.collectFailures")(function* grouped(
+  ports: CallerMailPorts,
+  notice: string,
+  text: string,
+  reason: string
+) {
+  const name = Option.getOrUndefined(ports.objectName());
+  const { collect } = ports;
+
+  if (collect === undefined || name === undefined) {
+    return false;
+  }
+
+  const { did } = submitterOf(ports);
+  const { sql } = ports.storage;
+  sql.exec("CREATE TABLE IF NOT EXISTS grouped (id TEXT PRIMARY KEY)");
+
+  const recorded = (id: string) =>
+    sql.exec("SELECT 1 FROM grouped WHERE id=?", id).toArray().length > 0;
+
+  if (recorded(notice)) {
+    return true;
+  }
+
+  const item = {
+    name,
+    text,
+    reason,
+    selfOnly: ports.selfOnly?.() === true,
+    hold: notice === "hold-alarm",
+    previouslyHeld: recorded("hold-alarm"),
+  };
+
+  const result = yield* Effect.tryPromise(async () => {
+    await collect(did, item);
+  }).pipe(Effect.timeout("2 seconds"), Effect.result);
+
+  if (Result.isSuccess(result)) {
+    sql.exec("INSERT OR IGNORE INTO grouped VALUES (?)", notice);
+  } else {
+    yield* Effect.logWarning(
+      JSON.stringify({
+        event: "failure_digest_unavailable",
+        name,
+        notice,
+        reason: result.failure._tag,
+        action: "send single notice",
+      })
+    );
+  }
+
+  return Result.isSuccess(result);
+});
+
+export const alarmOnFailure =
+  (ports: CallerMailPorts) =>
+  (runId: string, failures: readonly StepFailure[], notice: string) =>
+    Effect.gen(function* announceFailure() {
+      const { mailbox } = submitterOf(ports);
+      const target = escalationTargetOf(ports.storage);
+      const text = failedText(runId, failures);
+
+      const reason = failures.map((f) => f.reason).join("; ");
+      const queued = yield* grouped(ports, notice, text, reason);
+      const same = Option.contains(target, mailbox ?? "");
+
+      if (queued && same) {
+        return;
+      }
+
+      if (!queued && mailbox !== undefined && !same) {
+        yield* callerMailOnce(ports)(
+          runId,
+          mailbox,
+          `${notice}:${mailbox}`,
+          text
+        );
+      }
+
+      yield* escalate(ports)(runId, notice, text);
+    });
+
 export const alarmOnHolds =
   (ports: CallerMailPorts, targets: readonly string[]) =>
   (runId: string, held: readonly Held[], attempts: number, notice: string) =>
-    Effect.forEach(
-      [...new Set(targets)],
-      (to) =>
-        mailConfirmed(
-          ports,
+    Effect.gen(function* announceHold() {
+      const { did, mailbox } = submitterOf(ports);
+      const target = Option.getOrUndefined(escalationTargetOf(ports.storage));
+      const text = holdAlarmText(runId, held, attempts);
+
+      const deliver = (to: string, body: string) =>
+        mailConfirmed(ports, runId, to, `${notice}:${to}`, body);
+
+      const fallback = Effect.gen(function* trySubmitter() {
+        if (mailbox === undefined) {
+          return "no mailbox for the submitting identity";
+        }
+
+        if (
+          recipientReachReason(
+            did,
+            notice,
+            mailbox,
+            ports.mailReach?.(),
+            ports.selfOnly?.() === true
+          ) !== undefined
+        ) {
+          return "the submitter's mail reach excludes its mailbox";
+        }
+
+        const outcome = yield* Effect.result(deliver(mailbox, text));
+
+        if (Result.isSuccess(outcome)) {
+          return null;
+        }
+
+        return outcome.failure.startsWith("the mailbox refused the message:")
+          ? "the mailbox refused delivery"
+          : "delivery was not confirmed; the submitter may already have the message";
+      });
+
+      const reason = (yield* grouped(
+        ports,
+        notice,
+        text,
+        held.map((h) => h.error || h.cause).join("; ")
+      ))
+        ? null
+        : yield* fallback;
+
+      const hosts = new Set(reason === null ? [] : targets);
+
+      if (target !== undefined && target !== mailbox && !hosts.has(target)) {
+        yield* callerMailOnce(ports)(
           runId,
-          to,
-          `${notice}:${to}`,
-          holdAlarmText(runId, held, attempts)
-        ),
-      { discard: true }
-    ).pipe(
-      Effect.andThen(
-        Option.match(escalationTargetOf(ports.storage), {
-          onNone: () => Effect.void,
-          onSome: (to) =>
-            callerMailOnce(ports)(
-              runId,
-              to,
-              `${notice}:${to}`,
-              holdAlarmText(runId, held, attempts)
-            ),
-        })
-      )
-    );
+          target,
+          `${notice}:${target}`,
+          text
+        );
+      }
+
+      if (reason === null) {
+        return yield* Effect.void;
+      }
+
+      const explanation = `Fallback for ${mailbox ?? did}: ${reason}.`;
+
+      if (hosts.size === 0) {
+        return yield* Effect.fail(
+          `${explanation} Configure MISCHIEF_HOLD_ALARM_TO and redeliver the alarm for ${runId}.`
+        );
+      }
+
+      const results = yield* Effect.forEach([...hosts], (to) =>
+        Effect.result(deliver(to, `${explanation}\n\n${text}`))
+      );
+
+      for (const result of results) {
+        yield* Effect.fromResult(result);
+      }
+
+      return yield* Effect.void;
+    });
 
 export const escalate =
   (ports: CallerMailPorts) => (runId: string, notice: string, text: string) => {

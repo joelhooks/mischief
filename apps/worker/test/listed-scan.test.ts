@@ -5,21 +5,43 @@ import {
   Clock,
   Duration,
   Effect,
+  Fiber,
   Layer,
   Logger,
   Schedule,
   Schema,
 } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { TestClock } from "effect/testing";
 
 import { MAX_FLEET_BODY_BYTES } from "../src/fleet-body.js";
-import { credentialMatches } from "../src/fleet-credential.js";
+import {
+  credentialMatches,
+  fleetCredentialRefusal,
+  LOGGED_FULL_SCAN_LIMIT,
+  LOGGED_NESTED_JSON_LIMIT,
+  LOGGED_TEXT_LIMIT,
+} from "../src/fleet-credential.js";
+import { LONGEST_SCAN_DAYS } from "../src/listed-scan-window.js";
 import { listedScan } from "../src/listed-scan.js";
 import type { AskForHashes } from "../src/listed-scan.js";
 import { LISTED_MATCHES, matchDigest, matchHasher } from "../src/match-hash.js";
-import { madeUp, samples } from "./credential-samples.js";
+import {
+  afterFiller,
+  behindNestedJson,
+  madeUp,
+  nestedKey,
+  samples,
+} from "./credential-samples.js";
 import { fixtureBundle } from "./fixture-bundle.js";
-import { bearer, postAs, postStored, prepare, start } from "./workerd.js";
+import {
+  anHourFromNow,
+  bearer,
+  postAs,
+  postStored,
+  prepare,
+  start,
+} from "./workerd.js";
 import type { Workerd } from "./workerd.js";
 
 const PREFIX = "Listed submission scan ";
@@ -80,7 +102,14 @@ const scanned = (
 ) => {
   const output: string[] = [];
 
-  return listedScan(scan)(mode, submission(body), ask).pipe(
+  return anHourFromNow.pipe(
+    Effect.flatMap((until) =>
+      listedScan(scan)(
+        { MISCHIEF_LISTED_SCAN: mode, MISCHIEF_LISTED_SCAN_UNTIL: until },
+        submission(body),
+        ask
+      )
+    ),
     Effect.provide(capturing(output)),
     Effect.map(() => output.join(""))
   );
@@ -185,7 +214,219 @@ describe("the matches a scan collects", () => {
   });
 });
 
+const wrapped = (length: number) =>
+  JSON.stringify({ docs: "x".repeat(length) });
+
+describe("the limits of the logged scan", () => {
+  const tokens = [51, 52, 53].map((seed) => `ghp_${madeUp(seed, 36)}`);
+
+  it("reads a long submission's first part as JSON text and nothing after it", () => {
+    const [early, late, unread] = tokens;
+
+    const body = JSON.stringify({
+      docs: [
+        early,
+        afterFiller(LOGGED_FULL_SCAN_LIMIT, String(late)),
+        afterFiller(LOGGED_TEXT_LIMIT, String(unread)),
+      ],
+    });
+
+    expect(credentialMatches(body, LISTED_MATCHES)).toEqual({
+      matches: [early, late].map((text) => ({
+        field: "body",
+        kind: "github-token",
+        offset: body.indexOf(String(text)),
+        text,
+      })),
+      outcome: "text-limit",
+      total: 2,
+    });
+  });
+
+  it("scans a submission in full up to the limit", () => {
+    const room = LOGGED_FULL_SCAN_LIMIT - wrapped(0).length;
+
+    expect(credentialMatches(wrapped(room), 1).outcome).toBe("complete");
+    expect(credentialMatches(wrapped(room + 1), 1).outcome).toBe("text-limit");
+  });
+
+  it("stops only the nested JSON step when its budget runs out", () => {
+    const [before, beside, after] = tokens;
+
+    const { matches, outcome } = credentialMatches(
+      JSON.stringify({
+        docs: [
+          before,
+          `${String(beside)} ${behindNestedJson(nestedKey(54))}`,
+          after,
+        ],
+      }),
+      LISTED_MATCHES
+    );
+
+    expect(outcome).toBe("nested-json-limit");
+    expect(new Set(matches.map(({ text }) => text))).toEqual(new Set(tokens));
+  });
+
+  it("says so when it stops reading key markers", () => {
+    const [token] = tokens;
+
+    const { matches, outcome } = credentialMatches(
+      JSON.stringify({
+        docs: `${`${"-".repeat(5)}BEGIN CERTIFICATE${"-".repeat(5)} `.repeat(300)}${String(token)}`,
+      }),
+      LISTED_MATCHES
+    );
+
+    expect(outcome).toBe("key-marker-limit");
+    expect(matches.map(({ kind }) => kind)).toEqual([
+      "key-markers",
+      "github-token",
+    ]);
+  });
+
+  it("parses each JSON document in a text once, so a deep one is still read whole", () => {
+    let deep = `[${nestedKey(55)}, "${"plain words ".repeat(1000)}"]`;
+
+    for (let depth = 0; depth < 60; depth += 1) {
+      deep = `{"child": ${deep}}`;
+    }
+
+    expect(deep.length * 60).toBeGreaterThan(LOGGED_NESTED_JSON_LIMIT);
+    expect(
+      credentialMatches(
+        JSON.stringify({ docs: `${deep} then ${nestedKey(56)}` }),
+        LISTED_MATCHES
+      )
+    ).toMatchObject({
+      matches: [{ text: madeUp(55, 32) }, { text: madeUp(56, 32) }],
+      outcome: "complete",
+      total: 2,
+    });
+  });
+});
+
+const AROUND_A_KEY = {
+  "a brace in a string beside it": ['{"{": 1, "a": ', "}"],
+  "a brace in a string that hides where it starts": ['{"a": "{"}": ', "}"],
+  "a later value under its name": ['{"a": ', ', "a": 1}'],
+  "an array": ["[", ", 1]"],
+  "an earlier value under its name": ['{"a": 1, "a": ', "}"],
+  "an object": ['{ "a": ', "}"],
+  "an unfinished object before it": ['{"a": {"b": 1, ', ""],
+} as const;
+
+const wrappings = Object.values(AROUND_A_KEY);
+
+const holdsSecret = (
+  { matches, outcome }: ReturnType<typeof credentialMatches>,
+  secret: string
+) => outcome !== "complete" || matches.some(({ text }) => text === secret);
+
+describe("a scan the log calls complete", () => {
+  const seed = Schema.Int.check(
+    Schema.isBetween({ maximum: 1_000_000, minimum: 1 })
+  );
+
+  it.prop(
+    "found the private JWK, whatever JSON is around it",
+    {
+      layers: Schema.Array(
+        Schema.Int.check(
+          Schema.isBetween({ maximum: wrappings.length - 1, minimum: 0 })
+        )
+      ).check(Schema.isMaxLength(12)),
+      seed,
+    },
+    ({ layers, seed: chosen }) => {
+      let text = nestedKey(chosen);
+
+      for (const layer of layers) {
+        const [before = "", after = ""] = wrappings[layer] ?? [];
+        text = `${before}${text}${after}`;
+      }
+
+      const body = JSON.stringify({ docs: { notes: text } });
+
+      expect(fleetCredentialRefusal(body)).toContain("carries a credential");
+      expect(
+        holdsSecret(
+          credentialMatches(body, LISTED_MATCHES),
+          madeUp(chosen, 32)
+        ),
+        text
+      ).toBe(true);
+    }
+  );
+
+  it.prop(
+    "found the private JWK that starts inside another object's string",
+    {
+      empties: Schema.Int.check(Schema.isBetween({ maximum: 3, minimum: 0 })),
+      seed,
+    },
+    ({ empties, seed: chosen }) => {
+      const beside = "{}, ".repeat(empties);
+      const text = `{"e": [${beside}0], "a": "{"}": 0, ${nestedKey(chosen).slice(1)}`;
+      const body = JSON.stringify({ docs: { notes: text } });
+
+      expect(fleetCredentialRefusal(body)).toContain("carries a credential");
+      expect(
+        holdsSecret(credentialMatches(body, LISTED_MATCHES), madeUp(chosen, 32))
+      ).toBe(true);
+    }
+  );
+
+  it.prop(
+    "found the PEM key, however many markers come before it",
+    {
+      markers: Schema.Int.check(Schema.isBetween({ maximum: 400, minimum: 0 })),
+    },
+    ({ markers }) => {
+      expect(
+        holdsSecret(
+          credentialMatches(
+            JSON.stringify({
+              docs: {
+                notes: `${`${"-".repeat(5)}BEGIN CERTIFICATE${"-".repeat(5)}\n`.repeat(markers)}${samples[2].brief}`,
+              },
+            }),
+            LISTED_MATCHES
+          ),
+          samples[2].secret
+        )
+      ).toBe(true);
+    }
+  );
+});
+
 const matching = JSON.stringify({ docs: { notes: samples[5].brief } });
+
+const windowed = () => {
+  const seen = { output: new Array<string>(), scans: 0 };
+
+  const scan = listedScan((body, listed) => {
+    seen.scans += 1;
+
+    return credentialMatches(body, listed);
+  });
+
+  const submitAt = (now: number, until: string | undefined, mode = "log") =>
+    Effect.gen(function* submitOnce() {
+      yield* TestClock.setTime(now);
+
+      const fiber = yield* scan(
+        { MISCHIEF_LISTED_SCAN: mode, MISCHIEF_LISTED_SCAN_UNTIL: until },
+        submission('{"docs":{}}'),
+        matchHasher()
+      ).pipe(Effect.provide(capturing(seen.output)), Effect.forkChild);
+
+      yield* TestClock.adjust("10 millis");
+      yield* Fiber.join(fiber);
+    });
+
+  return { seen, submitAt };
+};
 
 describe("the listed scan", () => {
   it.live.each(["off", undefined, "", "refuse"])(
@@ -201,7 +442,10 @@ describe("the listed scan", () => {
         };
 
         const silent = yield* listedScan(spy)(
-          mode,
+          {
+            MISCHIEF_LISTED_SCAN: mode,
+            MISCHIEF_LISTED_SCAN_UNTIL: yield* anHourFromNow,
+          },
           submission(matching),
           matchHasher()
         ).pipe(Effect.andThen(Effect.sync(() => calls)));
@@ -210,6 +454,68 @@ describe("the listed scan", () => {
         yield* scanned(spy, matching);
         expect(calls).toBe(1);
       })
+  );
+
+  const END = "2027-01-09T04:00:00Z";
+
+  const ENDED = `The listed scan window ended at ${END}\n`;
+
+  it.effect("stops at its end time and says so once per Worker start", () =>
+    Effect.gen(function* stops() {
+      const end = Date.parse(END);
+      const { seen, submitAt } = windowed();
+
+      yield* submitAt(end - 1, END);
+      expect(seen.scans).toBe(1);
+      expect(seen.output.splice(0)).toEqual([expect.stringContaining(PREFIX)]);
+
+      yield* submitAt(end, END);
+      expect(seen.output.splice(0)).toEqual([ENDED]);
+      yield* submitAt(end + 1, END);
+      yield* submitAt(end + 86_400_000, END);
+      expect(seen).toEqual({ output: [], scans: 1 });
+
+      const restarted = windowed();
+      yield* restarted.submitAt(end + 86_400_000, END);
+      expect(restarted.seen).toEqual({ output: [ENDED], scans: 0 });
+    })
+  );
+
+  it.effect("is off without a word when its end time is unusable", () =>
+    Effect.gen(function* unusable() {
+      const now = Date.parse(END) - LONGEST_SCAN_DAYS * 86_400_000;
+      const { seen, submitAt } = windowed();
+
+      for (const until of [
+        undefined,
+        "",
+        "soon",
+        "2027-01-09",
+        "2027-01-09T04:00:00",
+        "2027-01-09T04:00:00+02:00",
+        "2027-02-30T04:00:00Z",
+        "9999-12-31T00:00:00Z",
+      ]) {
+        yield* submitAt(now, until);
+      }
+
+      yield* submitAt(now - 1, END);
+      expect(seen).toEqual({ output: [], scans: 0 });
+      yield* submitAt(now, END);
+      expect(seen.scans).toBe(1);
+    })
+  );
+
+  it.effect("ignores a leftover end time when it is off", () =>
+    Effect.gen(function* leftover() {
+      const { seen, submitAt } = windowed();
+
+      for (const now of [Date.parse(END) - 1, Date.parse(END)]) {
+        yield* submitAt(now, END, "off");
+      }
+
+      expect(seen).toEqual({ output: [], scans: 0 });
+    })
   );
 
   it.live("logs a scanner that throws, without its error", () =>
@@ -225,23 +531,43 @@ describe("the listed scan", () => {
     })
   );
 
-  it.live("skips the scan above 1 MiB and says so", () =>
-    Effect.gen(function* large() {
-      const body = JSON.stringify({ docs: "é".repeat(MAX_FLEET_BODY_BYTES) });
+  it.live.each([
+    {
+      outcome: "text-limit",
+      rest: afterFiller(LOGGED_TEXT_LIMIT, ""),
+    },
+    {
+      outcome: "nested-json-limit",
+      rest: behindNestedJson(nestedKey(61)),
+    },
+  ])(
+    "writes one line saying it hit the $outcome, with what it had found",
+    ({ outcome, rest }) =>
+      Effect.gen(function* limited() {
+        const token = `ghp_${madeUp(62, 36)}`;
 
-      const output = yield* scanned(() => {
-        throw new Error("the scanner must not run");
-      }, body);
+        const output = yield* scanned(
+          credentialMatches,
+          JSON.stringify({ docs: { notes: `${token} ${rest}` } })
+        );
 
-      expect(linesIn(output)).toEqual([
-        {
-          bytes: body.length + MAX_FLEET_BODY_BYTES,
-          capability: "submitPlan",
-          name: "example/desk",
-          outcome: "too-large",
-        },
-      ]);
-    })
+        const lines = linesIn(output);
+
+        expect(lines).toMatchObject([
+          { matches: [{ kind: "github-token" }], outcome, total: 1 },
+        ]);
+        expect(lines[0]?.matches?.[0]?.hash).toMatch(/^[0-9a-f]{8}$/u);
+
+        for (const hidden of [
+          token,
+          madeUp(61, 32),
+          "plain words",
+          "kty",
+          "notes",
+        ]) {
+          expect(output).not.toContain(hidden);
+        }
+      })
   );
 
   it.effect("includes the scan on a clock that stops during work", () =>
@@ -412,13 +738,18 @@ const plan = {
 
 const services = Layer.merge(NodeServices.layer, FetchHttpClient.layer);
 
-const host = (listedScanMode: string, bundle?: string) =>
+const host = (
+  listedScanMode: string,
+  bundle?: string,
+  listedScanUntil?: string
+) =>
   Effect.gen(function* listedHost() {
     const logs: string[] = [];
 
     const world = yield* prepare(30_000, [], undefined, {
       bundle,
       listedScan: listedScanMode,
+      listedScanUntil,
     });
 
     yield* start(world, logs);
@@ -544,7 +875,7 @@ it.live(
             plan,
             runId: "large",
           },
-          true,
+          false,
         ],
         ["submitPlan", '{"runId": "broken"', true],
       ] as const;
@@ -580,11 +911,47 @@ it.live(
         ["createSchedule", "complete", 1],
         ["submitPlan", "complete", 1],
         ["submitPlan", "complete", 0],
-        ["submitPlan", "too-large", undefined],
         ["submitPlan", "not-json", 0],
       ]);
       expect(linesIn(off.output())).toEqual([]);
       expect(log.output()).not.toContain(samples[5].secret);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  60_000
+);
+
+it.live(
+  "a Worker past its end time stops scanning and says so once",
+  () =>
+    Effect.gen(function* pastEnd() {
+      const until = "2026-01-01T00:00:00.000Z";
+      const { output, world } = yield* host("log", undefined, until);
+
+      for (const runId of ["one", "two", "three"]) {
+        expect(
+          (yield* postStored(world, "submitPlan", {
+            docs: { a: samples[5].brief },
+            plan,
+            runId,
+          })).status
+        ).toBe(200);
+      }
+
+      yield* Effect.sync(output).pipe(
+        Effect.repeat({
+          schedule: Schedule.spaced("10 millis"),
+          while: (text) => !text.includes("window ended"),
+        }),
+        Effect.timeout("10 seconds")
+      );
+      yield* Effect.sleep("200 millis");
+      expect(
+        output()
+          .split("\n")
+          .filter((line) => line.includes("isted scan"))
+      ).toEqual([
+        expect.stringContaining(`The listed scan window ended at ${until}`),
+      ]);
+      expect(linesIn(output())).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(services)),
   60_000
 );

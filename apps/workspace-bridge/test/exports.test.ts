@@ -145,6 +145,25 @@ it.effect(
         executable: "git",
       })).trim();
 
+      const real = yield* Runner;
+      const diagnostics: string[] = [];
+
+      const recording = Runner.of({
+        run: (command) =>
+          real.run(command).pipe(
+            Effect.tap((output) =>
+              Effect.sync(() => {
+                if (
+                  command.args.includes("fetch") ||
+                  command.args.includes("clone")
+                ) {
+                  diagnostics.push(output.stderr ?? "not captured");
+                }
+              })
+            )
+          ),
+      });
+
       yield* Effect.gen(function* service() {
         const exports = yield* Exports;
         const workspace = { repo: "owner/repo", sha: pinned };
@@ -157,6 +176,43 @@ it.effect(
         );
         expect((yield* fs.stat(first.path)).mode % 0o1000).toBe(0o555);
         expect(first.digest).toMatch(/^[0-9a-f]{64}$/u);
+
+        const refs = Array.from(
+          { length: 2428 },
+          (_, i) => `refs/heads/fixture-${i}`
+        );
+
+        const mirror = `${root}/cache/mirrors/${encodeURIComponent(workspace.repo)}`;
+
+        for (const creating of [true, false]) {
+          yield* checked({
+            executable: "git",
+            args: ["-C", source, "update-ref", "--stdin"],
+            input: refs
+              .map((ref) =>
+                creating ? `create ${ref} ${pinned}\n` : `delete ${ref}\n`
+              )
+              .join(""),
+          });
+          yield* Effect.scoped(exports.checkout(workspace));
+
+          const listed = yield* checked({
+            executable: "git",
+            args: [
+              "--git-dir",
+              mirror,
+              "for-each-ref",
+              "--format=%(refname)",
+              "refs/heads/fixture-*",
+            ],
+          });
+
+          expect(new Set(listed.split("\n").filter(Boolean))).toEqual(
+            new Set(creating ? refs : [])
+          );
+        }
+
+        expect(diagnostics).toEqual(["", "", "", ""]);
         yield* fs.writeFileString(
           `${source}/proof.txt`,
           "uncommitted change\n"
@@ -212,7 +268,7 @@ it.effect(
           Exports.layer({
             repos: { "owner/repo": source },
             root: `${root}/cache`,
-          })
+          }).pipe(Layer.provide(Layer.succeed(Runner, recording)))
         )
       );
     }).pipe(

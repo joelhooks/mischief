@@ -571,7 +571,11 @@ exports[`box planning carries the mount condition into the manager unit and refu
         ],
         [
           "KillMode",
-          "control-group",
+          "mixed",
+        ],
+        [
+          "LimitCORE",
+          "1",
         ],
         [
           "MemoryHigh",
@@ -603,7 +607,7 @@ exports[`box planning carries the mount condition into the manager unit and refu
         ],
         [
           "TimeoutStopSec",
-          "10",
+          "60",
         ],
         [
           "Type",

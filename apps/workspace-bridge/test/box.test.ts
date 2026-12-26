@@ -10,6 +10,7 @@ import { base64url, Claims, unbase64url } from "@rat-king/mailbox-client/auth";
 import {
   Clock,
   Deferred,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -58,7 +59,8 @@ import { BoxNetworkStale } from "../src/box/box-network-stale.js";
 import { BoxNetworkUnavailable } from "../src/box/box-network-unavailable.js";
 import { boxRoutes } from "../src/box/http.js";
 import { nextState } from "../src/box/machine.js";
-import { Boxes } from "../src/box/manager.js";
+import { Boxes, PROMPT_TIME_BUDGET } from "../src/box/manager.js";
+import type { BoxConfig } from "../src/box/manager.js";
 import { modelOf } from "../src/box/pi.js";
 import { PromptFailed } from "../src/box/prompt-failed.js";
 import {
@@ -3858,14 +3860,29 @@ it.live(
 );
 
 const boxServer = (
-  fixture: Effect.Success<typeof harness>,
+  fixture: { readonly config: BoxConfig },
   runner: typeof Runner.Service,
-  signedLink: boolean
+  signedLink: boolean,
+  actSettled: Effect.Effect<unknown> = Effect.void
 ) =>
   startServer(
     HttpRouter.serve(boxRoutes(controlKey, signedLink), serverOptions).pipe(
       Layer.provide(
-        Boxes.layer(fixture.config).pipe(Layer.provide(ArchivePort.memory))
+        Layer.effect(
+          Boxes,
+          Boxes.pipe(
+            Effect.map((boxes) =>
+              Boxes.of({
+                ...boxes,
+                act: (input) =>
+                  boxes.act(input).pipe(Effect.ensuring(actSettled)),
+              })
+            )
+          )
+        ).pipe(
+          Layer.provide(Boxes.layer(fixture.config)),
+          Layer.provide(ArchivePort.memory)
+        )
       ),
       Layer.provide(Layer.succeed(Runner, runner))
     )
@@ -4857,4 +4874,300 @@ it.effect(
         )
       )
     )
+);
+
+it.effect(
+  "the longest turn, its archive and its container stop together end before the caller drops the request",
+  () =>
+    Effect.sync(() => {
+      const callerDropsRequestAfter = Duration.seconds(1500);
+
+      const longestRequest = Object.values(PROMPT_TIME_BUDGET).reduce(
+        (total, part) => total + Duration.toSeconds(part),
+        0
+      );
+
+      expect(longestRequest).toBeLessThan(
+        Duration.toSeconds(callerDropsRequestAfter)
+      );
+    })
+);
+
+const endlessTurn = Effect.fnUntraced(function* endlessTurn(
+  peonId: string,
+  whileRunning: Effect.Effect<unknown>
+) {
+  const fixture = yield* harness;
+  const fs = yield* FileSystem.FileSystem;
+  const turns = yield* Ref.make(0);
+  const started = yield* Deferred.make<undefined>();
+  const settled = yield* Deferred.make<undefined>();
+  const text = "never finishes";
+
+  const runner = Runner.of({
+    run: (command) =>
+      command.input === text && command.consumeStdout !== undefined
+        ? Ref.update(turns, (count) => count + 1).pipe(
+            Effect.andThen(Deferred.succeed(started, undefined)),
+            Effect.andThen(whileRunning),
+            Effect.andThen(Effect.never)
+          )
+        : fixture.runner.run(command),
+  });
+
+  const config: BoxConfig = { ...fixture.config, promptTimeout: "10 minutes" };
+
+  const port = yield* boxServer(
+    { config },
+    runner,
+    false,
+    Deferred.succeed(settled, undefined)
+  );
+
+  const post = (target: string, payload: Schema.Json) =>
+    send(
+      port,
+      HttpClientRequest.post(target).pipe(
+        HttpClientRequest.bearerToken(controlKey),
+        HttpClientRequest.bodyJsonUnsafe(payload)
+      ),
+      target
+    );
+
+  yield* post("/v1/boxes", {
+    peonId,
+    requestId: "create",
+    template: fixture.template,
+  }).pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+
+  return {
+    container: fs.readFileString(
+      `${fixture.root}/fake/mischief-peon-box-${peonId}`
+    ),
+    failStops: fs.writeFileString(`${fixture.root}/stop-stuck`, ""),
+    metadata: fs
+      .readFileString(`${fixture.config.metadata}/${peonId}/box.json`)
+      .pipe(
+        Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(Metadata)))
+      ),
+    prompt: (requestId: string, prompt = text) =>
+      post(`/v1/boxes/${peonId}/prompt`, { requestId, text: prompt }),
+    settled: Deferred.await(settled),
+    started: Deferred.await(started),
+    turns: Ref.get(turns),
+  };
+});
+
+it.effect(
+  "a caller that drops its connection mid-turn finds a coded failure under the same request ID",
+  () =>
+    Effect.gen(function* droppedTurn() {
+      const box = yield* endlessTurn("dropped-turn", Effect.void);
+      const connection = yield* box.prompt("dropped").pipe(Effect.forkScoped);
+      yield* box.started;
+      yield* Fiber.interrupt(connection);
+      yield* box.settled;
+
+      expect(yield* box.container).toBe("stopped");
+      expect((yield* box.metadata).state).toBe("suspended");
+
+      const replay = yield* box.prompt("dropped");
+      expect(replay.status).toBe(504);
+      expect(yield* replay.json).toMatchObject({
+        error: { code: "PromptFailed", state: "suspended" },
+      });
+      expect(yield* replay.text).toContain("Files and the session are kept");
+      expect(yield* box.turns).toBe(1);
+
+      const next = yield* box.prompt("next", "continue");
+      expect(next.status).toBe(200);
+      expect(yield* next.json).toMatchObject({ output: "verdict" });
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect.each(["dropped connection", "turn limit"] as const)(
+  "a %s whose container stop fails stays held, because the turn may still be running",
+  (ending) =>
+    Effect.gen(function* stuckContainer() {
+      const box = yield* endlessTurn(
+        "stuck-container",
+        ending === "turn limit" ? TestClock.adjust("10 minutes") : Effect.void
+      );
+
+      yield* box.failStops;
+      const connection = yield* box.prompt("stuck").pipe(Effect.forkScoped);
+      yield* box.started;
+
+      if (ending === "dropped connection") {
+        yield* Fiber.interrupt(connection);
+      }
+
+      yield* box.settled;
+      expect(yield* box.container).toBe("running");
+
+      const replay = yield* box.prompt("stuck");
+      expect(replay.status).toBe(409);
+      const refused = yield* replay.text;
+      expect(refused).toContain("began but has no committed result");
+      expect(refused).not.toContain('"code"');
+      expect(yield* box.turns).toBe(1);
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect.each([
+  { wake: 0, turn: 599, turns: 1, outcome: "finishes" },
+  { wake: 0, turn: 601, turns: 1, outcome: "is stopped" },
+  { wake: 240, turn: 359, turns: 1, outcome: "finishes" },
+  { wake: 240, turn: 361, turns: 1, outcome: "is stopped" },
+  { wake: 600, turn: 1, turns: 0, outcome: "is stopped" },
+] as const)(
+  "under a 600 second limit, a $wake second wake and a $turn second turn $outcome",
+  ({ outcome, turn, turns, wake }) =>
+    Effect.gen(function* limitedTurn() {
+      const fixture = yield* harness;
+      const fs = yield* FileSystem.FileSystem;
+      const wakeSeconds = yield* Ref.make(0);
+      const started = yield* Ref.make(0);
+      const text = "timed turn";
+
+      const runner = Runner.of({
+        run: Effect.fnUntraced(function* runTimed(command) {
+          const output = yield* fixture.runner.run(command);
+
+          if (command.executable === "docker" && command.args[0] === "start") {
+            yield* TestClock.adjust(
+              Duration.seconds(yield* Ref.get(wakeSeconds))
+            );
+          }
+
+          if (command.input === text && command.consumeStdout !== undefined) {
+            yield* Ref.update(started, (count) => count + 1);
+            yield* TestClock.adjust(Duration.seconds(turn));
+          }
+
+          return output;
+        }),
+      });
+
+      yield* Effect.gen(function* timedBox() {
+        const boxes = yield* Boxes;
+        const peonId = "timed-turn";
+        yield* boxes.create({
+          peonId,
+          requestId: "create",
+          template: fixture.template,
+        });
+
+        if (wake > 0) {
+          yield* boxes.act({ action: "suspend", peonId, requestId: "sleep" });
+          yield* Ref.set(wakeSeconds, wake);
+        }
+
+        const prompt = boxes
+          .act({ action: "prompt", peonId, requestId: "timed", text })
+          .pipe(
+            Effect.match({
+              onFailure: (failure) => failure,
+              onSuccess: (result) => result,
+            })
+          );
+
+        const ended = yield* prompt;
+
+        if (outcome === "finishes") {
+          expect(ended).toMatchObject({ output: "verdict" });
+          expect(yield* boxes.inspect(peonId)).toMatchObject({ state: "idle" });
+        } else {
+          expect(ended).toBeInstanceOf(PromptFailed);
+          expect(ended).toMatchObject({ state: "suspended", status: 504 });
+          expect(JSON.stringify(ended)).toMatch(
+            /limit of 600 seconds.+Files and the session are kept/u
+          );
+          expect(yield* prompt).toEqual(ended);
+          expect(yield* boxes.inspect(peonId)).toMatchObject({
+            processes: 0,
+            state: "suspended",
+          });
+
+          const parked = yield* fs
+            .readFileString(`${fixture.config.metadata}/${peonId}/box.json`)
+            .pipe(
+              Effect.flatMap(
+                Schema.decodeEffect(Schema.fromJsonString(Metadata))
+              )
+            );
+
+          expect(parked.archive).toBeDefined();
+        }
+
+        expect(yield* Ref.get(started)).toBe(turns);
+        yield* Ref.set(wakeSeconds, 0);
+        expect(
+          yield* boxes.act({
+            action: "prompt",
+            peonId,
+            requestId: "next",
+            text: "continue",
+          })
+        ).toMatchObject({ output: "verdict" });
+      }).pipe(
+        Effect.provide(
+          Boxes.layer({
+            ...fixture.config,
+            promptTimeout: "600 seconds",
+          }).pipe(Layer.provide(ArchivePort.memory))
+        ),
+        Effect.provideService(Runner, runner)
+      );
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "a failed turn cut off during its archive keeps its own failure under the same request ID",
+  () =>
+    Effect.gen(function* interruptedArchive() {
+      const fixture = yield* harness;
+      const archiving = yield* Deferred.make<undefined>();
+
+      const memory = yield* ArchivePort.pipe(
+        Effect.provide(ArchivePort.memory)
+      );
+
+      const hanging = Layer.succeed(ArchivePort, {
+        ...memory,
+        open: Deferred.succeed(archiving, undefined).pipe(
+          Effect.andThen(Effect.never)
+        ),
+      });
+
+      yield* Effect.gen(function* cutArchive() {
+        const boxes = yield* Boxes;
+        const peonId = "cut-archive";
+        yield* boxes.create({
+          peonId,
+          requestId: "create",
+          template: fixture.template,
+        });
+
+        const prompt = boxes.act({
+          action: "prompt",
+          peonId,
+          requestId: "failed",
+          text: "fail after writing history",
+        });
+
+        const running = yield* Effect.forkChild(prompt);
+        yield* Deferred.await(archiving);
+        yield* Fiber.interrupt(running);
+
+        const failure = yield* Effect.flip(prompt);
+        expect(failure).toBeInstanceOf(PromptFailed);
+        expect(failure).toMatchObject({ state: "suspended", status: 502 });
+      }).pipe(
+        Effect.provide(
+          Boxes.layer(fixture.config).pipe(Layer.provide(hanging))
+        ),
+        Effect.provideService(Runner, fixture.runner)
+      );
+    }).pipe(Effect.provide(liveBoxTest))
 );

@@ -30,6 +30,10 @@ Operators can sign `POST /inspectDeskWake` with `sh.mschf.mischief.inspectDeskWa
 
 The box manager records each prompt result or error under its request ID in host-owned metadata. A committed error returns `PromptFailed` with the original message and the current box state when readable, including on replay of receipts written before that code existed. The worker clears the pending turn, records the fault, and adopts the box state. If Pi ran and the manager parked the box after a failure, it attempts the same change-only, deadline-bound archive as an explicit park. Inspect the peon, then use a new request ID for the next turn. A receipt that only says the request began still returns an uncoded 409: reconcile it before attempting new work, because the old prompt may have run tools.
 
+If the caller drops the request mid-turn, the manager stops the container, parks the box, then records a `PromptFailed` 504. If the container doesn't stop, it records nothing: the turn may still be running, so the request ID stays at the uncoded 409.
+
+The manager also ends long turns itself, with the same 504. The caller drops a request after 1,500 seconds (`CELLD_FETCH_TIMEOUT_S` in `apps/infra/celld.ts`), so the turn, the archive and the stop together must stay below that: 1,080 seconds for the turn, counted from the start of the request and including any wake, up to 300 for the archive after a failed turn, and 60 for stopping and recording, 1,440 in all. `docker stop` always takes its full 10 seconds of that, because the container's process 1 is `sleep infinity`, which ignores SIGTERM. The numbers live in `PROMPT_TIME_BUDGET` in `src/box/manager.ts`.
+
 Pi's raw event stream goes to the private host file `metadata/<peon>/requests/<request hash>/events.jsonl`, not the box home. It is a bounded debug window: the manager truncates and restarts it when the next write would cross 32 MiB, so it can begin mid-record. The manager parses live events, never reads the file back to recover a turn, and uses the request receipt as the authority on replay. The returned reply and tool names still share a 16 MiB budget.
 
 ## Signed box control link

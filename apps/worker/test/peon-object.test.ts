@@ -337,6 +337,89 @@ it.live(
   30_000
 );
 
+const racingWorker = Effect.gen(function* racingWorker() {
+  const world = yield* prepare(60_000, [], undefined, {
+    peons: true,
+    bundle: yield* fixtureBundle("spawn-race-worker.ts"),
+  });
+
+  yield* start(world);
+
+  return world;
+});
+
+it.live(
+  "a spawn whose claim races a newer reservation uses the winner's version and settings",
+  () =>
+    Effect.gen(function* newerReservation() {
+      const world = yield* racingWorker;
+
+      const reply = yield* post(world, "spawnPeon", {
+        peonId: "late",
+        template: "full",
+        overrides: { workspace },
+      });
+
+      expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+      expect(reply.body).toMatchObject({
+        template: { name: "full", version: 3 },
+        resolvedTemplate: {
+          limits: { pids: 777 },
+          model: "gpt-6.2-sol",
+          workspace,
+        },
+      });
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "two simultaneous spawns of the same peon share one create and the recorded version",
+  () =>
+    Effect.gen(function* concurrentSpawns() {
+      const world = yield* racingWorker;
+
+      const input = {
+        peonId: "paired",
+        template: "full",
+        overrides: { workspace },
+      };
+
+      const replies = yield* Effect.all(
+        [post(world, "spawnPeon", input), post(world, "spawnPeon", input)],
+        { concurrency: 2 }
+      );
+
+      const [first, second] =
+        replies[0].status === 200 ? replies : [replies[1], replies[0]];
+
+      expect(first.status, JSON.stringify(first.body)).toBe(200);
+      expect(first.body).toMatchObject({
+        template: { name: "full", version: 2 },
+      });
+
+      if (second.status !== 200) {
+        expect(second.status).toBe(422);
+        expect(second.body).toHaveProperty("_tag", "PeonRefused");
+        expect(second.body).toHaveProperty(
+          "reason",
+          "This peon is already handling a call; a concurrent turn would race its workspace. Use inspectPeon and retry the same requestId when it finishes."
+        );
+      }
+
+      const settled =
+        second.status === 200 ? second : yield* post(world, "spawnPeon", input);
+
+      expect(settled.status, JSON.stringify(settled.body)).toBe(200);
+      expect(settled.body).toEqual(first.body);
+
+      const calls = yield* readCalls(world);
+
+      expect(calls.filter(({ path }) => path === "/v1/boxes")).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
 const fullV1 = Effect.gen(function* fullV1() {
   const world = yield* prepare(60_000, [], undefined, { peons: true });
   const fs = yield* FileSystem.FileSystem;

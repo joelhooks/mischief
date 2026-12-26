@@ -7,6 +7,7 @@ import {
   Cause,
   Clock,
   Context,
+  Duration,
   Effect,
   FileSystem,
   Layer,
@@ -17,7 +18,7 @@ import {
   Schema,
   Semaphore,
 } from "effect";
-import type { Duration, PlatformError } from "effect";
+import type { PlatformError } from "effect";
 import * as Digest from "effect/crypto/Digest";
 
 import { refusal } from "../protocol.js";
@@ -90,7 +91,17 @@ export interface BoxConfig {
   readonly mirrors: Readonly<Record<string, string>>;
   readonly gid: number;
   readonly parkArchiveTimeout?: Duration.Input;
+  readonly promptTimeout?: Duration.Input;
 }
+
+export const PROMPT_TIME_BUDGET = {
+  turnIncludingWake: "1080 seconds",
+  archiveAfterFailedTurn: "5 minutes",
+  stopAndRecordIncludingTenSecondDockerStop: "60 seconds",
+} as const;
+
+const KEPT_AFTER_STOP =
+  "Files and the session are kept, and tools may have run. Inspect the box, then send a new request ID for the next step.";
 
 type RetryableBoxRefusal =
   | BoxBuildRefused
@@ -1413,7 +1424,9 @@ export class Boxes extends Context.Service<
           },
           Effect.scoped,
           Effect.timeoutOrElse({
-            duration: config.parkArchiveTimeout ?? "5 minutes",
+            duration:
+              config.parkArchiveTimeout ??
+              PROMPT_TIME_BUDGET.archiveAfterFailedTurn,
             orElse: () =>
               Effect.logWarning(
                 "Park archive timed out; retry on the next park or DELETE"
@@ -2065,6 +2078,7 @@ export class Boxes extends Context.Service<
                     ? promptFailure(id, error)
                     : Effect.fail(error),
                 Effect.gen(function* actBox() {
+                  const began = yield* Clock.currentTimeMillis;
                   let box = yield* load(id);
 
                   if (box.destroying !== undefined) {
@@ -2086,7 +2100,6 @@ export class Boxes extends Context.Service<
                   if (input.action === "prompt") {
                     const text = yield* requireText(input.text);
 
-                    const began = yield* Clock.currentTimeMillis;
                     let resumeMs = 0;
 
                     if (
@@ -2117,21 +2130,77 @@ export class Boxes extends Context.Service<
                       state: "suspended",
                     } satisfies BoxMetadata;
 
-                    return yield* Effect.gen(function* runPrompt() {
-                      const result = yield* promptPi(
-                        containerOf(id),
-                        box.template,
-                        text,
-                        began,
-                        resumeMs,
-                        directory
-                      ).pipe(
-                        Effect.provideService(Runner, runner),
-                        Effect.provideService(FileSystem.FileSystem, fs),
-                        Effect.provideService(Path.Path, path)
-                      );
+                    const receipt = `${directory}.json`;
 
-                      yield* docker(
+                    const parkAndRecord =
+                      (
+                        whenCutOff: Effect.Effect<
+                          void,
+                          PlatformError.PlatformError
+                        >
+                      ) =>
+                      (cause: Cause.Cause<BridgeFailure>) =>
+                        stop(id).pipe(
+                          Effect.andThen(save(parked)),
+                          Effect.andThen(
+                            Cause.hasDies(cause)
+                              ? Effect.void
+                              : Option.match(Cause.findErrorOption(cause), {
+                                  onNone: () => whenCutOff,
+                                  onSome: (error) =>
+                                    writeJson(receipt, { error, requestId }),
+                                })
+                          ),
+                          Effect.orDie
+                        );
+
+                    const recordCutOff = writeJson(receipt, {
+                      error: refusal(
+                        `This prompt turn was cut off. ${KEPT_AFTER_STOP}`,
+                        504
+                      ),
+                      requestId,
+                    });
+
+                    const keepRecordedResult = Effect.void;
+
+                    const limit = Duration.fromInputUnsafe(
+                      config.promptTimeout ??
+                        PROMPT_TIME_BUDGET.turnIncludingWake
+                    );
+
+                    const elapsed = (yield* Clock.currentTimeMillis) - began;
+
+                    const remaining = Math.max(
+                      0,
+                      Duration.toMillis(limit) - elapsed
+                    );
+
+                    const turn = promptPi(
+                      containerOf(id),
+                      box.template,
+                      text,
+                      began,
+                      resumeMs,
+                      directory
+                    ).pipe(
+                      Effect.provideService(Runner, runner),
+                      Effect.provideService(FileSystem.FileSystem, fs),
+                      Effect.provideService(Path.Path, path),
+                      Effect.timeoutOrElse({
+                        duration: remaining,
+                        orElse: () =>
+                          Effect.fail(
+                            refusal(
+                              `This prompt turn passed the box manager's limit of ${Duration.toSeconds(limit)} seconds and was stopped. ${KEPT_AFTER_STOP}`,
+                              504
+                            )
+                          ),
+                      })
+                    );
+
+                    const copyIntoContainer = (result: typeof Result.Type) =>
+                      docker(
                         [
                           "exec",
                           "-i",
@@ -2144,19 +2213,33 @@ export class Boxes extends Context.Service<
                         ],
                         JSON.stringify({ requestId, result })
                       );
-                      yield* save({
-                        ...box,
-                        state: yield* nextState(box.state, "DONE"),
-                      });
 
-                      return result;
-                    }).pipe(
-                      Effect.onError(() =>
-                        stop(id).pipe(
-                          Effect.andThen(save(parked)),
-                          Effect.orDie
-                        )
-                      ),
+                    const idle = {
+                      ...box,
+                      state: yield* nextState(box.state, "DONE"),
+                    };
+
+                    return yield* Effect.uninterruptibleMask((interruptible) =>
+                      Effect.gen(function* runPrompt() {
+                        const result = yield* interruptible(turn).pipe(
+                          Effect.catchTag("PlatformError", hostFailure),
+                          Effect.onError(parkAndRecord(recordCutOff))
+                        );
+
+                        yield* save(idle).pipe(
+                          Effect.andThen(
+                            writeJson(receipt, { requestId, result })
+                          ),
+                          Effect.andThen(
+                            interruptible(copyIntoContainer(result))
+                          ),
+                          Effect.catchTag("PlatformError", hostFailure),
+                          Effect.onError(parkAndRecord(keepRecordedResult))
+                        );
+
+                        return result;
+                      })
+                    ).pipe(
                       Effect.tapError(() => parkArchive(parked, input.row))
                     );
                   }

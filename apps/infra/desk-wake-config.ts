@@ -31,6 +31,7 @@ export const deskHostUnit = (
       lines: [
         ["EnvironmentFile", `${host.home}/.config/mischief/desk-host.env`],
         ["ExecStart", `/usr/local/bin/node ${quoteUnitArgument(entry)}`],
+        ["LimitCORE", "1"],
         ["MemoryMax", "512M"],
         ["NoNewPrivileges", "true"],
         ["Restart", "on-failure"],

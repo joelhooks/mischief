@@ -17,6 +17,7 @@ export const opusBridgeUnit = (
         ["EnvironmentFile", `${host.home}/.config/mischief/opus-bridge.env`],
         ["ExecStart", `/usr/local/bin/node ${quoteUnitArgument(entry)}`],
         ["KillMode", "control-group"],
+        ["LimitCORE", "1"],
         ["MemoryHigh", "3.5G"],
         ["MemoryMax", "4G"],
         ["MemorySwapMax", "0"],

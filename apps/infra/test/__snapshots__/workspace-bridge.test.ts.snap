@@ -574,6 +574,10 @@ exports[`box planning carries the mount condition into the manager unit and refu
           "control-group",
         ],
         [
+          "LimitCORE",
+          "1",
+        ],
+        [
           "MemoryHigh",
           "3.5G",
         ],

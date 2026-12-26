@@ -23,9 +23,9 @@ This packet does not prove an image build or a live turn. The desk owns those ch
 
 ## Stored box models
 
-A saved template is a recipe. Until the separate Worker switch, new `spawnPeon` calls still send literal `opus` for 5.5. After that switch the Worker freezes `opus` to `claude-opus-5-6` before sending the first box request. Existing boxes with a literal `opus` were created when that meant 5.5. The box still resolves that value to 5.5 on retry, resume and clone. Explicit `claude-opus-5-5`, `claude-opus-5-6` and `sol` keep their versions.
+A saved template is a recipe. Until the separate Worker switch, new `spawnPeon` calls still send literal `opus` for 5.5. After that switch the Worker freezes `opus` to `claude-opus-5-6` before sending the first box request. Existing boxes with a literal `opus` were created when that meant 5.5. The box still resolves that value to 5.5 on retry, resume and clone. Stored `sol` means `gpt-6.1-sol`. Exact `gpt-6.1-sol`, `gpt-6.2-sol`, `gpt-6.3-astra`, `claude-opus-5-5` and `claude-opus-5-6` keep their versions. Enable Astra and Sol 6.2 only on the upgraded full proxy and images.
 
-Upgrade the box service before the Worker: old box decoders only accept the aliases. Verify an existing suspended box and its clone on 5.5 and a fresh spawn from a saved alias recipe on 5.6. If the Worker must roll back, leave the compatible box service in place for stored exact IDs.
+Upgrade the box service before the Worker: older decoders cannot accept all the exact IDs. Verify an existing suspended box and its clone on 5.5 and a fresh spawn from a saved alias recipe on 5.6. If the Worker must roll back, leave the compatible box service in place for stored exact IDs.
 
 ## Opt-in host units
 
@@ -98,7 +98,9 @@ Deploy the manager and both proxies together before admitting browser boxes. The
 
 ## Container and storage contract
 
-The long-lived container is `mischief-peon-box-<peonId>`. It runs `sleep infinity`, uid 65534, the template's CPU/memory/PID limits, `--cap-drop ALL`, `no-new-privileges`, and `--restart no`. Its root filesystem is `--read-only`. Only `/work` and `/home/peon` are writable bind mounts from the capped host volume. Temporary files use `--tmpfs /tmp:rw,nosuid,nodev,size=<limits.tmp>` and `TMPDIR=/tmp`; `limits.tmp` defaults to `1g` and accepts positive integer Docker size units `b`, `k`, `m`, `g`. This is a memory-backed size ceiling, not persistent storage. There is no writable `/var/tmp`.
+The long-lived container is `mischief-peon-box-<peonId>`. It runs `sleep infinity` under Docker `--init`, uid 65534, the template's CPU/memory/PID limits, `--cap-drop ALL`, `no-new-privileges`, and `--restart no`. Its root filesystem is `--read-only`. The manager binds `work`, `home` and `tmp` from the box directory to `/work`, `/home/peon` and `/var/tmp`. `TMPDIR=/var/tmp` uses disk. Before each new prompt, create, clone or restore, the manager checks space available to non-root on the shared mount. Below 20 GB it logs an error once per low-space episode and returns HTTP 503 with `retry-after` and no new receipt. Destroy unneeded suspended boxes and retry with the same request ID. Measurement failures are logged and allow work. Receipt replay, inspection, suspend, destroy, hibernate and export remain available; snapshots and export staging can still need local space. This check runs before a turn, not during it. A single box can still fill the shared volume during a turn, including through work or home. There is no per-box quota. The separate `--tmpfs /tmp:rw,nosuid,nodev,size=<limits.tmp>` remains available; `limits.tmp` defaults to `1g` and accepts positive integer Docker size units `b`, `k`, `m`, `g`. This is a memory-backed size ceiling, not persistent storage.
+
+Only work and home follow a clone or hibernation. Treat temp as disposable. After confirming a stop the manager empties it as the box user in a networkless helper. Failure logs a warning and leaves the turn receipt intact. Orphan repair cleans after stopping; shutdown interruptions defer cleanup until the next suspended start. A stopped legacy container keeps its old arguments and memory-backed temp on resume. Clone and hibernation restore create a new container with the new arguments but retain the stored image and agent settings. Neither operation upgrades the model catalogue.
 
 The manager sends cache, config and state writes beneath `/home/peon`: `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `npm_config_cache`, `npm_config_prefix`, `PNPM_HOME`, `npm_config_store_dir`, `PIP_CACHE_DIR`, `PYTHONUSERBASE`, `COREPACK_HOME`, `CLAUDE_CONFIG_DIR` and `PI_CODING_AGENT_DIR`. Claude auto-update is disabled. Tools cannot install into the image's global directories; use the home prefix or the workspace.
 
@@ -130,17 +132,19 @@ Run this against a newly created running review box after rebuilding and deployi
 box="mischief-peon-box-${PEON_ID:?set a running review box id}"
 test "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$box")" = true &&
 docker exec "$box" /bin/sh -eu -c '
+  test "$TMPDIR" = /var/tmp
+  disk=$(mktemp "$TMPDIR/readonly-proof.XXXXXX")
   tmp=$(mktemp /tmp/readonly-proof.XXXXXX)
   work=$(mktemp /work/readonly-proof.XXXXXX)
   home=$(mktemp /home/peon/readonly-proof.XXXXXX)
   denied="/etc/${tmp##*/}"
-  trap '\''rm -f "$tmp" "$work" "$home"'\'' EXIT
+  trap '\''rm -f "$tmp" "$disk" "$work" "$home"'\'' EXIT
   if touch "$denied"; then
     rm -f "$denied"
     printf "FAIL: root filesystem accepted a write\\n" >&2
     exit 1
   fi
-  printf "PASS: tmp, work and home writable; etc denied\\n"
+  printf "PASS: disk temp, tmpfs, work and home writable; etc denied\\n"
 ' &&
 node --input-type=module <<'JS'
 const { PEON_ID, MISCHIEF_BOX_URL, MISCHIEF_BOX_KEY } = process.env;

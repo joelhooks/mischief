@@ -292,8 +292,9 @@ const verify = async (model: string) => {
     return { stdout, stderr };
   };
 
-  if (opus) {
-    const listed = await run(["--list-models", "claude-opus-5-"]);
+  {
+    const listed = await run(["--list-models", model]);
+    const responsesContext = model === "gpt-6.3-astra" ? "272K" : "500K";
 
     const rows = listed.stdout
       .split("\n")
@@ -302,9 +303,9 @@ const verify = async (model: string) => {
     assert.ok(
       rows.some(
         ([p, id, c, o, t]) =>
-          p === "claude-bridge" &&
+          p === (opus ? "claude-bridge" : "peon") &&
           id === model &&
-          c === "1M" &&
+          c === (opus ? "1M" : responsesContext) &&
           o === "128K" &&
           t === "yes"
       ),
@@ -391,6 +392,12 @@ const verify = async (model: string) => {
 
 try {
   await verify("gpt-6.1-sol");
+
+  if (mode === "full") {
+    await verify("gpt-6.2-sol");
+    await verify("gpt-6.3-astra");
+  }
+
   await verify("claude-opus-5-5");
   await verify("claude-opus-5-6");
 } finally {

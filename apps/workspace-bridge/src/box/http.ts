@@ -163,7 +163,7 @@ const route = (key: Redacted.Redacted, signedLink: boolean) =>
       )(yield* readBody, { onExcessProperty: "error" }).pipe(
         Effect.mapError(() =>
           refusal(
-            "Invalid create body could select an unsafe workspace or template. POST /v1/boxes with a nonempty requestId of at most 512 characters, peonId and the v1 full template (tools=all, pinned repo/sha, model opus, sol, claude-opus-5-5 or claude-opus-5-6)."
+            "Invalid create body could select an unsafe workspace or template. POST /v1/boxes with a nonempty requestId of at most 512 characters, peonId and the v1 full template (tools=all, pinned repo/sha, model opus, sol, gpt-6.1-sol, gpt-6.2-sol, gpt-6.3-astra, claude-opus-5-5 or claude-opus-5-6)."
           )
         )
       );

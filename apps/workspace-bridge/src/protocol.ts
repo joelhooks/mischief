@@ -41,13 +41,28 @@ export const refusal = (
   status: BridgeFailure["status"] = 400
 ) => new BridgeFailure({ message, status });
 
-export const ProxyModel = Schema.Literals([
+export const WorkspaceModel = Schema.Literals([
   "gpt-6.1-sol",
   ...OpusModel.literals,
 ]);
 
-export const routeForModel = (model: typeof ProxyModel.Type) =>
-  model === "gpt-6.1-sol" ? "/v1/responses" : "/v1/messages";
+export const ProxyModel = Schema.Literals([
+  ...WorkspaceModel.literals,
+  "gpt-6.2-sol",
+  "gpt-6.3-astra",
+]);
+
+const routes = {
+  "gpt-6.1-sol": "/v1/responses",
+  "gpt-6.2-sol": "/v1/responses",
+  "gpt-6.3-astra": "/v1/responses",
+  "claude-opus-5-5": "/v1/messages",
+  "claude-opus-5-6": "/v1/messages",
+} satisfies Record<typeof ProxyModel.Type, "/v1/responses" | "/v1/messages">;
+
+const baselineModels = ["gpt-6.1-sol", "claude-opus-5-5"] as const;
+
+export const routeForModel = (model: typeof ProxyModel.Type) => routes[model];
 
 export const ProxyHealth = Schema.Struct({
   status: Schema.Literals(["ok", "degraded"]),
@@ -60,9 +75,12 @@ const modelEntries = Schema.fromJsonString(Schema.Array(Schema.Unknown));
 
 export const configuredModels = Effect.fn("configuredModels")(
   function* readModels(key: string, input: string | readonly unknown[]) {
+    const allowed =
+      key === "MISCHIEF_PEON_FULL_MODELS" ? ProxyModel : WorkspaceModel;
+
     const invalid = () =>
       refusal(
-        `${key} has no usable model list. Set a JSON array with at least one of ${ProxyModel.literals.join(", ")} and restart the proxy.`
+        `${key} has no usable model list. Set a JSON array with at least one of ${allowed.literals.join(", ")} and restart the proxy.`
       );
 
     const entries = Schema.is(Schema.String)(input)
@@ -75,7 +93,7 @@ export const configuredModels = Effect.fn("configuredModels")(
     const positions: number[] = [];
 
     for (const [index, entry] of entries.entries()) {
-      if (Schema.is(ProxyModel)(entry) && !models.includes(entry)) {
+      if (Schema.is(allowed)(entry) && !models.includes(entry)) {
         models.push(entry);
       } else {
         positions.push(index);
@@ -86,9 +104,7 @@ export const configuredModels = Effect.fn("configuredModels")(
       return yield* invalid();
     }
 
-    const missing = ProxyModel.literals.filter(
-      (model) => model !== "claude-opus-5-6" && !models.includes(model)
-    );
+    const missing = baselineModels.filter((model) => !models.includes(model));
 
     const degraded = positions.length > 0 || missing.length > 0;
 

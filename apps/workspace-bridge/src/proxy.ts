@@ -43,7 +43,7 @@ import {
 import type { ModelSpend } from "./model-spend.js";
 import {
   configuredModels,
-  ProxyModel,
+  WorkspaceModel,
   refusal,
   routeForModel,
 } from "./protocol.js";
@@ -452,7 +452,7 @@ export class Proxy extends Context.Service<
           const { model } = request.body;
 
           if (
-            !Schema.is(ProxyModel)(model) ||
+            !Schema.is(WorkspaceModel)(model) ||
             !models.includes(model) ||
             routeForModel(model) !==
               (messages ? "/v1/messages" : "/v1/responses")

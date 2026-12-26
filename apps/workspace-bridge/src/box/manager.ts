@@ -14,6 +14,7 @@ import {
   Option,
   Path,
   Predicate,
+  Random,
   Ref,
   Schema,
   Semaphore,
@@ -51,6 +52,7 @@ import {
 import type { CustodyMissing } from "./custody-missing.js";
 import { CustodyIncomplete } from "./custody-refusal.js";
 import { DestroyInProgress } from "./destroy-in-progress.js";
+import { availableBytes, diskAdmission } from "./disk-space.js";
 import {
   BOX_GATEWAY,
   BOX_NETWORK,
@@ -98,7 +100,7 @@ export interface BoxConfig {
 export const PROMPT_TIME_BUDGET = {
   turnIncludingWake: "1080 seconds",
   archiveAfterFailedTurn: "5 minutes",
-  stopAndRecordIncludingTenSecondDockerStop: "60 seconds",
+  stopAndRecord: "60 seconds",
 } as const;
 
 const REPAIR_CONTAINER_TIMEOUT = "30 seconds";
@@ -293,7 +295,10 @@ export class Boxes extends Context.Service<
     >;
   }
 >()("@mischief/workspace-bridge/Boxes") {
-  static readonly layer = (config: BoxConfig) =>
+  static readonly layer = (
+    config: BoxConfig,
+    available: Effect.Effect<number, string> = availableBytes(config.mount)
+  ) =>
     Layer.effect(
       Boxes,
       Effect.gen(function* makeBoxes() {
@@ -302,6 +307,7 @@ export class Boxes extends Context.Service<
         const runner = yield* Runner;
         const crypto = yield* Digest.Digest;
         const archive = yield* ArchivePort;
+        const { checkDisk } = yield* diskAdmission(available);
 
         const keyOf = (requestId: string) =>
           receiptKey(requestId).pipe(
@@ -391,6 +397,7 @@ export class Boxes extends Context.Service<
         const metadataPath = (id: string) => path.join(meta(id), "box.json");
         const home = (id: string) => path.join(base(id), "home");
         const work = (id: string) => path.join(base(id), "work");
+        const temp = (id: string) => path.join(base(id), "tmp");
 
         const configuredImages =
           config.browserImage === undefined
@@ -672,10 +679,14 @@ export class Boxes extends Context.Service<
           );
 
         const prepareTree = (id: string) =>
-          execute({
-            args: ["-R", "u+rwX,g+rwX,o-rwx", base(id)],
-            executable: "chmod",
-          });
+          fs.makeDirectory(temp(id), { mode: 0o770 }).pipe(
+            Effect.andThen(
+              execute({
+                args: ["-R", "u+rwX,g+rwX,o-rwx", base(id)],
+                executable: "chmod",
+              })
+            )
+          );
 
         const managerUid = (yield* execute({
           executable: "id",
@@ -914,6 +925,7 @@ export class Boxes extends Context.Service<
             "create",
             "--name",
             containerOf(box.peonId),
+            "--init",
             "--network",
             network,
             "--cgroup-parent",
@@ -943,7 +955,7 @@ export class Boxes extends Context.Service<
             "--env",
             "HOME=/home/peon",
             ...[
-              "TMPDIR=/tmp",
+              "TMPDIR=/var/tmp",
               "XDG_CACHE_HOME=/home/peon/.cache",
               "XDG_CONFIG_HOME=/home/peon/.config",
               "XDG_DATA_HOME=/home/peon/.local/share",
@@ -974,6 +986,8 @@ export class Boxes extends Context.Service<
             `type=bind,source=${work(box.peonId)},target=/work`,
             "--mount",
             `type=bind,source=${home(box.peonId)},target=/home/peon`,
+            "--mount",
+            `type=bind,source=${temp(box.peonId)},target=/var/tmp`,
             ...launch,
             ...(browser ? ["--label", BROWSER_LABEL] : []),
             "--entrypoint",
@@ -1103,9 +1117,78 @@ export class Boxes extends Context.Service<
           );
         });
 
+        const cleanTemp = Effect.fn("Boxes.cleanTemp")(
+          function* cleanTemp(id: string) {
+            const directory = temp(id);
+
+            if (!(yield* fs.exists(directory))) {
+              return yield* Effect.void;
+            }
+
+            if (
+              (yield* fs.realPath(directory)) !== directory ||
+              (yield* fs.lstat(directory)).type !== "Directory"
+            ) {
+              return yield* refusal(
+                "Box temp must be a real directory. Inspect the stopped box and restore its temp mount.",
+                503
+              );
+            }
+
+            const helper = `mischief-peon-tmp-${id}-${yield* Random.nextInt}`;
+
+            return yield* runDocker([
+              "run",
+              "--rm",
+              "--network",
+              "none",
+              "--name",
+              helper,
+              "--read-only",
+              "--cap-drop",
+              "ALL",
+              "--security-opt",
+              "no-new-privileges",
+              "--user",
+              `65534:${config.gid}`,
+              "--mount",
+              `type=bind,source=${directory},target=/box`,
+              "--entrypoint",
+              "/usr/bin/timeout",
+              config.image,
+              "-k",
+              "1",
+              "4",
+              "/bin/sh",
+              "-ec",
+              'chmod 0770 "$1"; empty() { find -P "$1" -xdev -mindepth 1 -delete; }; empty "$1" || { chmod -R u+rwX "$1" && empty "$1"; }',
+              "clean-temp",
+              "/box",
+            ]).pipe(
+              Effect.asVoid,
+              Effect.timeout("6 seconds"),
+              Effect.onError(() =>
+                runDocker(["rm", "--force", helper]).pipe(
+                  Effect.timeout("2 seconds"),
+                  Effect.ignore
+                )
+              )
+            );
+          },
+          (effect, id) =>
+            effect.pipe(
+              Effect.catch(() =>
+                Effect.logWarning(
+                  "Box temp cleanup failed. Check the stopped box's temp mount and helper; the next stop retries cleanup."
+                ).pipe(Effect.annotateLogs({ box: id }))
+              )
+            )
+        );
+
         const stop = Effect.fn("Boxes.stop")(function* stop(
           id: string,
-          execDocker: typeof docker = docker
+          execDocker: typeof docker = docker,
+          cleanup: "now" | "defer" = "now"
         ) {
           yield* execDocker(["stop", containerOf(id)]);
           const stopped = yield* ready(id);
@@ -1117,7 +1200,7 @@ export class Boxes extends Context.Service<
             );
           }
 
-          return yield* Effect.void;
+          return yield* cleanup === "now" ? cleanTemp(id) : Effect.void;
         });
 
         const restore = Effect.fn("Boxes.restore")(function* restore(
@@ -1193,6 +1276,14 @@ export class Boxes extends Context.Service<
                   state: sleeping,
                   status: 409,
                 });
+              }
+            }
+
+            if (prepared === undefined) {
+              const stopped = yield* ready(box.peonId);
+
+              if (!stopped.Running && stopped.Pid === 0) {
+                yield* cleanTemp(box.peonId);
               }
             }
 
@@ -1297,7 +1388,7 @@ export class Boxes extends Context.Service<
 
             yield* containerPresent(id).pipe(
               Effect.flatMap((present) =>
-                present ? stop(id, runDocker) : Effect.void
+                present ? stop(id, runDocker, "defer") : Effect.void
               ),
               Effect.timeoutOrElse({
                 duration: REPAIR_CONTAINER_TIMEOUT,
@@ -1307,6 +1398,7 @@ export class Boxes extends Context.Service<
                   ),
               })
             );
+            yield* cleanTemp(id);
             yield* recordOrphanedPrompt(id);
             yield* save({ ...box, state: yield* nextState(box.state, "LOST") });
             yield* Effect.logWarning(
@@ -1970,6 +2062,10 @@ export class Boxes extends Context.Service<
         const request = Effect.fn("Boxes.request")(function* request<E>(
           id: string,
           requestId: string,
+          admit: Effect.Effect<
+            void,
+            BridgeFailure | PlatformError.PlatformError
+          >,
           committedFailure: (error: BridgeFailure) => Effect.Effect<never, E>,
           operation: Effect.Effect<
             typeof Result.Type,
@@ -1977,7 +2073,6 @@ export class Boxes extends Context.Service<
           >
         ) {
           const requests = path.join(meta(id), "requests");
-          yield* fs.makeDirectory(requests, { mode: 0o700, recursive: true });
           const file = path.join(requests, `${yield* keyOf(requestId)}.json`);
 
           if (yield* fs.exists(file)) {
@@ -2014,6 +2109,8 @@ export class Boxes extends Context.Service<
             });
           }
 
+          yield* admit;
+          yield* fs.makeDirectory(requests, { mode: 0o700, recursive: true });
           yield* writeJson(file, { requestId });
 
           return yield* operation.pipe(
@@ -2052,6 +2149,7 @@ export class Boxes extends Context.Service<
               request(
                 id,
                 input.requestId,
+                checkDisk,
                 Effect.fail,
                 Effect.gen(function* createBox() {
                   if (yield* fs.exists(metadataPath(id))) {
@@ -2233,6 +2331,16 @@ export class Boxes extends Context.Service<
               request(
                 id,
                 requestId,
+                Effect.gen(function* admitAllocation() {
+                  if (
+                    input.action === "prompt" ||
+                    input.action === "clone" ||
+                    (input.action === "resume" &&
+                      (yield* load(id)).state === "hibernated")
+                  ) {
+                    yield* checkDisk;
+                  }
+                }),
                 (error): Effect.Effect<never, BridgeFailure | PromptFailed> =>
                   input.action === "prompt"
                     ? promptFailure(id, error)
@@ -2300,7 +2408,11 @@ export class Boxes extends Context.Service<
                         >
                       ) =>
                       (cause: Cause.Cause<BridgeFailure>) =>
-                        stop(id).pipe(
+                        stop(
+                          id,
+                          docker,
+                          Cause.hasInterrupts(cause) ? "defer" : "now"
+                        ).pipe(
                           Effect.andThen(save(parked)),
                           Effect.andThen(
                             Cause.hasDies(cause)
@@ -2546,7 +2658,8 @@ export class Boxes extends Context.Service<
                         "-R",
                         "--preserve=mode,timestamps",
                         "--",
-                        `${base(id)}/.`,
+                        work(id),
+                        home(id),
                         base(target),
                       ],
                       executable: "cp",

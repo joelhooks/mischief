@@ -85,6 +85,8 @@ const makeHarness = Effect.fnUntraced(function* makeProxy(
 });
 
 const harness = makeHarness([
+  "gpt-6.2-sol",
+  "gpt-6.3-astra",
   "gpt-6.1-sol",
   "claude-opus-5-5",
   "claude-opus-5-6",
@@ -111,6 +113,8 @@ const send = (
 
 it.effect.each([
   { model: "gpt-6.1-sol", expected: "/v1/responses" },
+  { model: "gpt-6.2-sol", expected: "/v1/responses" },
+  { model: "gpt-6.3-astra", expected: "/v1/responses" },
   { model: "claude-opus-5-5", expected: "/v1/messages" },
   { model: "claude-opus-5-6", expected: "/v1/messages" },
 ])(

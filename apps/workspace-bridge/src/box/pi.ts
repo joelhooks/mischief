@@ -8,6 +8,9 @@ import type { BoxTemplate } from "./protocol.js";
 const storedBoxModels = {
   opus: "claude-bridge/claude-opus-5-5",
   sol: "peon/gpt-6.1-sol",
+  "gpt-6.1-sol": "peon/gpt-6.1-sol",
+  "gpt-6.2-sol": "peon/gpt-6.2-sol",
+  "gpt-6.3-astra": "peon/gpt-6.3-astra",
   "claude-opus-5-5": "claude-bridge/claude-opus-5-5",
   "claude-opus-5-6": "claude-bridge/claude-opus-5-6",
 } as const;
@@ -46,7 +49,8 @@ export const promptPi = Effect.fn("Box.promptPi")(function* promptPi(
     noFollow: true,
   });
 
-  const events = promptEvents(log);
+  const model = modelOf(template);
+  const events = promptEvents(log, model);
 
   const output = yield* Runner.use(({ run }) =>
     run({
@@ -66,7 +70,7 @@ export const promptPi = Effect.fn("Box.promptPi")(function* promptPi(
         "--session",
         "/home/peon/session.jsonl",
         "--model",
-        modelOf(template),
+        model,
         "--thinking",
         template.thinking,
         "--append-system-prompt",
@@ -82,7 +86,7 @@ export const promptPi = Effect.fn("Box.promptPi")(function* promptPi(
 
   return {
     exit: output.exit,
-    model: modelOf(template),
+    model,
     output: completion.text,
     resumeMs,
     thinking: template.thinking,

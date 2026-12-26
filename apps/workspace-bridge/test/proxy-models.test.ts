@@ -40,6 +40,15 @@ for (const full of [false, true]) {
       missing: [],
     },
     {
+      label: "full-only Responses models",
+      list: [sol, legacy, "gpt-6.2-sol", "gpt-6.3-astra"],
+      models: full
+        ? [sol, legacy, "gpt-6.2-sol", "gpt-6.3-astra"]
+        : [sol, legacy],
+      positions: full ? [] : [2, 3],
+      missing: [],
+    },
+    {
       label: "one unknown",
       list: [sol, unknown, legacy, next],
       models: [sol, legacy, next],
@@ -147,8 +156,15 @@ for (const full of [false, true]) {
           ]);
         }
 
-        for (const model of [unknown, sol, legacy, next]) {
-          const result = yield* model === sol || model === unknown
+        for (const model of [
+          unknown,
+          sol,
+          legacy,
+          next,
+          "gpt-6.2-sol",
+          "gpt-6.3-astra",
+        ]) {
+          const result = yield* model.startsWith("gpt-") || model === unknown
             ? HttpClient.post("/v1/responses", {
                 body: HttpBody.jsonUnsafe({ model, input: [], stream: true }),
               })

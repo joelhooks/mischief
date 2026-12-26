@@ -52,6 +52,7 @@ import {
 import type { CustodyMissing } from "./custody-missing.js";
 import { CustodyIncomplete } from "./custody-refusal.js";
 import { DestroyInProgress } from "./destroy-in-progress.js";
+import { availableBytes, diskAdmission } from "./disk-space.js";
 import {
   BOX_GATEWAY,
   BOX_NETWORK,
@@ -294,7 +295,10 @@ export class Boxes extends Context.Service<
     >;
   }
 >()("@mischief/workspace-bridge/Boxes") {
-  static readonly layer = (config: BoxConfig) =>
+  static readonly layer = (
+    config: BoxConfig,
+    available: Effect.Effect<number, string> = availableBytes(config.mount)
+  ) =>
     Layer.effect(
       Boxes,
       Effect.gen(function* makeBoxes() {
@@ -303,6 +307,7 @@ export class Boxes extends Context.Service<
         const runner = yield* Runner;
         const crypto = yield* Digest.Digest;
         const archive = yield* ArchivePort;
+        const { checkDisk } = yield* diskAdmission(available);
 
         const keyOf = (requestId: string) =>
           receiptKey(requestId).pipe(
@@ -1156,7 +1161,7 @@ export class Boxes extends Context.Service<
               "4",
               "/bin/sh",
               "-ec",
-              'chmod -R u+rwX "$1" && find -P "$1" -xdev -mindepth 1 -delete && chmod 0770 "$1"',
+              'chmod 0770 "$1"; empty() { find -P "$1" -xdev -mindepth 1 -delete; }; empty "$1" || { chmod -R u+rwX "$1" && empty "$1"; }',
               "clean-temp",
               "/box",
             ]).pipe(
@@ -2057,6 +2062,10 @@ export class Boxes extends Context.Service<
         const request = Effect.fn("Boxes.request")(function* request<E>(
           id: string,
           requestId: string,
+          admit: Effect.Effect<
+            void,
+            BridgeFailure | PlatformError.PlatformError
+          >,
           committedFailure: (error: BridgeFailure) => Effect.Effect<never, E>,
           operation: Effect.Effect<
             typeof Result.Type,
@@ -2064,7 +2073,6 @@ export class Boxes extends Context.Service<
           >
         ) {
           const requests = path.join(meta(id), "requests");
-          yield* fs.makeDirectory(requests, { mode: 0o700, recursive: true });
           const file = path.join(requests, `${yield* keyOf(requestId)}.json`);
 
           if (yield* fs.exists(file)) {
@@ -2101,6 +2109,8 @@ export class Boxes extends Context.Service<
             });
           }
 
+          yield* admit;
+          yield* fs.makeDirectory(requests, { mode: 0o700, recursive: true });
           yield* writeJson(file, { requestId });
 
           return yield* operation.pipe(
@@ -2139,6 +2149,7 @@ export class Boxes extends Context.Service<
               request(
                 id,
                 input.requestId,
+                checkDisk,
                 Effect.fail,
                 Effect.gen(function* createBox() {
                   if (yield* fs.exists(metadataPath(id))) {
@@ -2320,6 +2331,16 @@ export class Boxes extends Context.Service<
               request(
                 id,
                 requestId,
+                Effect.gen(function* admitAllocation() {
+                  if (
+                    input.action === "prompt" ||
+                    input.action === "clone" ||
+                    (input.action === "resume" &&
+                      (yield* load(id)).state === "hibernated")
+                  ) {
+                    yield* checkDisk;
+                  }
+                }),
                 (error): Effect.Effect<never, BridgeFailure | PromptFailed> =>
                   input.action === "prompt"
                     ? promptFailure(id, error)

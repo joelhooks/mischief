@@ -20,6 +20,7 @@ import {
   Fiber,
   FileSystem,
   Layer,
+  Logger,
   Option,
   Predicate,
   Redacted,
@@ -3916,7 +3917,8 @@ const boxServer = (
   fixture: { readonly config: BoxConfig },
   runner: typeof Runner.Service,
   signedLink: boolean,
-  actSettled: Effect.Effect<unknown> = Effect.void
+  actSettled: Effect.Effect<unknown> = Effect.void,
+  available?: Effect.Effect<number, string>
 ) =>
   startServer(
     HttpRouter.serve(boxRoutes(controlKey, signedLink), serverOptions).pipe(
@@ -3933,7 +3935,7 @@ const boxServer = (
             )
           )
         ).pipe(
-          Layer.provide(Boxes.layer(fixture.config)),
+          Layer.provide(Boxes.layer(fixture.config, available)),
           Layer.provide(ArchivePort.memory)
         )
       ),
@@ -5896,14 +5898,19 @@ it.effect(
         expect(yield* Fiber.join(sleeping)).toMatchObject({
           state: "suspended",
         });
-        expect(yield* Ref.get(removed)).toBe(yield* Ref.get(helper));
+        const firstHelper = yield* Ref.get(helper);
+        expect(firstHelper).toMatch(/^mischief-peon-tmp-slow-/u);
+        expect(yield* Ref.get(removed)).toBe(firstHelper);
         expect(yield* boxes.act(prompt)).toEqual(verdict);
         yield* boxes.act({ action: "suspend", peonId, requestId: "retry" });
+        expect(yield* Ref.get(helper)).not.toBe(firstHelper);
         expect(yield* fs.readDirectory(tmp)).toEqual([]);
       }).pipe(
         Effect.provide(
           fixture.restart(({ args }) => {
             if (args[0] === "run" && args.includes("/usr/bin/timeout")) {
+              expect(args).not.toContain("--label");
+
               return Ref.set(
                 helper,
                 args[args.indexOf("--name") + 1] ?? ""
@@ -6185,6 +6192,116 @@ const inspectRequest = (peonId: string) =>
 
 const Refused = Schema.fromJsonString(
   Schema.Struct({ error: Schema.Record(Schema.String, Schema.String) })
+);
+
+it.effect(
+  "disk pressure denies only fresh allocations before receipts and alarms once per episode",
+  () =>
+    Effect.gen(function* diskPressure() {
+      const fixture = yield* harness;
+      const fs = yield* FileSystem.FileSystem;
+      const free = yield* Ref.make(20_000_000_000);
+      const errors: string[] = [];
+
+      const logger = Logger.make(({ message, logLevel }) => {
+        if (logLevel === "Error") {
+          errors.push(JSON.stringify(message));
+        }
+      });
+
+      const available = Ref.get(free).pipe(
+        Effect.flatMap((bytes) =>
+          bytes < 0 ? Effect.fail("statfs") : Effect.succeed(bytes)
+        )
+      );
+
+      const port = yield* boxServer(
+        fixture,
+        fixture.runner,
+        false,
+        Effect.void,
+        available
+      ).pipe(Effect.provide(Logger.layer([logger])));
+
+      const post = (target: string, payload: Schema.Json) =>
+        send(
+          port,
+          HttpClientRequest.post(target).pipe(
+            HttpClientRequest.bearerToken(controlKey),
+            HttpClientRequest.bodyJsonUnsafe(payload)
+          ),
+          target
+        );
+
+      const source = "/v1/boxes/source";
+
+      const create = (peonId: string) =>
+        post("/v1/boxes", {
+          peonId,
+          requestId: "create",
+          template: fixture.template,
+        });
+
+      const turn = (requestId: string) =>
+        post(`${source}/prompt`, { requestId, text: "write then test" });
+
+      const clone = post(`${source}/clone`, {
+        requestId: "clone",
+        newPeonId: "copy",
+      });
+
+      const restore = post(`${source}/resume`, { requestId: "restore" });
+      const ok = HttpClientResponse.filterStatusOk;
+      yield* create("source").pipe(Effect.flatMap(ok));
+      const first = yield* (yield* turn("one").pipe(Effect.flatMap(ok))).text;
+      yield* Ref.set(free, 19_999_999_999);
+      expect(yield* (yield* turn("one")).text).toBe(first);
+      yield* create("source").pipe(Effect.flatMap(ok));
+      yield* post(`${source}/suspend`, { requestId: "sleep" }).pipe(
+        Effect.flatMap(ok)
+      );
+      yield* send(port, inspectRequest("source")).pipe(Effect.flatMap(ok));
+      yield* post(`${source}/hibernate`, { requestId: "park" }).pipe(
+        Effect.flatMap(ok)
+      );
+      const requests = `${fixture.config.metadata}/source/requests`;
+      const before = yield* fs.readDirectory(requests);
+
+      for (const request of [create("second"), turn("two"), clone, restore]) {
+        const response = yield* request;
+        expect(response.status).toBe(503);
+        expect(response.headers["retry-after"]).toMatch(/^[1-9]\d*$/u);
+
+        const { error } = yield* Schema.decodeEffect(Refused)(
+          yield* response.text
+        );
+
+        expect(error).not.toHaveProperty("code");
+        expect(error.message).toContain("19999999999");
+        expect(error.message).toContain("20 GB");
+        expect(error.message).toContain("suspended");
+      }
+
+      expect(yield* fs.readDirectory(requests)).toEqual(before);
+      expect(
+        yield* fs.exists(`${fixture.config.metadata}/second/requests`)
+      ).toBe(false);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain("19999999999");
+      yield* Ref.set(free, 20_000_000_000);
+
+      for (const request of [restore, turn("two"), clone, create("second")]) {
+        yield* request.pipe(Effect.flatMap(ok));
+      }
+
+      yield* Ref.set(free, 0);
+      expect((yield* turn("three")).status).toBe(503);
+      expect(errors).toHaveLength(2);
+      yield* Ref.set(free, -1);
+      yield* turn("three").pipe(Effect.flatMap(ok));
+      expect(errors.at(-1)).toContain("statfs");
+    }).pipe(Effect.scoped, Effect.provide(liveBoxTest)),
+  30_000
 );
 
 const expectStarting = Effect.fnUntraced(function* expectStarting(

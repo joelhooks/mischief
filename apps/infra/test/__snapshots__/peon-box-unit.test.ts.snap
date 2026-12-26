@@ -35,6 +35,10 @@ exports[`box units stay absent by default and use separate private host environm
             "control-group",
           ],
           [
+            "LimitCORE",
+            "1",
+          ],
+          [
             "MemoryHigh",
             "3.5G",
           ],
@@ -115,6 +119,10 @@ exports[`box units stay absent by default and use separate private host environm
           [
             "KillMode",
             "control-group",
+          ],
+          [
+            "LimitCORE",
+            "1",
           ],
           [
             "MemoryHigh",

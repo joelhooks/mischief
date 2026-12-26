@@ -26,7 +26,8 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 CapabilityBoundingSet=
-LimitCORE=0
+# 1 byte, not 0: a piped crash handler still gets the memory at 0; the kernel skips it only at exactly 1.
+LimitCORE=1
 TasksMax=16
 MemoryMax=192M
 UMask=0077

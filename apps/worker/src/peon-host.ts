@@ -13,7 +13,7 @@ import type {
   PeonReport,
   PeonTurn,
 } from "@mischief/core";
-import { Clock, Console, Effect, Schema } from "effect";
+import { Clock, Console, Effect, Equal, Schema, Struct } from "effect";
 
 import { isBoxLinkFault } from "./box-link.js";
 import type { BoxLinkFault } from "./box-link.js";
@@ -238,7 +238,44 @@ const idleAlarm = (stored: PeonStoredValue) => {
 
 const indexOf = Schema.decodeUnknownSync(PeonIndexEntry);
 
-const sameTemplate = Schema.toEquivalence(PeonTemplate);
+const freezeSpawnModel = (template: typeof PeonTemplate.Type) => {
+  switch (template.model) {
+    case "opus": {
+      return { ...template, model: "claude-opus-5-6" };
+    }
+
+    case "sol": {
+      return { ...template, model: "gpt-6.2-sol" };
+    }
+
+    case "astra": {
+      return { ...template, model: "gpt-6.3-astra" };
+    }
+
+    default: {
+      return template;
+    }
+  }
+};
+
+const changedSpawnFields = (
+  stored: typeof PeonTemplate.Type,
+  requested: typeof PeonTemplate.Type
+) => {
+  if (stored.model === "opus" || stored.model === "sol") {
+    const legacy = stored.model === "opus" ? "claude-opus-5-5" : "gpt-6.1-sol";
+
+    return requested.model === stored.model || requested.model === legacy
+      ? []
+      : ["model"];
+  }
+
+  const retry = freezeSpawnModel(requested);
+
+  return Struct.keys(PeonTemplate.fields).filter(
+    (field) => !Equal.equals(stored[field], retry[field])
+  );
+};
 
 const acknowledgedStates = {
   destroy: "destroyed",
@@ -281,10 +318,21 @@ export const assertPeonSpawnable = (template: typeof PeonTemplate.Type) => {
     );
   }
 
-  if (template.model !== "opus" && template.model !== "sol") {
+  if (
+    ![
+      "opus",
+      "sol",
+      "astra",
+      "gpt-6.1-sol",
+      "gpt-6.2-sol",
+      "gpt-6.3-astra",
+      "claude-opus-5-5",
+      "claude-opus-5-6",
+    ].includes(template.model)
+  ) {
     return Effect.fail(
       failure(
-        `Model ${template.model} is not in the box map; silently substituting would run the wrong model. Use opus or sol in spawnPeon overrides; wider models are a later slice.`
+        `Model ${template.model} is not in the box map; silently substituting would run the wrong model. Use opus, sol, astra, gpt-6.1-sol, gpt-6.2-sol, gpt-6.3-astra, claude-opus-5-5 or claude-opus-5-6 in spawnPeon overrides.`
       )
     );
   }
@@ -1155,6 +1203,19 @@ export const peonHost = ({
           );
         }
 
+        if (!cloned) {
+          const changed = changedSpawnFields(
+            existing.report.resolvedTemplate,
+            template
+          );
+
+          if (changed.length > 0) {
+            return yield* failure(
+              `Peon ${entry.peonId} already recorded different spawn input for ${changed.join(", ")}. Retry with the original template and overrides, or call spawnPeon with a fresh peonId.`
+            );
+          }
+        }
+
         const requestId = `spawn/${entry.peonId}`;
         const receipt = yield* storage.receipt(requestId);
 
@@ -1167,19 +1228,13 @@ export const peonHost = ({
         }
 
         if (existing.pending === null) {
-          const { state, resolvedTemplate } = existing.report;
+          const { state } = existing.report;
 
           if (
             (state === "spawned" || state === "suspended") &&
             receipt !== undefined &&
             "retryable" in receipt
           ) {
-            if (!sameTemplate(template, resolvedTemplate)) {
-              return yield* failure(
-                `Peon ${entry.peonId} already recorded different spawn input. Retry with the original template and overrides, or call spawnPeon with a fresh peonId.`
-              );
-            }
-
             return yield* begin(
               "spawn",
               requestId,
@@ -1206,7 +1261,7 @@ export const peonHost = ({
           bytes: null,
           fault: null,
           lastTurn: null,
-          resolvedTemplate: template,
+          resolvedTemplate: cloned ? template : freezeSpawnModel(template),
           state: "spawned",
           usage: emptyPeonUsage,
         },

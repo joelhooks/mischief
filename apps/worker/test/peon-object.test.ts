@@ -8,9 +8,18 @@ import {
   PeonTombstone,
   tailPeonContract,
 } from "@mischief/core";
-import { Effect, Fiber, Layer, Option, Schedule, Schema } from "effect";
+import {
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Option,
+  Schedule,
+  Schema,
+} from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
+import { fixtureBundle } from "./fixture-bundle.js";
 import { freshCaller, kill, post, prepare, start } from "./workerd.js";
 import type { Workerd } from "./workerd.js";
 
@@ -324,6 +333,287 @@ it.live(
         200
       );
       expect((yield* inspect).body).not.toHaveProperty("lastSettled");
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+const racingWorker = Effect.gen(function* racingWorker() {
+  const world = yield* prepare(60_000, [], undefined, {
+    peons: true,
+    bundle: yield* fixtureBundle("spawn-race-worker.ts"),
+  });
+
+  yield* start(world);
+
+  return world;
+});
+
+it.live(
+  "a spawn whose claim races a newer reservation uses the winner's version and settings",
+  () =>
+    Effect.gen(function* newerReservation() {
+      const world = yield* racingWorker;
+
+      const reply = yield* post(world, "spawnPeon", {
+        peonId: "late",
+        template: "full",
+        overrides: { workspace },
+      });
+
+      expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+      expect(reply.body).toMatchObject({
+        template: { name: "full", version: 3 },
+        resolvedTemplate: {
+          limits: { pids: 777 },
+          model: "gpt-6.2-sol",
+          workspace,
+        },
+      });
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "two simultaneous spawns of the same peon share one create and the recorded version",
+  () =>
+    Effect.gen(function* concurrentSpawns() {
+      const world = yield* racingWorker;
+
+      const input = {
+        peonId: "paired",
+        template: "full",
+        overrides: { workspace },
+      };
+
+      const replies = yield* Effect.all(
+        [post(world, "spawnPeon", input), post(world, "spawnPeon", input)],
+        { concurrency: 2 }
+      );
+
+      const [first, second] =
+        replies[0].status === 200 ? replies : [replies[1], replies[0]];
+
+      expect(first.status, JSON.stringify(first.body)).toBe(200);
+      expect(first.body).toMatchObject({
+        template: { name: "full", version: 2 },
+      });
+
+      if (second.status !== 200) {
+        expect(second.status).toBe(422);
+        expect(second.body).toHaveProperty("_tag", "PeonRefused");
+        expect(second.body).toHaveProperty(
+          "reason",
+          "This peon is already handling a call; a concurrent turn would race its workspace. Use inspectPeon and retry the same requestId when it finishes."
+        );
+      }
+
+      const settled =
+        second.status === 200 ? second : yield* post(world, "spawnPeon", input);
+
+      expect(settled.status, JSON.stringify(settled.body)).toBe(200);
+      expect(settled.body).toEqual(first.body);
+
+      const calls = yield* readCalls(world);
+
+      expect(calls.filter(({ path }) => path === "/v1/boxes")).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+const fullV1 = Effect.gen(function* fullV1() {
+  const world = yield* prepare(60_000, [], undefined, { peons: true });
+  const fs = yield* FileSystem.FileSystem;
+  const entry = `${world.dir}/worker.js`;
+  const current = yield* fs.readFile(entry);
+  yield* fs.copyFile(yield* fixtureBundle("full-v1-worker.ts"), entry);
+  const before = yield* start(world);
+
+  const upgrade = Effect.gen(function* restartWithCurrentWorker() {
+    yield* kill(before);
+    yield* fs.writeFile(entry, current);
+    yield* start(world);
+  });
+
+  return { world, upgrade };
+});
+
+it.live(
+  "a caller pinned to full version one keeps its limits but gets the new model map",
+  () =>
+    Effect.gen(function* pinnedFull() {
+      const world = yield* prepare(60_000, [], undefined, { peons: true });
+      yield* start(world);
+      const pinned = { name: "full", version: 1 };
+
+      for (const [model, expected] of [
+        ["opus", "claude-opus-5-6"],
+        ["sol", "gpt-6.2-sol"],
+        ["astra", "gpt-6.3-astra"],
+        ["claude-opus-5-5", "claude-opus-5-5"],
+      ] as const) {
+        const input = {
+          peonId: `pinned-${model.replaceAll(".", "-")}`,
+          template: pinned,
+          overrides: { workspace, model },
+        };
+
+        const response = yield* post(world, "spawnPeon", input);
+
+        expect(response.status, JSON.stringify(response.body)).toBe(200);
+        expect(response.body).toMatchObject({
+          template: pinned,
+          resolvedTemplate: {
+            model: expected,
+            limits: { pids: 512, memory: "4g" },
+          },
+        });
+      }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "a user-saved full version two survives registry seeding on upgrade",
+  () =>
+    Effect.gen(function* existingFull() {
+      const { world, upgrade } = yield* fullV1;
+
+      const saved = yield* post(world, "savePeonTemplate", {
+        name: "full",
+        extends: { name: "full", version: 1 },
+        overrides: { limits: { pids: 777 }, model: "sol" },
+      });
+
+      expect(saved.body).toMatchObject({
+        name: "full",
+        version: 2,
+        template: { limits: { pids: 777 } },
+      });
+      yield* upgrade;
+
+      const fresh = yield* post(world, "spawnPeon", {
+        peonId: "custom-full",
+        template: "full",
+        overrides: { workspace },
+      });
+
+      expect(fresh.body).toMatchObject({
+        template: { name: "full", version: 2 },
+        resolvedTemplate: { model: "gpt-6.2-sol", limits: { pids: 777 } },
+      });
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "an unversioned full spawn stays on version one across an upgrade while fresh spawns and derived templates get version two",
+  () =>
+    Effect.gen(function* unversionedSpawn() {
+      const { world, upgrade } = yield* fullV1;
+
+      const input = {
+        peonId: "pre-upgrade",
+        template: "full",
+        overrides: { workspace },
+      };
+
+      const original = yield* post(world, "spawnPeon", input);
+      expect(original.body).toMatchObject({
+        template: { name: "full", version: 1 },
+        resolvedTemplate: { limits: { pids: 512 } },
+      });
+      yield* upgrade;
+      const calls = yield* readCalls(world);
+      const replay = yield* post(world, "spawnPeon", input);
+      expect(replay.body).toEqual(original.body);
+      expect(yield* readCalls(world)).toEqual(calls);
+
+      const fresh = yield* post(world, "spawnPeon", {
+        ...input,
+        peonId: "post-upgrade",
+        overrides: { workspace, model: "astra" },
+      });
+
+      expect(fresh.body).toMatchObject({
+        template: { name: "full", version: 2 },
+        resolvedTemplate: {
+          model: "gpt-6.3-astra",
+          limits: { pids: 2048, memory: "4g" },
+        },
+      });
+
+      const saved = yield* post(world, "savePeonTemplate", {
+        name: "new-recipe",
+        extends: "full",
+        overrides: { model: "sol" },
+      });
+
+      expect(saved.body).toMatchObject({
+        extends: { name: "full", version: 2 },
+        template: { limits: { pids: 2048 } },
+      });
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
+  "a repeated spawn pins its original recipe before validating a newer version",
+  () =>
+    Effect.gen(function* repeatedSpawn() {
+      const world = yield* prepare(60_000, [], undefined, { peons: true });
+      yield* start(world);
+      const name = "pinned-recipe";
+
+      const save = (parent: string) =>
+        post(world, "savePeonTemplate", {
+          name,
+          extends: parent,
+          overrides: { workspace, model: "opus" },
+        });
+
+      expect((yield* save("full")).status).toBe(200);
+      const input = { peonId: "recipe-repeat", template: name };
+      const original = yield* post(world, "spawnPeon", input);
+      expect(original.status).toBe(200);
+      expect(original.body).toMatchObject({
+        resolvedTemplate: { model: "claude-opus-5-6" },
+      });
+      const before = yield* readCalls(world);
+      expect((yield* save("read-only")).status).toBe(200);
+
+      for (const selector of [name, { name, version: 1 }]) {
+        for (const overrides of [
+          {},
+          { model: "opus" },
+          { model: "claude-opus-5-6" },
+        ]) {
+          const replay = yield* post(world, "spawnPeon", {
+            ...input,
+            template: selector,
+            overrides,
+          });
+
+          expect(replay.status, JSON.stringify(replay.body)).toBe(200);
+          expect(replay.body).toEqual(original.body);
+        }
+      }
+
+      for (const changed of [
+        { template: { name, version: 2 } },
+        { template: "full", overrides: { workspace } },
+        { overrides: { model: "sol" } },
+        { overrides: { system: "different" } },
+      ]) {
+        const refused = yield* post(world, "spawnPeon", {
+          ...input,
+          ...changed,
+        });
+
+        expect(refused.status).toBe(422);
+        expect(JSON.stringify(refused.body)).toContain("fresh peonId");
+      }
+
+      expect(yield* readCalls(world)).toEqual(before);
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000
 );
@@ -867,7 +1157,12 @@ it.live(
   () =>
     Effect.gen(function* lifecycle() {
       const other = yield* freshCaller("other");
-      const world = yield* prepare(200, [other], undefined, { peons: true });
+
+      const world = yield* prepare(200, [other], undefined, {
+        peons: true,
+        peonCloners: [other.did],
+      });
+
       yield* start(world);
 
       const ungranted = yield* post(world, "listPeonTemplates", {}, other);
@@ -892,7 +1187,7 @@ it.live(
       });
 
       expect(saved.body).toMatchObject({
-        template: { limits: { cpus: 4, memory: "4g", pids: 512, tmp: "1g" } },
+        template: { limits: { cpus: 4, memory: "4g", pids: 2048, tmp: "1g" } },
         version: 1,
       });
 
@@ -1055,6 +1350,44 @@ it.live(
         exportReceipt: { id: "worker-a/archive", replicaState: "verified" },
       });
       expect(JSON.stringify(tombstone.body)).not.toContain("Remember the task");
+
+      const source = yield* post(
+        world,
+        "spawnPeon",
+        {
+          peonId: "foreign-source",
+          template: "full",
+          overrides: { workspace },
+        },
+        other
+      );
+
+      expect(source.status, JSON.stringify(source.body)).toBe(200);
+      const beforeClaims = yield* readCalls(world);
+      const target = { newPeonId: "worker-a", requestId: "claim-tombstone" };
+
+      const foreign = yield* post(
+        world,
+        "clonePeon",
+        { ...target, peonId: "foreign-source" },
+        other
+      );
+
+      expect(foreign.status).toBe(422);
+      expect(JSON.stringify(foreign.body)).toContain("already reserved");
+      expect(JSON.stringify(foreign.body)).not.toMatch(
+        /warm-worker|destroyed at/u
+      );
+
+      const own = yield* post(world, "clonePeon", {
+        ...target,
+        peonId: "worker-b",
+      });
+
+      expect(own.status).toBe(422);
+      expect(JSON.stringify(own.body)).toContain("was destroyed at");
+      expect(JSON.stringify(own.body)).toContain("warm-worker@1");
+      expect(yield* readCalls(world)).toEqual(beforeClaims);
 
       const listed = yield* post(world, "listPeons", { state: "all" });
       expect(listed.body).toMatchObject({

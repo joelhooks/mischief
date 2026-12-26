@@ -1,6 +1,7 @@
 import { PeonTemplate } from "@mischief/core";
 import { Effect, Schema } from "effect";
 
+import { ProxyModel } from "../protocol.js";
 import {
   ArchiveName,
   ArchiveReceiptSchema,
@@ -27,7 +28,7 @@ export const Template = Schema.Struct({
       Schema.withDecodingDefaultKey(Effect.succeed("1g"))
     ),
   }),
-  model: Schema.Literals(["opus", "sol", "claude-opus-5-5", "claude-opus-5-6"]),
+  model: Schema.Literals(["opus", "sol", ...ProxyModel.literals]),
   system: Schema.optionalKey(Schema.String),
   thinking: Schema.Literals([
     "off",

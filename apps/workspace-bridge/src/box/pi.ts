@@ -8,6 +8,9 @@ import type { BoxTemplate } from "./protocol.js";
 const storedBoxModels = {
   opus: "claude-bridge/claude-opus-5-5",
   sol: "peon/gpt-6.1-sol",
+  "gpt-6.1-sol": "peon/gpt-6.1-sol",
+  "gpt-6.2-sol": "peon/gpt-6.2-sol",
+  "gpt-6.3-astra": "peon/gpt-6.3-astra",
   "claude-opus-5-5": "claude-bridge/claude-opus-5-5",
   "claude-opus-5-6": "claude-bridge/claude-opus-5-6",
 } as const;

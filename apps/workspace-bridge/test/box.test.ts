@@ -129,6 +129,9 @@ it.each([
   ["claude-opus-5-5", "claude-bridge/claude-opus-5-5"],
   ["claude-opus-5-6", "claude-bridge/claude-opus-5-6"],
   ["sol", "peon/gpt-6.1-sol"],
+  ["gpt-6.1-sol", "peon/gpt-6.1-sol"],
+  ["gpt-6.2-sol", "peon/gpt-6.2-sol"],
+  ["gpt-6.3-astra", "peon/gpt-6.3-astra"],
 ])("stored model %s selects %s even after a box restart", (model, expected) => {
   const restored = Schema.decodeUnknownSync(Template)({ ...template, model });
   expect(modelOf(restored)).toBe(expected);
@@ -222,6 +225,18 @@ run)
     fi
     exit 0
   fi
+  if [ "$user" = 65534:1000 ] && printf '%s' "$*" | grep -q -- '--entrypoint /usr/bin/timeout'; then
+    test "$1 $2 $3" = "--rm --network none"
+    test "$4" = "--name"
+    test "$box" = "${root}/boxes/$(basename "$(dirname "$box")")/tmp"
+    while [ "$1" != --entrypoint ]; do shift; done
+    shift
+    timeout="$1"
+    shift 2
+    test "$8" = /box
+    "$timeout" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$box"
+    exit 0
+  fi
   if [ "$user" = 65534:1000 ]; then
     test ! -f '${root}/partial-root-owned'
     test ! -f '${root}/manager-owned'
@@ -243,6 +258,7 @@ run)
 create)
   test "$1" = --name
   name="$2"
+  test -d '${root}/boxes/'"\${name#mischief-peon-box-}/tmp"
   printf stopped > '${root}/fake/'"$name"
   printf '%s\n' "$@" > '${root}/fake/'"$name"'.args'
   ;;
@@ -714,6 +730,7 @@ it.effect(
         ).toEqual([
           `type=bind,source=${fixture.root}/boxes/browser/work,target=/work`,
           `type=bind,source=${fixture.root}/boxes/browser/home,target=/home/peon`,
+          `type=bind,source=${fixture.root}/boxes/browser/tmp,target=/var/tmp`,
           `type=bind,source=${build},target=/opt/burrow,readonly,bind-recursive=disabled`,
         ]);
 
@@ -3062,6 +3079,11 @@ it.effect(
           )
         ).toEqual({ requestId: "turn", result: first });
 
+        const tmp = `${fixture.root}/boxes/source/tmp`;
+        yield* fs.makeDirectory(`${tmp}/private`, { mode: 0o700 });
+        yield* fs.writeFileString(`${tmp}/private/canary`, "discard");
+        yield* fs.symlink(`${fixture.root}/boxes/source/work`, `${tmp}/link`);
+
         for (const state of ["idle", "suspended", "hibernated"]) {
           yield* fs.chmod(
             `${fixture.root}/boxes/source/home/.claude/projects`,
@@ -3074,6 +3096,11 @@ it.effect(
               peonId: "source",
               requestId: "sleep",
             });
+          }
+
+          if (state === "suspended") {
+            expect(yield* fs.readDirectory(tmp)).toEqual([]);
+            yield* fs.writeFileString(`${tmp}/leftover`, "discard");
           }
 
           if (state === "hibernated") {
@@ -3100,6 +3127,9 @@ it.effect(
               `${fixture.root}/boxes/copy-${state}/home/session.jsonl`
             )
           ).toBe(session);
+          expect(
+            yield* fs.readDirectory(`${fixture.root}/boxes/copy-${state}/tmp`)
+          ).toEqual([]);
           expect(yield* boxes.inspect(`copy-${state}`)).toMatchObject({
             processes: 0,
             state: "suspended",
@@ -3114,6 +3144,8 @@ it.effect(
             requestId: "restore",
           })
         ).toEqual({ restored: true, state: "idle" });
+        expect(yield* fs.readDirectory(tmp)).toEqual([]);
+        yield* fs.writeFileString(`${tmp}/after-restore`, "ready");
         expect(
           yield* fs.readFileString(
             `${fixture.root}/boxes/source/home/session.jsonl`
@@ -3144,6 +3176,7 @@ it.effect(
         );
 
         expect(woke.resumeMs).toBeGreaterThanOrEqual(0);
+        yield* fs.writeFileString(`${tmp}/after-wake`, "ready");
 
         const requestFiles = yield* fs.readDirectory(
           `${fixture.root}/metadata/source/requests`
@@ -3231,6 +3264,7 @@ it.effect(
 
         for (const command of creates) {
           expect(command).toContain("--network mischief-peon-boxes");
+          expect(command).toContain(" --init ");
           expect(command.match(/(?:^| )--restart(?:=| )[^ ]+/gu)).toEqual([
             " --restart no",
           ]);
@@ -3239,13 +3273,14 @@ it.effect(
           ).toEqual([
             expect.stringMatching(/,target=\/work$/u),
             expect.stringMatching(/,target=\/home\/peon$/u),
+            expect.stringMatching(/\/tmp,target=\/var\/tmp$/u),
           ]);
           expect(command).toContain(
             "--read-only --tmpfs /tmp:rw,nosuid,nodev,size=384m"
           );
 
           for (const value of [
-            "TMPDIR=/tmp",
+            "TMPDIR=/var/tmp",
             "XDG_CACHE_HOME=/home/peon/.cache",
             "XDG_CONFIG_HOME=/home/peon/.config",
             "XDG_DATA_HOME=/home/peon/.local/share",
@@ -5577,6 +5612,9 @@ it.effect.each(["full", "browser"] as const)(
                   imageKey,
                 },
         });
+        const tmp = `${fixture.root}/boxes/${peonId}/tmp`;
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(`${tmp}/orphan`, "discard");
         const prompt = workPrompt(peonId, "orphaned");
         yield* Effect.forkChild(dying.act(prompt));
         yield* Deferred.await(started);
@@ -5584,6 +5622,7 @@ it.effect.each(["full", "browser"] as const)(
         yield* Effect.gen(function* restartedManager() {
           const boxes = yield* Boxes;
           yield* expectCutOff(prompt);
+          expect(yield* fs.readDirectory(tmp)).toEqual([]);
           expect(yield* Ref.get(turns)).toBe(1);
           expect(yield* boxes.inspect(peonId)).toMatchObject({
             processes: 0,
@@ -5774,6 +5813,110 @@ it.effect(
           "{broken"
         );
       }).pipe(Effect.provide(fixture.restart()));
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "a stored container without a disk temp mount can sleep, wake, clone and restore",
+  () =>
+    Effect.gen(function* legacy() {
+      const fixture = yield* orphanFixture;
+      const fs = yield* FileSystem.FileSystem;
+      const peonId = "legacy";
+      const tmp = `${fixture.root}/boxes/legacy/tmp`;
+      yield* Effect.gen(function* oldManager() {
+        const boxes = yield* Boxes;
+        yield* boxes.create(fixture.create(peonId));
+        yield* fs.remove(tmp, { recursive: true });
+        const args = `${fixture.root}/fake/mischief-peon-box-legacy.args`;
+        const original = yield* fs.readFileString(args);
+        yield* fs.writeFileString(
+          args,
+          original
+            .replace("--init\\n", "")
+            .replace("TMPDIR=/var/tmp", "TMPDIR=/tmp")
+            .replace(`--mount\\ntype=bind,source=${tmp},target=/var/tmp\\n`, "")
+        );
+      }).pipe(Effect.provide(fixture.restart()));
+      yield* Effect.gen(function* upgraded() {
+        const boxes = yield* Boxes;
+        yield* boxes.act({ action: "suspend", peonId, requestId: "sleep" });
+        yield* boxes.act({
+          action: "clone",
+          peonId,
+          requestId: "clone",
+          newPeonId: "copied",
+        });
+        expect(
+          yield* fs.readDirectory(`${fixture.root}/boxes/copied/tmp`)
+        ).toEqual([]);
+        expect(
+          yield* boxes.act({ action: "resume", peonId, requestId: "wake" })
+        ).toMatchObject({ restored: false });
+        expect(yield* fs.exists(tmp)).toBe(false);
+        yield* boxes.act({
+          action: "hibernate",
+          peonId,
+          requestId: "hibernate",
+        });
+        expect(
+          yield* boxes.act({ action: "resume", peonId, requestId: "restore" })
+        ).toMatchObject({ restored: true });
+        yield* fs.writeFileString(`${tmp}/test`, "ok");
+      }).pipe(Effect.provide(fixture.restart()));
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
+  "a hung temp helper is removed without delaying another box or losing the turn receipt",
+  () =>
+    Effect.gen(function* timeout() {
+      const fixture = yield* orphanFixture;
+      const fs = yield* FileSystem.FileSystem;
+      const held = yield* holdOnce();
+      const helper = yield* Ref.make("");
+      const removed = yield* Ref.make("");
+      const peonId = "slow";
+      const prompt = workPrompt(peonId, "turn");
+      yield* Effect.gen(function* suspend() {
+        const boxes = yield* Boxes;
+        yield* boxes.create(fixture.create(peonId));
+        const verdict = yield* boxes.act(prompt);
+        const tmp = `${fixture.root}/boxes/slow/tmp`;
+        yield* fs.writeFileString(`${tmp}/file`, "discard");
+
+        const sleeping = yield* Effect.forkChild(
+          boxes.act({ action: "suspend", peonId, requestId: "stop" })
+        );
+
+        yield* held.reached;
+        yield* boxes.create(fixture.create("other"));
+        yield* TestClock.adjust("6 seconds");
+        expect(yield* Fiber.join(sleeping)).toMatchObject({
+          state: "suspended",
+        });
+        expect(yield* Ref.get(removed)).toBe(yield* Ref.get(helper));
+        expect(yield* boxes.act(prompt)).toEqual(verdict);
+        yield* boxes.act({ action: "suspend", peonId, requestId: "retry" });
+        expect(yield* fs.readDirectory(tmp)).toEqual([]);
+      }).pipe(
+        Effect.provide(
+          fixture.restart(({ args }) => {
+            if (args[0] === "run" && args.includes("/usr/bin/timeout")) {
+              return Ref.set(
+                helper,
+                args[args.indexOf("--name") + 1] ?? ""
+              ).pipe(Effect.andThen(held.hold));
+            }
+
+            if (args[0] === "rm" && args[1] === "--force") {
+              return Ref.set(removed, args[2] ?? "");
+            }
+
+            return Effect.void;
+          })
+        )
+      );
     }).pipe(Effect.provide(liveBoxTest))
 );
 

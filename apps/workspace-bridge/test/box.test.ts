@@ -101,6 +101,7 @@ import {
   startServer,
 } from "./box-link-fixture.js";
 import { image, piOutput, sha } from "./fixtures.js";
+import { observedServer } from "./server-fixture.js";
 
 const piHeader =
   '{"type":"session","version":3,"id":"f4f15679-4146-4f95-8917-09c60abe812b","timestamp":"2026-01-01T00:00:00Z","cwd":"/work"}';
@@ -5981,26 +5982,6 @@ it.effect("four boxes are repaired at once, and the rest after them", () =>
   }).pipe(Effect.provide(liveBoxTest))
 );
 
-const observedServer = Effect.gen(function* observedServer() {
-  const listening = yield* Deferred.make<number>();
-
-  return {
-    makeServer: () => {
-      const server = createStartingServer();
-      server.once("listening", () => {
-        const { port } = Schema.decodeUnknownSync(
-          Schema.Struct({ port: Schema.Finite })
-        )(server.address());
-
-        Deferred.doneUnsafe(listening, Effect.succeed(port));
-      });
-
-      return server;
-    },
-    port: Deferred.await(listening),
-  };
-});
-
 const startingManager = Effect.fnUntraced(function* startingManager(
   fixture: Effect.Success<typeof orphanFixture>,
   options: {
@@ -6009,7 +5990,7 @@ const startingManager = Effect.fnUntraced(function* startingManager(
     readonly signedLink?: boolean;
   }
 ) {
-  const server = yield* observedServer;
+  const server = yield* observedServer(createStartingServer);
   const boxes = fixture.restart(options.before);
 
   const layer = serveBoxManager({
@@ -6135,7 +6116,7 @@ it.effect.each(["local", "signed"] as const)(
 
       const booting = yield* Layer.build(manager.layer).pipe(Effect.forkScoped);
       const managerPort = yield* manager.port;
-      const ingress = yield* observedServer;
+      const ingress = yield* observedServer(createStartingServer);
 
       const ingressBooting = yield* Layer.build(
         serveBoxLink({

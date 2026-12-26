@@ -6,6 +6,7 @@ import {
   Fiber,
   FileSystem,
   Layer,
+  Logger,
   Ref,
   Result,
   Schema,
@@ -345,6 +346,138 @@ it.effect(
         Effect.provide(Sandbox.layer(image)),
         Effect.provideService(Exports, context.exports),
         Effect.provideService(Runner, runner)
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto)
+      )
+    )
+);
+
+it.effect.each(["ps", "inspect", "rm"] as const)(
+  "a docker %s that never answers during the start-up sweep doesn't keep the bridge from starting",
+  (hanging) =>
+    Effect.gen(function* hangingCleanup() {
+      const context = yield* fixture;
+      const stuck = "aaaaaaaaaaaa";
+      const other = "bbbbbbbbbbbb";
+      const stuckName = name.replace("mischief-peon-0", "mischief-peon-a");
+      const hung = yield* Deferred.make<boolean>();
+      const cleared = yield* Deferred.make<boolean>();
+      const removed = yield* Ref.make<readonly string[]>([]);
+
+      const runner = Runner.of({
+        run: ({ args }) => {
+          const command = args[0] ?? "";
+          const target = args.at(-1) ?? "";
+
+          if (
+            command === hanging &&
+            (command === "ps" || [stuck, stuckName].includes(target))
+          ) {
+            return Deferred.succeed(hung, true).pipe(
+              Effect.andThen(Effect.never)
+            );
+          }
+
+          if (command === "ps") {
+            return Effect.succeed({ exit: 0, stdout: `${stuck}\n${other}\n` });
+          }
+
+          if (command === "inspect") {
+            return Effect.succeed({
+              exit: 0,
+              stdout: `/${target === stuck ? stuckName : name}\n`,
+            });
+          }
+
+          return command === "rm"
+            ? Ref.update(removed, (names) => [...names, target]).pipe(
+                Effect.andThen(Deferred.succeed(cleared, true)),
+                Effect.as({ exit: 0, stdout: "" })
+              )
+            : Effect.succeed({ exit: 0, stdout: piOutput });
+        },
+      });
+
+      const starting = yield* Layer.build(Sandbox.layer(image)).pipe(
+        Effect.provideService(Exports, context.exports),
+        Effect.provideService(Runner, runner),
+        Effect.forkScoped
+      );
+
+      yield* Deferred.await(hung);
+
+      if (hanging !== "ps") {
+        yield* Deferred.await(cleared);
+      }
+
+      yield* TestClock.adjust("10 seconds");
+      const started = yield* Fiber.join(starting);
+      expect(yield* Ref.get(removed)).toEqual(
+        hanging === "ps" ? [] : expect.arrayContaining([name])
+      );
+      expect(yield* Ref.get(removed)).not.toContain(stuckName);
+      expect(
+        (yield* Sandbox.use(({ run }) => run(request)).pipe(
+          Effect.provide(started)
+        )).text
+      ).toBe("verdict");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto)
+      )
+    )
+);
+
+it.effect(
+  "a container that can't be removed is logged and left, and the next sweep tries it again",
+  () =>
+    Effect.gen(function* stubbornLeftover() {
+      const context = yield* fixture;
+      const attempts = yield* Ref.make(0);
+      const removable = yield* Ref.make(false);
+
+      const runner = Runner.of({
+        run: ({ args }) =>
+          Effect.gen(function* fakeDocker() {
+            if (args[0] === "inspect") {
+              return { exit: 0, stdout: `/${name}\n` };
+            }
+
+            if (args[0] === "rm") {
+              yield* Ref.update(attempts, (count) => count + 1);
+
+              return { exit: (yield* Ref.get(removable)) ? 0 : 1, stdout: "" };
+            }
+
+            return { exit: 0, stdout: "0123456789ab\n" };
+          }),
+      });
+
+      const errors: unknown[] = [];
+
+      const logger = Logger.make(({ message, logLevel }) => {
+        if (logLevel === "Error") {
+          errors.push(message);
+        }
+      });
+
+      yield* Effect.gen(function* started() {
+        const { sweep } = yield* Sandbox;
+        const before = yield* Ref.get(attempts);
+        expect(before).toBeGreaterThan(0);
+        expect(JSON.stringify(errors)).toContain("0123456789ab");
+        yield* Ref.set(removable, true);
+        yield* sweep;
+        expect(yield* Ref.get(attempts)).toBeGreaterThan(before);
+      }).pipe(
+        Effect.provide(Sandbox.layer(image)),
+        Effect.provideService(Exports, context.exports),
+        Effect.provideService(Runner, runner),
+        Effect.provide(Logger.layer([logger]))
       );
     }).pipe(
       Effect.scoped,

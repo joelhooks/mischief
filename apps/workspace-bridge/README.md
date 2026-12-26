@@ -90,6 +90,10 @@ The worker's comma-separated `MISCHIEF_WORKSPACE_REPOS` is separate. A worker/br
 
 The bridge binds its exclusive loopback listener before constructing the export service or sweeping containers. A second bridge cannot sweep the first bridge's live calls. Run one bridge owner for this cache and Docker label.
 
+Until the services are ready, the listener answers every request with 503 and `retry-after`, without starting anything. A plan's think is held on that, the same as on a refused connection, and the run resumes by itself.
+
+Each Docker command of the orphan sweep has 10 seconds. A container that cannot be checked or removed is logged and left; the sweep runs again right after start-up and then every hour. Nothing waits for it: names are random and exports expire by age. Until it is gone it still uses its share of the slice and can still call the model. If `docker ps` does not answer in time, the bridge starts without clearing anything. If `docker ps` fails, the bridge does not start.
+
 ## Cache and receipts
 
 The remote Git repository owns source history. The bridge is the only writer of the derived mirror, SHA-addressed export and last-use metadata. Removing the dedicated cache and fetching the approved commit rebuilds these copies. Callers never choose a remote URL or host path.

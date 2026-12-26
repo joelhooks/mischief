@@ -1,5 +1,5 @@
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
-import { NodeServices } from "@effect/platform-node";
+import { NodeHttpClient, NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { ProviderUnavailable, Thinker } from "@mischief/core";
 import { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
@@ -7,6 +7,7 @@ import { gatewayThinkerOptions, piThinker } from "@mischief/thinking";
 import {
   Deferred,
   Effect,
+  Exit,
   Fiber,
   FileSystem,
   Layer,
@@ -14,6 +15,7 @@ import {
   Redacted,
   Ref,
   Schema,
+  Scope,
 } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
@@ -55,6 +57,7 @@ const hostFixture = Effect.gen(function* hostFixture() {
   const release = yield* Deferred.make<undefined>();
 
   const start = Effect.fnUntraced(function* start(options: {
+    readonly before?: (command: string) => Effect.Effect<void>;
     readonly listExit?: number;
     readonly port?: number;
   }) {
@@ -63,6 +66,7 @@ const hostFixture = Effect.gen(function* hostFixture() {
         Effect.gen(function* fakeDocker() {
           const command = args[0] ?? "";
           yield* Ref.update(commands, (seen) => [...seen, command]);
+          yield* options.before?.(command) ?? Effect.void;
 
           if (command === "ps") {
             yield* Deferred.succeed(listing, undefined);
@@ -276,5 +280,94 @@ it.effect(
       );
       const { reason } = yield* Effect.flip(health(port));
       expect(Predicate.isTagged(reason, "TransportError")).toBe(true);
+    }).pipe(provideTest)
+);
+
+it.effect(
+  "a stop ends running and waiting calls without a pause, and a request on an open connection starts nothing",
+  () =>
+    Effect.gen(function* stopWithCalls() {
+      const host = yield* hostFixture;
+      const running = yield* Deferred.make<undefined>();
+      const removing = yield* Deferred.make<undefined>();
+      const removed = yield* Deferred.make<undefined>();
+
+      const bridge = yield* host.start({
+        before: (command) => {
+          if (command === "run") {
+            return Deferred.succeed(running, undefined).pipe(
+              Effect.andThen(Effect.never)
+            );
+          }
+
+          return command === "rm" && Deferred.isDoneUnsafe(running)
+            ? Deferred.succeed(removing, undefined).pipe(
+                Effect.andThen(Deferred.await(removed))
+              )
+            : Effect.void;
+        },
+      });
+
+      const process = yield* Scope.make();
+      yield* Effect.addFinalizer(() => Scope.close(process, Exit.void));
+      yield* host.release;
+      yield* Layer.buildWithScope(bridge.layer, process);
+      const port = yield* bridge.port;
+
+      const think = HttpClientRequest.post(
+        `http://127.0.0.1:${port}/v1/responses`
+      ).pipe(
+        HttpClientRequest.bearerToken(key),
+        HttpClientRequest.bodyJsonUnsafe(request),
+        HttpClient.execute,
+        Effect.flatMap((response) =>
+          response.text.pipe(
+            Effect.map((body) => ({ body, status: response.status }))
+          )
+        )
+      );
+
+      const first = yield* think.pipe(Effect.forkScoped);
+      yield* Deferred.await(running);
+
+      const connection = yield* Layer.build(
+        NodeHttpClient.layerUndiciOptions({ connections: 1 })
+      );
+
+      const second = yield* think.pipe(
+        Effect.provide(connection),
+        Effect.forkScoped
+      );
+
+      yield* HttpClient.get(`http://127.0.0.1:${port}/healthz`).pipe(
+        Effect.flatMap((response) => response.text),
+        Effect.repeat({ until: (body) => body.includes('"running":2') })
+      );
+
+      const stopping = yield* Scope.close(process, Exit.void).pipe(
+        Effect.forkScoped({ startImmediately: true })
+      );
+
+      yield* Deferred.await(removing);
+      const waited = yield* Fiber.join(second);
+      expect(waited.status).toBe(503);
+      expect(waited.body).not.toContain('"code"');
+
+      const late = yield* think.pipe(Effect.provide(connection));
+      expect(late.status).toBe(503);
+
+      const { error } = yield* Schema.decodeEffect(Refused)(late.body, {
+        onExcessProperty: "error",
+      });
+
+      expect(error.message).toContain("workspace bridge is stopping");
+      expect(stopping.pollUnsafe()).toBeUndefined();
+
+      yield* Deferred.succeed(removed, undefined);
+      expect((yield* Fiber.join(first)).status).toBe(503);
+      yield* Fiber.join(stopping);
+      expect(
+        (yield* host.commands).filter((command) => command === "run")
+      ).toHaveLength(1);
     }).pipe(provideTest)
 );

@@ -12,9 +12,7 @@ export const notServing = (message: string) => ({
   status: 503,
 });
 
-export const refuseAll = (
-  refusal: ReturnType<typeof notServing>
-): RequestHandler => {
+const refuseAll = (refusal: ReturnType<typeof notServing>): RequestHandler => {
   const body = JSON.stringify(refusal.body);
 
   return (_request, response) => {
@@ -22,8 +20,12 @@ export const refuseAll = (
   };
 };
 
-export const startingServer = (message: string) => {
-  const refuseUntilReady = refuseAll(notServing(message));
+export const startingServer = (
+  starting: ReturnType<typeof notServing>,
+  stopping: ReturnType<typeof notServing>
+) => {
+  const refuseUntilReady = refuseAll(starting);
+  const refuseWhileStopping = refuseAll(stopping);
 
   return () => {
     const server = createServer().on("request", refuseUntilReady);
@@ -35,6 +37,10 @@ export const startingServer = (message: string) => {
       }
     };
 
-    return server.on("newListener", stepAside);
+    return server.on("newListener", stepAside).on("removeListener", (event) => {
+      if (event === "request" && !server.listening) {
+        server.on("request", refuseWhileStopping);
+      }
+    });
   };
 };

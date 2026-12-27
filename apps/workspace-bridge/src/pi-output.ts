@@ -117,16 +117,6 @@ export const workspaceCompletionReader = (provider?: string) => {
       )
     );
 
-    if (
-      assistant.message.stopReason === "error" ||
-      assistant.message.stopReason === "aborted"
-    ) {
-      return yield* providerFailure(
-        assistant.message.errorMessage ?? "",
-        provider ?? "peon/gpt-6.1-sol"
-      );
-    }
-
     for (const key of ["cacheRead", "cacheWrite", "input", "output"] as const) {
       usage[key] += assistant.message.usage[key];
     }
@@ -143,6 +133,13 @@ export const workspaceCompletionReader = (provider?: string) => {
       return yield* refusal(
         "Pi exited without a final answer after its tool loop. Inspect workspace provider health and retry.",
         502
+      );
+    }
+
+    if (final.stopReason === "error" || final.stopReason === "aborted") {
+      return yield* providerFailure(
+        final.errorMessage ?? "",
+        provider ?? "peon/gpt-6.1-sol"
       );
     }
 

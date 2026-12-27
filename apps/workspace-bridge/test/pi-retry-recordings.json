@@ -1,0 +1,684 @@
+{
+  "pi": "1.11.0",
+  "recoveredAfterHttp503": [
+    {
+      "type": "session",
+      "version": 3,
+      "id": "01a2b534-237c-7748-acdf-30e0b50e3fc9",
+      "timestamp": "2026-12-27T01:53:42.781Z",
+      "cwd": "/work"
+    },
+    {
+      "type": "agent_start"
+    },
+    {
+      "type": "turn_start"
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Inspect the file and report."
+          }
+        ],
+        "timestamp": 1798336422828
+      }
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_1|fc_1",
+            "name": "bash",
+            "arguments": {
+              "command": "echo evidence"
+            }
+          }
+        ],
+        "api": "openai-responses",
+        "provider": "peon",
+        "model": "gpt-6.2-sol",
+        "usage": {
+          "input": 15,
+          "output": 7,
+          "cacheRead": 5,
+          "cacheWrite": 0,
+          "reasoning": 0,
+          "totalTokens": 27,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 1798336422854,
+        "responseId": "resp_1",
+        "rawStopReason": "completed",
+        "durationMs": 29,
+        "thinkingLevel": "high"
+      }
+    },
+    {
+      "type": "tool_execution_start",
+      "toolCallId": "call_1|fc_1",
+      "toolName": "bash",
+      "args": {
+        "command": "echo evidence"
+      }
+    },
+    {
+      "type": "tool_execution_end",
+      "toolCallId": "call_1|fc_1",
+      "toolName": "bash",
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "evidence\n"
+          }
+        ],
+        "structuredContent": {
+          "output": "evidence\n",
+          "truncated": false,
+          "exit_code": 0,
+          "wall_time_seconds": 0
+        }
+      },
+      "isError": false,
+      "durationMs": 7
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "toolResult",
+        "toolCallId": "call_1|fc_1",
+        "toolName": "bash",
+        "content": [
+          {
+            "type": "text",
+            "text": "evidence\n"
+          }
+        ],
+        "isError": false,
+        "durationMs": 7,
+        "timestamp": 1798336422896
+      }
+    },
+    {
+      "type": "turn_end",
+      "message": {
+        "role": "assistant"
+      },
+      "toolResults": []
+    },
+    {
+      "type": "turn_start"
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-responses",
+        "provider": "peon",
+        "model": "gpt-6.2-sol",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1798336422898,
+        "errorMessage": "peon API error (503): {\"message\":\"Provider returned HTTP 503. Inspect provider health and retry the peon prompt.\"}",
+        "durationMs": 5,
+        "thinkingLevel": "high"
+      }
+    },
+    {
+      "type": "turn_end",
+      "message": {
+        "role": "assistant"
+      },
+      "toolResults": []
+    },
+    {
+      "type": "agent_end",
+      "messages": [],
+      "willRetry": true
+    },
+    {
+      "type": "auto_retry_start",
+      "attempt": 1,
+      "maxAttempts": 3,
+      "delayMs": 2000,
+      "errorMessage": "peon API error (503): {\"message\":\"Provider returned HTTP 503. Inspect provider health and retry the peon prompt.\"}"
+    },
+    {
+      "type": "entry_appended",
+      "entry": {
+        "type": "context_edit",
+        "id": "069e6054",
+        "parentId": "812c2d9c",
+        "timestamp": "2026-12-27T01:53:42.907Z",
+        "targetId": "812c2d9c",
+        "replacement": null
+      }
+    },
+    {
+      "type": "agent_start"
+    },
+    {
+      "type": "turn_start"
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "final finding",
+            "textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+          }
+        ],
+        "api": "openai-responses",
+        "provider": "peon",
+        "model": "gpt-6.2-sol",
+        "usage": {
+          "input": 15,
+          "output": 7,
+          "cacheRead": 5,
+          "cacheWrite": 0,
+          "reasoning": 0,
+          "totalTokens": 27,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "timestamp": 1798336424917,
+        "responseId": "resp_3",
+        "rawStopReason": "completed",
+        "durationMs": 3,
+        "thinkingLevel": "high"
+      }
+    },
+    {
+      "type": "auto_retry_end",
+      "success": true,
+      "attempt": 1
+    },
+    {
+      "type": "turn_end",
+      "message": {
+        "role": "assistant"
+      },
+      "toolResults": []
+    },
+    {
+      "type": "agent_end",
+      "messages": [],
+      "willRetry": false
+    },
+    {
+      "type": "agent_settled",
+      "aborted": false
+    }
+  ],
+  "recoveredAfterCutStream": [
+    {
+      "type": "session",
+      "version": 3,
+      "id": "01a2b534-64d2-7736-ab9b-17bee3049328",
+      "timestamp": "2026-12-27T01:53:59.506Z",
+      "cwd": "/work"
+    },
+    {
+      "type": "agent_start"
+    },
+    {
+      "type": "turn_start"
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Inspect the file and report."
+          }
+        ],
+        "timestamp": 1798336439559
+      }
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "final finding"
+          }
+        ],
+        "api": "openai-responses",
+        "provider": "peon",
+        "model": "gpt-6.2-sol",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1798336439571,
+        "responseId": "resp_1",
+        "errorMessage": "terminated: other side closed (UND_ERR_SOCKET)",
+        "durationMs": 127,
+        "thinkingLevel": "high"
+      }
+    },
+    {
+      "type": "turn_end",
+      "message": {
+        "role": "assistant"
+      },
+      "toolResults": []
+    },
+    {
+      "type": "agent_end",
+      "messages": [],
+      "willRetry": true
+    },
+    {
+      "type": "auto_retry_start",
+      "attempt": 1,
+      "maxAttempts": 3,
+      "delayMs": 2000,
+      "errorMessage": "terminated: other side closed (UND_ERR_SOCKET)"
+    },
+    {
+      "type": "entry_appended",
+      "entry": {
+        "type": "context_edit",
+        "id": "27b7a08a",
+        "parentId": "4a9ddf9b",
+        "timestamp": "2026-12-27T01:53:59.702Z",
+        "targetId": "4a9ddf9b",
+        "replacement": null
+      }
+    },
+    {
+      "type": "agent_start"
+    },
+    {
+      "type": "turn_start"
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "final finding",
+            "textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+          }
+        ],
+        "api": "openai-responses",
+        "provider": "peon",
+        "model": "gpt-6.2-sol",
+        "usage": {
+          "input": 15,
+          "output": 7,
+          "cacheRead": 5,
+          "cacheWrite": 0,
+          "reasoning": 0,
+          "totalTokens": 27,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "timestamp": 1798336441711,
+        "responseId": "resp_2",
+        "rawStopReason": "completed",
+        "durationMs": 6,
+        "thinkingLevel": "high"
+      }
+    },
+    {
+      "type": "auto_retry_end",
+      "success": true,
+      "attempt": 1
+    },
+    {
+      "type": "turn_end",
+      "message": {
+        "role": "assistant"
+      },
+      "toolResults": []
+    },
+    {
+      "type": "agent_end",
+      "messages": [],
+      "willRetry": false
+    },
+    {
+      "type": "agent_settled",
+      "aborted": false
+    }
+  ],
+  "everyAttemptFailed": [
+    {
+      "type": "session",
+      "version": 3,
+      "id": "01a2b534-2cb1-72fb-8602-b15681b27f7e",
+      "timestamp": "2026-12-27T01:53:45.138Z",
+      "cwd": "/work"
+    },
+    {
+      "type": "agent_start"
+    },
+    {
+      "type": "turn_start"
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Inspect the file and report."
+          }
+        ],
+        "timestamp": 1798336425182
+      }
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-responses",
+        "provider": "peon",
+        "model": "gpt-6.2-sol",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1798336425193,
+        "errorMessage": "peon API error (503): {\"message\":\"Provider returned HTTP 503. Inspect provider health and retry the peon prompt.\"}",
+        "durationMs": 23,
+        "thinkingLevel": "high"
+      }
+    },
+    {
+      "type": "turn_end",
+      "message": {
+        "role": "assistant"
+      },
+      "toolResults": []
+    },
+    {
+      "type": "agent_end",
+      "messages": [],
+      "willRetry": true
+    },
+    {
+      "type": "auto_retry_start",
+      "attempt": 1,
+      "maxAttempts": 3,
+      "delayMs": 2000,
+      "errorMessage": "peon API error (503): {\"message\":\"Provider returned HTTP 503. Inspect provider health and retry the peon prompt.\"}"
+    },
+    {
+      "type": "entry_appended",
+      "entry": {
+        "type": "context_edit",
+        "id": "f631ba07",
+        "parentId": "c5c173ea",
+        "timestamp": "2026-12-27T01:53:45.219Z",
+        "targetId": "c5c173ea",
+        "replacement": null
+      }
+    },
+    {
+      "type": "agent_start"
+    },
+    {
+      "type": "turn_start"
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-responses",
+        "provider": "peon",
+        "model": "gpt-6.2-sol",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1798336427228,
+        "errorMessage": "peon API error (503): {\"message\":\"Provider returned HTTP 503. Inspect provider health and retry the peon prompt.\"}",
+        "durationMs": 4,
+        "thinkingLevel": "high"
+      }
+    },
+    {
+      "type": "turn_end",
+      "message": {
+        "role": "assistant"
+      },
+      "toolResults": []
+    },
+    {
+      "type": "agent_end",
+      "messages": [],
+      "willRetry": true
+    },
+    {
+      "type": "auto_retry_start",
+      "attempt": 2,
+      "maxAttempts": 3,
+      "delayMs": 4000,
+      "errorMessage": "peon API error (503): {\"message\":\"Provider returned HTTP 503. Inspect provider health and retry the peon prompt.\"}"
+    },
+    {
+      "type": "entry_appended",
+      "entry": {
+        "type": "context_edit",
+        "id": "64ef87bd",
+        "parentId": "02dbb378",
+        "timestamp": "2026-12-27T01:53:47.233Z",
+        "targetId": "02dbb378",
+        "replacement": null
+      }
+    },
+    {
+      "type": "agent_start"
+    },
+    {
+      "type": "turn_start"
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-responses",
+        "provider": "peon",
+        "model": "gpt-6.2-sol",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1798336431239,
+        "errorMessage": "peon API error (503): {\"message\":\"Provider returned HTTP 503. Inspect provider health and retry the peon prompt.\"}",
+        "durationMs": 3,
+        "thinkingLevel": "high"
+      }
+    },
+    {
+      "type": "turn_end",
+      "message": {
+        "role": "assistant"
+      },
+      "toolResults": []
+    },
+    {
+      "type": "agent_end",
+      "messages": [],
+      "willRetry": true
+    },
+    {
+      "type": "auto_retry_start",
+      "attempt": 3,
+      "maxAttempts": 3,
+      "delayMs": 8000,
+      "errorMessage": "peon API error (503): {\"message\":\"Provider returned HTTP 503. Inspect provider health and retry the peon prompt.\"}"
+    },
+    {
+      "type": "entry_appended",
+      "entry": {
+        "type": "context_edit",
+        "id": "4e2fc3eb",
+        "parentId": "f8db8a31",
+        "timestamp": "2026-12-27T01:53:51.242Z",
+        "targetId": "f8db8a31",
+        "replacement": null
+      }
+    },
+    {
+      "type": "agent_start"
+    },
+    {
+      "type": "turn_start"
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-responses",
+        "provider": "peon",
+        "model": "gpt-6.2-sol",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1798336439268,
+        "errorMessage": "peon API error (503): {\"message\":\"Provider returned HTTP 503. Inspect provider health and retry the peon prompt.\"}",
+        "durationMs": 4,
+        "thinkingLevel": "high"
+      }
+    },
+    {
+      "type": "turn_end",
+      "message": {
+        "role": "assistant"
+      },
+      "toolResults": []
+    },
+    {
+      "type": "agent_end",
+      "messages": [],
+      "willRetry": false
+    },
+    {
+      "type": "auto_retry_end",
+      "success": false,
+      "attempt": 3,
+      "finalError": "peon API error (503): {\"message\":\"Provider returned HTTP 503. Inspect provider health and retry the peon prompt.\"}"
+    },
+    {
+      "type": "agent_settled",
+      "aborted": false
+    }
+  ]
+}

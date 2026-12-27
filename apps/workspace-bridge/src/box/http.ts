@@ -1,6 +1,6 @@
 import { defineContract } from "@mischief/capability/contract";
 import { implement } from "@mischief/capability/implement";
-import { PeonTailQuery } from "@mischief/core";
+import { PeonBundle, PeonBundleRefused, PeonTailQuery } from "@mischief/core";
 import { authorized } from "@mischief/model-bridge/auth";
 import { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
 import { Effect, Layer, Schema } from "effect";
@@ -100,21 +100,11 @@ const readBundleBox = implement(
   defineContract("readBundleBox", {
     annotations: { idempotent: true, readOnly: true },
     description: "Read the fixed packet bundle from a stopped box",
-    failure: BridgeFailure,
+    failure: Schema.Union([BridgeFailure, PeonBundleRefused]),
     input: Schema.Struct({ peonId: PeonId }),
-    output: Schema.Unknown,
+    output: PeonBundle,
   }),
-  ({ peonId }) =>
-    Boxes.use(({ readBundle }) =>
-      readBundle === undefined
-        ? Effect.fail(
-            refusal(
-              "This box service does not support readPeonBundle. Restart it with the matching Mischief release, then retry.",
-              409
-            )
-          )
-        : readBundle(peonId)
-    )
+  ({ peonId }) => Boxes.use(({ readBundle }) => readBundle(peonId))
 );
 
 const tailBox = implement(
@@ -199,7 +189,7 @@ const route = (key: Redacted.Redacted, signedLink: boolean) =>
 
     if (match?.id === undefined) {
       return yield* refusal(
-        "Unknown box route. Use POST /v1/boxes, GET or DELETE /v1/boxes/{id}, or POST /v1/boxes/{id}/{prompt,suspend,resume,hibernate,clone,export,tail}.",
+        "Unknown box route. Use POST /v1/boxes, GET /v1/boxes/{id}/bundle, GET or DELETE /v1/boxes/{id}, or POST /v1/boxes/{id}/{prompt,suspend,resume,hibernate,clone,export,tail}.",
         404
       );
     }
@@ -267,6 +257,13 @@ const route = (key: Redacted.Redacted, signedLink: boolean) =>
     );
   }).pipe(
     Effect.catchTags({
+      PeonBundleRefused: (failure) =>
+        Effect.succeed(
+          HttpServerResponse.jsonUnsafe(
+            { error: { code: failure.code, size: failure.size } },
+            { status: failure.status }
+          )
+        ),
       BridgeFailure: (failure) =>
         Effect.succeed(
           signedLink &&

@@ -20,7 +20,7 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { boxLinkReady } from "./box-link.js";
-import { fetchPeonBundle } from "./peon-bundle.js";
+import { bundleRefusal, fetchPeonBundle } from "./peon-bundle.js";
 import { freshPeonId as freshId, hashPeonText } from "./peon-crypto.js";
 import { peonGranted } from "./peon-grants.js";
 import { assertPeonSpawnable } from "./peon-host.js";
@@ -222,27 +222,30 @@ export const peonServices = (env: Env, owner: string): Peons["Service"] => {
     hibernatePeon: (input) => command("hibernate", input),
     readPeonBundle: ({ peonId }) =>
       Effect.gen(function* readBundle() {
-        const entry = yield* entryFor(peonId);
+        const peon = yield* owned(peonId);
 
-        if (!["idle", "suspended", "hibernated"].includes(entry.state)) {
-          return yield* new PeonRefused({
-            reason: `Peon ${peonId} is ${entry.state}; readPeonBundle only works for idle, suspended or hibernated boxes. Wait for the prompt to finish, then retry.`,
-          });
-        }
-
-        // oxlint-disable-next-line typescript/no-unsafe-assignment -- The bundle fetch decodes the response against PeonBundle before returning.
-        const bundle = yield* fetchPeonBundle(env, { peonId }).pipe(
-          Effect.mapError(
-            () =>
-              new PeonRefused({
-                reason:
-                  "Box manager could not return packet.bundle. Check the Worker and box service versions, then retry readPeonBundle.",
-              })
-          )
+        const context = yield* peonRpc(
+          async () => await peon.watchContext(owner)
         );
 
-        // oxlint-disable-next-line typescript/no-unsafe-return -- The bundle fetch decodes the response against PeonBundle before returning.
-        return bundle;
+        const state = context?.state;
+
+        if (state === "running") {
+          return yield* bundleRefusal("BundleBoxRunning", 409);
+        }
+
+        if (state === "hibernated") {
+          return yield* bundleRefusal("BundleBoxHibernated", 409);
+        }
+
+        if (
+          context?.pending !== false ||
+          (state !== "idle" && state !== "suspended")
+        ) {
+          return yield* bundleRefusal("BundleBoxUnavailable", 409);
+        }
+
+        return yield* fetchPeonBundle(env, { peonId });
       }),
     inspectPeon: ({ peonId }) =>
       Effect.gen(function* inspect() {

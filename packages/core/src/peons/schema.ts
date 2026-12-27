@@ -258,6 +258,18 @@ export const PeonReport = Schema.Struct({
   usage: PeonUsage,
 });
 
+export const PeonBundleRefusalCode = Schema.Literals([
+  "BundleBoxMissing",
+  "BundleBoxRunning",
+  "BundleBoxUnavailable",
+  "BundleMissing",
+  "BundleUnsafe",
+  "BundleNotRegular",
+  "BundleTooLarge",
+  "BundleChanged",
+  "BundleBoxHibernated",
+]);
+
 export class PeonRefused extends Schema.TaggedError<PeonRefused>()(
   "PeonRefused",
   {
@@ -272,6 +284,8 @@ export class PeonRefused extends Schema.TaggedError<PeonRefused>()(
     ),
     httpStatus: Schema.optionalKey(Schema.Int),
     managerCode: Schema.optionalKey(PeonBoxRefusalCode),
+    bundleCode: Schema.optionalKey(PeonBundleRefusalCode),
+    bundleSize: Schema.optionalKey(Schema.Finite),
     boxState: Schema.optionalKey(PeonState),
   }
 ) {

@@ -8,7 +8,12 @@ import {
 } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { toHttpApi } from "@mischief/capability/http-api";
-import { fullPeonTemplate } from "@mischief/core";
+import {
+  fullPeonTemplate,
+  PeonBundle,
+  PeonRefused,
+  PeonReport,
+} from "@mischief/core";
 import { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
 import { base64url, Claims, unbase64url } from "@rat-king/mailbox-client/auth";
 import {
@@ -51,6 +56,12 @@ import type {
 } from "../../worker/src/peon-state.js";
 import { fetchPeonTail } from "../../worker/src/peon-tail.js";
 import { SignedTail, signedTailPeon } from "../../worker/src/signed-tail.js";
+import {
+  freshCaller,
+  post as postPeon,
+  prepare,
+  start as startWorkerd,
+} from "../../worker/test/workerd.js";
 import { archiveDiskLayer } from "../src/box/archive-disk.js";
 import { agentDirs, isArchivePath, sha256 } from "../src/box/archive-source.js";
 import {
@@ -3952,6 +3963,154 @@ const liveBoxTest = Layer.mergeAll(
     Layer.provideMerge(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))
   ),
   FetchHttpClient.layer
+);
+
+it.live(
+  "readPeonBundle carries exactly 5 MiB through workerd and signed ingress without changing bedtime",
+  () =>
+    Effect.gen(function* bundleRoundTrip() {
+      const fixture = yield* harness;
+      const fs = yield* FileSystem.FileSystem;
+      const manager = yield* boxServer(fixture, fixture.runner, true);
+
+      const { boot, control } = yield* linkFixture(
+        manager,
+        `${fixture.root}/link.sqlite`
+      );
+
+      const other = yield* freshCaller("another-owner");
+      const inspector = yield* freshCaller("inspector");
+      const ungranted = yield* freshCaller("ungranted");
+
+      const world = yield* prepare(
+        200,
+        [other, inspector, ungranted],
+        undefined,
+        {
+          signedBox: {
+            port: yield* boot,
+            url: control.link.url,
+            signer: control.link.signer,
+            reader: other.did,
+          },
+          peonReaders: [inspector.did],
+        }
+      );
+
+      yield* startWorkerd(world);
+      const peonId = "bundle-test";
+
+      const spawn = yield* postPeon(world, "spawnPeon", {
+        peonId,
+        template: "full",
+        overrides: { workspace: fixture.template.workspace },
+      });
+
+      expect(spawn.status, JSON.stringify(spawn.body)).toBe(200);
+      const read = () => postPeon(world, "readPeonBundle", { peonId });
+
+      for (const caller of [ungranted, inspector]) {
+        expect(
+          (yield* postPeon(world, "readPeonBundle", { peonId }, caller)).status
+        ).toBe(403);
+      }
+
+      const foreign = yield* postPeon(
+        world,
+        "readPeonBundle",
+        { peonId },
+        other
+      );
+
+      expect(
+        (yield* Schema.decodeUnknownEffect(PeonRefused)(foreign.body)).reason
+      ).toContain("foreign");
+      expect(
+        (yield* postPeon(world, "readPeonBundle", { peonId: "../bad" })).status
+      ).toBe(400);
+      const packet = `${fixture.config.root}/${peonId}/home/packet.bundle`;
+      const metadata = `${fixture.config.metadata}/${peonId}/box.json`;
+
+      const report = () =>
+        postPeon(world, "inspectPeon", { peonId }).pipe(
+          Effect.flatMap(({ body }) =>
+            Schema.decodeUnknownEffect(PeonReport)(body)
+          )
+        );
+
+      const original = yield* fs.readFileString(metadata);
+      const contents = "0123456789abcdef".repeat(327_680);
+      yield* fs.writeFileString(packet, contents);
+      const before = yield* report();
+
+      const begin = yield* Clock.currentTimeMillis;
+      const result = yield* read();
+      const elapsed = (yield* Clock.currentTimeMillis) - begin;
+      yield* Effect.log(`5 MiB signed bundle round trip: ${elapsed} ms`);
+      expect(
+        result.status,
+        result.status === 200 ? "" : JSON.stringify(result.body)
+      ).toBe(200);
+
+      const receipt = yield* Schema.decodeUnknownEffect(PeonBundle)(
+        result.body
+      );
+
+      expect(receipt.size).toBe(contents.length);
+      expect(receipt.sha256).toBe(sha256(contents));
+      expect(Buffer.from(receipt.bytes, "base64").toString() === contents).toBe(
+        true
+      );
+      expect(yield* fs.readFileString(metadata)).toBe(original);
+      expect(yield* report()).toMatchObject({
+        state: before.state,
+        updatedAt: before.updatedAt,
+        pending: null,
+      });
+
+      const failure = () =>
+        read().pipe(
+          Effect.flatMap(({ body }) =>
+            Schema.decodeUnknownEffect(PeonRefused)(body)
+          )
+        );
+
+      yield* fs.writeFileString(packet, `${contents}!`);
+      const oversized = yield* failure();
+      expect(oversized.reason).toContain("5242881 bytes");
+      expect(oversized.bundleSize).toBe(5_242_881);
+      yield* fs.remove(packet);
+      expect((yield* failure()).bundleCode).toBe("BundleMissing");
+
+      const stored = yield* Schema.decodeEffect(
+        Schema.fromJsonString(Metadata)
+      )(original);
+
+      for (const state of ["running", "hibernated"] as const) {
+        const changed = JSON.stringify({ ...stored, state });
+        yield* fs.writeFileString(metadata, changed);
+        expect((yield* failure()).bundleCode).toBe(
+          state === "running" ? "BundleBoxRunning" : "BundleBoxHibernated"
+        );
+        expect(yield* fs.readFileString(metadata)).toBe(changed);
+      }
+
+      yield* fs.writeFileString(metadata, original);
+      yield* fs.writeFileString(packet, "done");
+      expect((yield* postPeon(world, "suspendPeon", { peonId })).status).toBe(
+        200
+      );
+      const suspended = yield* fs.readFileString(metadata);
+      expect((yield* read()).body).toEqual({
+        bytes: "ZG9uZQ==",
+        sha256: sha256("done"),
+        size: 4,
+      });
+      expect(yield* fs.readFileString(metadata)).toBe(suspended);
+      yield* fs.remove(metadata);
+      expect((yield* failure()).bundleCode).toBe("BundleBoxMissing");
+    }).pipe(Effect.provide(liveBoxTest), Effect.scoped),
+  30_000
 );
 
 it.effect(

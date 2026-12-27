@@ -14,6 +14,7 @@ import type {
   PeonBoxOperation,
 } from "../src/peon-box.js";
 import { peonBox, requireSuccess } from "../src/peon-box.js";
+import { fetchPeonBundle } from "../src/peon-bundle.js";
 import { hashPeonText } from "../src/peon-crypto.js";
 import { peonHost } from "../src/peon-host.js";
 import type { PeonHostOptions } from "../src/peon-host.js";
@@ -1345,6 +1346,105 @@ it.effect(
         .idle("alarm")
         .pipe(Effect.provideService(FetchHttpClient.Fetch, fetchBox));
       expect(fetchBox).toHaveBeenCalledTimes(2);
+    })
+);
+
+it.effect.each(["signed", "local"] as const)(
+  "bundle reads preserve coded refusals and distinguish old %s managers",
+  (mode) =>
+    Effect.gen(function* bundleErrors() {
+      const link = yield* signedBox;
+
+      const env = {
+        MISCHIEF_BOX_LINK: mode,
+        MISCHIEF_BOX_LINK_SIGNER: link.signer,
+        MISCHIEF_BOX_URL: link.url,
+        MISCHIEF_BOX_KEY: "fixture",
+      };
+
+      const fetchBox = vi.fn<typeof fetch>();
+
+      const fail = () =>
+        fetchPeonBundle(env, { peonId: "example-peon" }).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, fetchBox),
+          Effect.flip
+        );
+
+      for (const [code, status, reason] of [
+        ["BundleMissing", 404, "No packet.bundle"],
+        ["BundleBoxMissing", 404, "does not exist"],
+        ["BundleUnsafe", 503, "safely"],
+        ["BundleNotRegular", 409, "not a regular file"],
+        ["BundleTooLarge", 413, "7340032 bytes"],
+        ["BundleChanged", 409, "changed"],
+        ["BundleBoxRunning", 409, "running prompt"],
+        ["BundleBoxHibernated", 409, "resumePeon"],
+        ["BundleBoxUnavailable", 409, "busy"],
+      ] as const) {
+        fetchBox.mockResolvedValueOnce(
+          Response.json(
+            {
+              error: {
+                code,
+                message: "untrusted",
+                size: code === "BundleTooLarge" ? 7_340_032 : undefined,
+              },
+            },
+            { status, headers: { "x-mischief-box-manager-response": "true" } }
+          )
+        );
+        const result = yield* fail();
+        expect(result.bundleCode).toBe(code);
+        expect(result.reason).toContain(reason);
+        expect(result.reason).not.toContain("untrusted");
+      }
+
+      fetchBox.mockResolvedValueOnce(
+        new Response("not found", {
+          status: 404,
+          headers: { "x-mischief-box-link-refusal": "route" },
+        })
+      );
+      expect((yield* fail()).reason).toContain("Restart");
+    })
+);
+
+it.live(
+  "a lost signed bundle response retries the same operation with a fresh signature",
+  () =>
+    Effect.gen(function* bundleRetry() {
+      const link = yield* signedBox;
+
+      const env = {
+        MISCHIEF_BOX_LINK: "signed",
+        MISCHIEF_BOX_LINK_SIGNER: link.signer,
+        MISCHIEF_BOX_URL: link.url,
+      };
+
+      const receipt = { size: 1, bytes: "YQ==", sha256: "a".repeat(64) };
+
+      const fetchBox = vi
+        .fn<typeof fetch>()
+        .mockRejectedValueOnce(new TypeError("dropped"))
+        .mockResolvedValueOnce(Response.json(receipt));
+
+      const result = yield* fetchPeonBundle(env, {
+        peonId: "example-peon",
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchBox));
+
+      expect(result).toEqual(receipt);
+
+      const headers = fetchBox.mock.calls.map(
+        ([url, init]) => new Request(url, init).headers
+      );
+
+      const operations = headers.map((h) => h.get("x-mischief-box-operation"));
+      expect(operations).toHaveLength(2);
+      expect(operations[0]).toBeTruthy();
+      expect(operations[0]).toBe(operations[1]);
+      expect(headers[0]?.get("authorization")).not.toBe(
+        headers[1]?.get("authorization")
+      );
     })
 );
 

@@ -58196,6 +58196,17 @@ var PeonReport = Schema5.Struct({
   resolvedTemplate: PeonTemplate,
   usage: PeonUsage
 });
+var PeonBundleRefusalCode = Schema5.Literals([
+  "BundleBoxMissing",
+  "BundleBoxRunning",
+  "BundleBoxUnavailable",
+  "BundleMissing",
+  "BundleUnsafe",
+  "BundleNotRegular",
+  "BundleTooLarge",
+  "BundleChanged",
+  "BundleBoxHibernated"
+]);
 var PeonRefused = class extends Schema5.TaggedError()("PeonRefused", {
   reason: Schema5.String,
   retryAt: Schema5.optionalKey(Schema5.Finite),
@@ -58206,6 +58217,8 @@ var PeonRefused = class extends Schema5.TaggedError()("PeonRefused", {
   ])),
   httpStatus: Schema5.optionalKey(Schema5.Int),
   managerCode: Schema5.optionalKey(PeonBoxRefusalCode),
+  bundleCode: Schema5.optionalKey(PeonBundleRefusalCode),
+  bundleSize: Schema5.optionalKey(Schema5.Finite),
   boxState: Schema5.optionalKey(PeonState)
 }) {
   get message() {
@@ -59002,6 +59015,13 @@ var watchCapabilityNames = new Set(watchCapabilities.map(({ contract }) => contr
 
 // ../../packages/core/dist/peons/bundle.js
 import { Schema as Schema12 } from "effect";
+var PeonBundleRefused = class extends Schema12.TaggedError()("PeonBundleRefused", {
+  code: PeonBundleRefusalCode,
+  message: Schema12.String,
+  size: Schema12.optionalKey(Schema12.Finite),
+  status: Schema12.Literals([404, 409, 413, 503])
+}) {
+};
 var PeonBundle = Schema12.Struct({
   bytes: Schema12.String,
   sha256: Schema12.String.check(Schema12.isPattern(/^[0-9a-f]{64}$/u)),
@@ -94826,7 +94846,7 @@ var watchUnavailable = () => watchRefusal(
 );
 
 // src/worker-handler.ts
-import { Effect as Effect109, Layer as Layer43, Option as Option89, Result as Result17, Schema as Schema163 } from "effect";
+import { Effect as Effect109, Layer as Layer43, Option as Option90, Result as Result17, Schema as Schema163 } from "effect";
 
 // src/desk-waker-http.ts
 import { Effect as Effect97, Layer as Layer36, Option as Option78, Schema as Schema146 } from "effect";
@@ -96118,10 +96138,42 @@ import { HttpRouter as HttpRouter5, HttpServer as HttpServer5 } from "effect/htt
 import { HttpApiBuilder as HttpApiBuilder6 } from "effect/http-api";
 
 // src/peon-bundle.ts
-import { Duration as Duration7, Effect as Effect104, Predicate as Predicate16, Schedule as Schedule7, Schema as Schema156 } from "effect";
+import { Duration as Duration7, Effect as Effect104, Option as Option86, Schedule as Schedule7, Schema as Schema156 } from "effect";
 import { FetchHttpClient as FetchHttpClient6, HttpClient as HttpClient6, HttpClientResponse as HttpClientResponse2 } from "effect/http";
 var unavailable3 = () => new PeonRefused({
   reason: "Box manager could not return packet.bundle. Check that the Worker and box service both support readPeonBundle, then retry."
+});
+var bundleFailure = Schema156.fromJsonString(
+  Schema156.Struct({
+    error: Schema156.Struct({
+      code: PeonBundleRefusalCode,
+      size: Schema156.optionalKey(Schema156.Finite)
+    })
+  })
+);
+var bundleRefusal = (code, httpStatus, size) => {
+  const reasons = {
+    BundleBoxMissing: "The box does not exist on this manager. Call listPeons and check the box host.",
+    BundleBoxUnavailable: "The box is busy or unavailable. Call inspectPeon and retry readPeonBundle when idle or suspended.",
+    BundleBoxRunning: "A running prompt may still be writing packet.bundle. Retry readPeonBundle after it finishes.",
+    BundleBoxHibernated: "Reading a hibernated box would unpack its full home. Call resumePeon first, then retry readPeonBundle.",
+    BundleMissing: "No packet.bundle exists. Write /home/peon/packet.bundle and retry readPeonBundle.",
+    BundleUnsafe: "The box home or packet.bundle cannot be opened safely. Check permissions and remove symlinks before retrying readPeonBundle.",
+    BundleChanged: "packet.bundle changed during the read. Wait for writes to finish and retry readPeonBundle.",
+    BundleNotRegular: "packet.bundle is not a regular file. Replace it with a regular file and retry readPeonBundle.",
+    BundleTooLarge: `packet.bundle ${size === void 0 ? "" : `is ${size} bytes and `}exceeds 5242880 bytes. Reduce it and retry readPeonBundle.`
+  };
+  const details = { bundleCode: code, httpStatus, reason: reasons[code] };
+  return new PeonRefused(
+    size === void 0 ? details : { ...details, bundleSize: size }
+  );
+};
+var refusalFromResponse = (response) => Option86.match(Schema156.decodeOption(bundleFailure)(response.text), {
+  onNone: () => response.status === 404 ? new PeonRefused({
+    httpStatus: 404,
+    reason: "The box service returned an uncoded bundle refusal. Restart it with the matching Mischief release, then retry readPeonBundle."
+  }) : unavailable3(),
+  onSome: ({ error: { code, size } }) => bundleRefusal(code, response.status, size)
 });
 var disconnected2 = () => boxLinkFault("lost", {
   reason: "The box link dropped before packet.bundle was acknowledged. Retry readPeonBundle with the same peonId."
@@ -96141,30 +96193,29 @@ var fetchPeonBundle = (env, { peonId }) => {
       }),
       Effect104.mapError(transportFailure)
     );
-    if (response.status === 404) {
-      return yield* new PeonRefused({
-        reason: "The box service does not support readPeonBundle yet. Restart the box service with the matching Mischief release, then retry.",
-        httpStatus: 409
-      });
-    }
-    if (link.mode === "signed") {
+    if (link.mode === "signed" && response.status !== 404) {
       const failure6 = linkFailure(
         response.status,
         response.headers,
         `Signed box bundle returned HTTP ${response.status}. Check the link and retry readPeonBundle.`
       );
       if (failure6 !== null) {
-        return yield* Effect104.fail(failure6);
+        return yield* failure6;
       }
+    }
+    if (response.status >= 400) {
+      return yield* refusalFromResponse({
+        status: response.status,
+        text: yield* response.text.pipe(Effect104.mapError(transportFailure))
+      });
     }
     const ok = yield* HttpClientResponse2.filterStatusOk(response).pipe(
       Effect104.mapError(unavailable3)
     );
     const text = yield* ok.text.pipe(Effect104.mapError(transportFailure));
-    const decoded = yield* Schema156.decodeEffect(
-      Schema156.fromJsonString(PeonBundle)
-    )(text).pipe(Effect104.mapError(() => unavailable3()));
-    return decoded;
+    return yield* Schema156.decodeEffect(Schema156.fromJsonString(PeonBundle))(
+      text
+    ).pipe(Effect104.mapError(unavailable3));
   });
   return (link.mode === "signed" ? freshPeonId.pipe(
     Effect104.flatMap(
@@ -96179,7 +96230,7 @@ var fetchPeonBundle = (env, { peonId }) => {
               ({ duration }) => Effect104.succeed(Duration7.min(duration, Duration7.seconds(20)))
             )
           ),
-          while: (failure6) => Predicate16.isTagged(failure6, "PeonRefused") && isBoxLinkFault(failure6) && failure6.linkFailure === "lost"
+          while: (failure6) => isBoxLinkFault(failure6) && failure6.linkFailure === "lost"
         }),
         Effect104.timeoutOrElse({
           duration: "6 minutes",
@@ -96187,7 +96238,7 @@ var fetchPeonBundle = (env, { peonId }) => {
         })
       )
     )
-  ) : read6().pipe(Effect104.mapError(unavailable3))).pipe(Effect104.provide(FetchHttpClient6.layer));
+  ) : read6()).pipe(Effect104.provide(FetchHttpClient6.layer));
 };
 
 // src/peon-http.ts
@@ -96318,20 +96369,21 @@ var peonServices = (env, owner) => {
     }),
     hibernatePeon: (input) => command("hibernate", input),
     readPeonBundle: ({ peonId }) => Effect105.gen(function* readBundle() {
-      const entry3 = yield* entryFor(peonId);
-      if (!["idle", "suspended", "hibernated"].includes(entry3.state)) {
-        return yield* new PeonRefused({
-          reason: `Peon ${peonId} is ${entry3.state}; readPeonBundle only works for idle, suspended or hibernated boxes. Wait for the prompt to finish, then retry.`
-        });
-      }
-      const bundle = yield* fetchPeonBundle(env, { peonId }).pipe(
-        Effect105.mapError(
-          () => new PeonRefused({
-            reason: "Box manager could not return packet.bundle. Check the Worker and box service versions, then retry readPeonBundle."
-          })
-        )
+      const peon = yield* owned(peonId);
+      const context = yield* peonRpc(
+        async () => await peon.watchContext(owner)
       );
-      return bundle;
+      const state3 = context?.state;
+      if (state3 === "running") {
+        return yield* bundleRefusal("BundleBoxRunning", 409);
+      }
+      if (state3 === "hibernated") {
+        return yield* bundleRefusal("BundleBoxHibernated", 409);
+      }
+      if (context?.pending !== false || state3 !== "idle" && state3 !== "suspended") {
+        return yield* bundleRefusal("BundleBoxUnavailable", 409);
+      }
+      return yield* fetchPeonBundle(env, { peonId });
     }),
     inspectPeon: ({ peonId }) => Effect105.gen(function* inspect() {
       const entry3 = yield* entryFor(peonId);
@@ -96456,10 +96508,10 @@ var servePeon = async (request2, env, owner, capability) => {
 };
 
 // src/reply-sender.ts
-import { DateTime as DateTime10, Effect as Effect106, Option as Option87, Schema as Schema159 } from "effect";
+import { DateTime as DateTime10, Effect as Effect106, Option as Option88, Schema as Schema159 } from "effect";
 
 // src/run-address.ts
-import { Option as Option86, Schema as Schema158 } from "effect";
+import { Option as Option87, Schema as Schema158 } from "effect";
 var decodeAddress = Schema158.decodeUnknownOption(
   Schema158.fromJsonString(
     Schema158.Struct({
@@ -96469,15 +96521,15 @@ var decodeAddress = Schema158.decodeUnknownOption(
   )
 );
 var runIdOf = (body) => decodeAddress(body).pipe(
-  Option86.flatMap(
-    ({ replyTo, runId: runId2 }) => Option86.orElse(
-      Option86.fromUndefinedOr(runId2),
-      () => Option86.fromUndefinedOr(
+  Option87.flatMap(
+    ({ replyTo, runId: runId2 }) => Option87.orElse(
+      Option87.fromUndefinedOr(runId2),
+      () => Option87.fromUndefinedOr(
         replyTo?.includes("/") === true ? replyTo.split("/")[0] : void 0
       )
     )
   ),
-  Option86.filter((runId2) => runId2 !== "")
+  Option87.filter((runId2) => runId2 !== "")
 );
 var NO_RUN_ID = "this request names no run. Every run capability takes a JSON body with runId. deliverReply can find its run from replyTo only when replyTo is <runId>/<step>#<visit>; a Rat King message id (an ask sent as real mail, like 3mxoabjvtfwka) has no run in it, so add the run's runId (inspectRun shows the ask under awaiting). Add runId to the body and send it again; GET /openapi.json lists every capability";
 
@@ -96490,13 +96542,13 @@ var decodeLine2 = Schema159.decodeUnknownOption(
     })
   )
 );
-var ownName = (did2) => Option87.map(
-  Option87.orElse(nameFor(did2), () => fleetNameOf(did2)),
+var ownName = (did2) => Option88.map(
+  Option88.orElse(nameFor(did2), () => fleetNameOf(did2)),
   canonicalSender
 );
 var senderComparison = (did2, from4) => {
   const own = ownName(did2);
-  if (Option87.isNone(own)) {
+  if (Option88.isNone(own)) {
     return "no-fleet-name";
   }
   if (from4 === void 0) {
@@ -96516,7 +96568,7 @@ var reasonFor = (comparison, who, from4) => {
   }
   return `this reply says it is from ${from4}, but the authenticated caller is ${who}. Over the Worker a caller can answer only as itself. ${from4} answers by mailing Mischief's Postbox, or by calling deliverReply itself with from set to ${from4}. Nothing changed.`;
 };
-var comparisonOf = (did2, line) => Option87.match(line, {
+var comparisonOf = (did2, line) => Option88.match(line, {
   onNone: () => "undecodable",
   onSome: ({ from: from4 }) => senderComparison(did2, from4)
 });
@@ -96524,14 +96576,14 @@ var replySenderRefusal = (did2, body) => {
   const line = decodeLine2(body);
   const comparison = comparisonOf(did2, line);
   if (comparison === "match") {
-    return Option87.none();
+    return Option88.none();
   }
-  const { from: from4, replyTo = "" } = Option87.getOrElse(line, () => ({
+  const { from: from4, replyTo = "" } = Option88.getOrElse(line, () => ({
     from: void 0,
     replyTo: ""
   }));
-  const who = Option87.getOrElse(ownName(did2), () => did2);
-  return Option87.some(
+  const who = Option88.getOrElse(ownName(did2), () => did2);
+  return Option88.some(
     new ReplyRefused({
       reason: reasonFor(comparison, who, from4),
       replyTo
@@ -96541,17 +96593,17 @@ var replySenderRefusal = (did2, body) => {
 var replyRefusedResponse = (refusal3) => Response.json(Schema159.encodeSync(ReplyRefused)(refusal3), { status: 422 });
 var bodyRefusal = (capability, iss, body, env) => {
   if (capability === "submitPlan" || capability === "createSchedule") {
-    return Option87.map(
-      Option87.fromUndefinedOr(
+    return Option88.map(
+      Option88.fromUndefinedOr(
         submitMailReachReason(iss, body, env.MISCHIEF_MAIL_REACH)
       ),
       (reason) => Response.json({ error: reason }, { status: 403 })
     );
   }
   if (capability === "deliverReply") {
-    return Option87.map(replySenderRefusal(iss, body), replyRefusedResponse);
+    return Option88.map(replySenderRefusal(iss, body), replyRefusedResponse);
   }
-  return Option87.none();
+  return Option88.none();
 };
 var replyAuditLine = (entry3) => `deliverReply ${JSON.stringify({
   at: entry3.at,
@@ -96571,12 +96623,12 @@ var resultOf2 = async (response) => {
     return "accepted";
   }
   const tag = decodeTag(await response.clone().text());
-  return Option87.exists(tag, ({ _tag }) => _tag === "AlreadyJournaled") ? "already-journaled" : "refused";
+  return Option88.exists(tag, ({ _tag }) => _tag === "AlreadyJournaled") ? "already-journaled" : "refused";
 };
 var logReply = Effect106.fn("reply.audit")(function* logReply2(entry3) {
   const now = yield* DateTime10.now;
   const line = decodeLine2(entry3.body);
-  const from4 = Option87.getOrUndefined(line)?.from;
+  const from4 = Option88.getOrUndefined(line)?.from;
   yield* Effect106.logInfo(
     replyAuditLine({
       at: DateTime10.formatIso(now),
@@ -96585,7 +96637,7 @@ var logReply = Effect106.fn("reply.audit")(function* logReply2(entry3) {
       issuer: entry3.issuer,
       reason: entry3.reason,
       result: entry3.result,
-      runId: Option87.getOrUndefined(runIdOf(entry3.body))
+      runId: Option88.getOrUndefined(runIdOf(entry3.body))
     })
   );
 });
@@ -96599,7 +96651,7 @@ var auditPublicReply = async (capability, issuer, body, response, reason) => {
 };
 
 // src/schedule-address.ts
-import { Option as Option88, Schema as Schema160 } from "effect";
+import { Option as Option89, Schema as Schema160 } from "effect";
 var ScheduleCapability = Schema160.Literals([
   "createSchedule",
   "inspectSchedule",
@@ -96614,8 +96666,8 @@ var decodeAddress2 = Schema160.decodeUnknownOption(
   )
 );
 var scheduleIdOf = (body) => decodeAddress2(body).pipe(
-  Option88.flatMap(({ scheduleId: scheduleId2 }) => Option88.fromUndefinedOr(scheduleId2)),
-  Option88.filter((scheduleId2) => scheduleId2 !== "")
+  Option89.flatMap(({ scheduleId: scheduleId2 }) => Option89.fromUndefinedOr(scheduleId2)),
+  Option89.filter((scheduleId2) => scheduleId2 !== "")
 );
 var NO_SCHEDULE_ID = "this request names no schedule. createSchedule, inspectSchedule and completeSchedule each take a JSON body with scheduleId; add it and send the request again. GET /openapi.json lists every capability";
 
@@ -96882,7 +96934,7 @@ var fleetDenialMessage = (capability) => {
 };
 var fleetCapabilityRefusal = (env, name, capability) => {
   const grants = fleetGrants(env.MISCHIEF_FLEET_DEFAULTS, name);
-  if (Option89.isNone(grants)) {
+  if (Option90.isNone(grants)) {
     fleetDecision(name, "invalid defaults");
     return Response.json(
       {
@@ -96953,7 +97005,7 @@ var admitBody = async (request2, capability, issuer, fleetName) => {
   const body = await readFleetBody(request2);
   if (body === null) {
     logBodyRefusal(
-      fleetName ?? Option89.getOrElse(callerName(issuer), () => issuer),
+      fleetName ?? Option90.getOrElse(callerName(issuer), () => issuer),
       capability,
       "FleetBodyTooLarge"
     );
@@ -97060,12 +97112,12 @@ var admit = async (request2, env, did2, callers, capability, background) => {
   }
   return await admitBody(request2, capability, issuer, fleetName);
 };
-var requestBodyRefusal = (capability, issuer, body, env, fleet) => fleet && fleetReachChecked(capability) ? Option89.map(
-  Option89.fromUndefinedOr(
+var requestBodyRefusal = (capability, issuer, body, env, fleet) => fleet && fleetReachChecked(capability) ? Option90.map(
+  Option90.fromUndefinedOr(
     submissionReachReason(issuer, body, env.MISCHIEF_MAIL_REACH, true)
   ),
   (reason) => Response.json({ error: reason }, { status: 403 })
-).pipe(Option89.orElse(() => fleetPlanRefusal(body))) : bodyRefusal(capability, issuer, body, env);
+).pipe(Option90.orElse(() => fleetPlanRefusal(body))) : bodyRefusal(capability, issuer, body, env);
 var VERSION_PATH = "/.well-known/rat-king/version";
 var isVersionRequest = (request2) => request2.method === "GET" && new URL(request2.url).pathname === VERSION_PATH;
 var privateEvidenceResponse = async (request2, env, did2, capability) => await serveFleetEvidence(request2, env, capability) ?? (lookupEvidenceConfigured(env) ? ordinaryAuthRequired(did2, capability) : null);
@@ -97082,7 +97134,7 @@ var respond = async (request2, env, background, onBody) => {
   const { pathname } = new URL(request2.url);
   const capability = pathname === openApi.path ? openApi.name : pathname.slice(1);
   const route2 = staticRoutes.get(capability);
-  if (env.MISCHIEF_DID === void 0 || env.MISCHIEF_DID === "" || Option89.isNone(callers)) {
+  if (env.MISCHIEF_DID === void 0 || env.MISCHIEF_DID === "" || Option90.isNone(callers)) {
     return Response.json({ error: NOT_CONFIGURED }, { status: 503 });
   }
   if (fleetEvidenceNames.has(capability)) {
@@ -97159,12 +97211,12 @@ var respond = async (request2, env, background, onBody) => {
   const fleetMail = fleetName !== void 0;
   onBody({ body, capability, issuer }, fleetMail);
   const refusal3 = requestBodyRefusal(capability, issuer, body, env, fleetMail);
-  if (Option89.isSome(refusal3)) {
+  if (Option90.isSome(refusal3)) {
     return await auditPublicReply(capability, issuer, body, refusal3.value);
   }
   if (route2 === "schedule") {
     const scheduleId2 = scheduleIdOf(body);
-    if (Option89.isNone(scheduleId2)) {
+    if (Option90.isNone(scheduleId2)) {
       return Response.json({ error: NO_SCHEDULE_ID }, { status: 400 });
     }
     const name = `${issuer}/${scheduleId2.value}`;
@@ -97183,7 +97235,7 @@ var respond = async (request2, env, background, onBody) => {
     );
   }
   const runId2 = runIdOf(body);
-  if (Option89.isNone(runId2)) {
+  if (Option90.isNone(runId2)) {
     return await auditPublicReply(
       capability,
       issuer,

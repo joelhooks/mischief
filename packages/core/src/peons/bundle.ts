@@ -1,7 +1,19 @@
 import { defineContract } from "@mischief/capability/contract";
 import { Schema } from "effect";
 
-import { PeonId, PeonRefused } from "./schema.js";
+import { PeonBundleRefusalCode, PeonId, PeonRefused } from "./schema.js";
+
+export { PeonBundleRefusalCode } from "./schema.js";
+
+export class PeonBundleRefused extends Schema.TaggedError<PeonBundleRefused>()(
+  "PeonBundleRefused",
+  {
+    code: PeonBundleRefusalCode,
+    message: Schema.String,
+    size: Schema.optionalKey(Schema.Finite),
+    status: Schema.Literals([404, 409, 413, 503]),
+  }
+) {}
 
 export const PeonBundle = Schema.Struct({
   bytes: Schema.String,

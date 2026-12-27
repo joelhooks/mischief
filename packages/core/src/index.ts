@@ -79,7 +79,11 @@ export {
 
 export { Peons, peonCapabilities } from "./peons/capabilities.js";
 
-export { PeonBundle } from "./peons/bundle.js";
+export {
+  PeonBundle,
+  PeonBundleRefusalCode,
+  PeonBundleRefused,
+} from "./peons/bundle.js";
 
 export type { PeonBundleValue } from "./peons/bundle.js";
 

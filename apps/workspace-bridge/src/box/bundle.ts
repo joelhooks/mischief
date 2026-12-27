@@ -3,14 +3,15 @@ import { createHash } from "node:crypto";
 // @effect-diagnostics asyncFunction:off -- Node file descriptors are the safe primitive for untrusted box files.
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Descriptor-relative reads need Node's O_NOFOLLOW and O_NONBLOCK flags for untrusted box files.
 import { constants } from "node:fs";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- The bundle stat must retain nanosecond precision for replacement detection.
+import type { BigIntStats } from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- The bundle must be opened relative to a pinned home directory descriptor.
 import { open } from "node:fs/promises";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- The pinned descriptors are typed from Node's file handle API.
 import type { FileHandle } from "node:fs/promises";
 
+import { PeonBundleRefused } from "@mischief/core";
 import { Effect, Option, Schema } from "effect";
-
-import { refusal } from "../protocol.js";
 
 export const packetBundleLimit = 5 * 1024 * 1024;
 
@@ -18,14 +19,18 @@ const IoError = Schema.Struct({ code: Schema.String });
 
 const ioFailure = (error: Option.Option<typeof IoError.Type>) =>
   Option.exists(error, ({ code }) => code === "ENOENT")
-    ? refusal(
-        "No packet.bundle exists for this box. Finish the job and leave /home/peon/packet.bundle, then retry readPeonBundle.",
-        404
-      )
-    : refusal(
-        "Packet bundle could not be read safely. Inspect the box and retry readPeonBundle.",
-        503
-      );
+    ? new PeonBundleRefused({
+        code: "BundleMissing",
+        message:
+          "No packet.bundle exists for this box. Finish the job and leave /home/peon/packet.bundle, then retry readPeonBundle.",
+        status: 404,
+      })
+    : new PeonBundleRefused({
+        code: "BundleUnsafe",
+        message:
+          "Packet bundle could not be read safely. Inspect the box and retry readPeonBundle.",
+        status: 503,
+      });
 
 const io = <A>(operation: () => Promise<A>) =>
   Effect.tryPromise({
@@ -61,41 +66,44 @@ const readAt = (
     async () => await packet.read({ buffer, offset, length, position: offset })
   );
 
-const sameFile = (
-  before: NonNullable<Awaited<ReturnType<FileHandle["stat"]>>>,
-  after: NonNullable<Awaited<ReturnType<FileHandle["stat"]>>>
-) =>
+const sameFile = (before: BigIntStats, after: BigIntStats) =>
   before.dev === after.dev &&
   before.ino === after.ino &&
   before.size === after.size &&
-  String(before.mtimeMs) === String(after.mtimeMs) &&
-  String(before.ctimeMs) === String(after.ctimeMs);
+  before.mtimeNs === after.mtimeNs &&
+  before.ctimeNs === after.ctimeNs;
 
-export const readPacketBundleFromHome = (homePath: string) =>
-  Effect.gen(function* readBundle() {
-    const home = yield* opened(homePath, directoryFlags);
-    const packet = yield* opened(anchoredAt(home, "packet.bundle"), fileFlags);
-    const before = yield* io(async () => await packet.stat({ bigint: true }));
-
-    if (before === undefined) {
-      return yield* refusal(
-        "packet.bundle could not be inspected safely. Retry readPeonBundle.",
-        503
-      );
-    }
+export const readPacketDescriptor = (packet: FileHandle) =>
+  Effect.gen(function* readDescriptor() {
+    const before = yield* io<BigIntStats>(
+      async () => await packet.stat({ bigint: true })
+    );
 
     if (!before.isFile()) {
-      return yield* refusal(
-        "packet.bundle is not a regular file. Replace it with a regular file, then retry readPeonBundle.",
-        409
-      );
+      return yield* new PeonBundleRefused({
+        code: "BundleNotRegular",
+        message:
+          "packet.bundle is not a regular file. Replace it with a regular file, then retry readPeonBundle.",
+        status: 409,
+      });
+    }
+
+    if (before.nlink !== 1n) {
+      return yield* new PeonBundleRefused({
+        code: "BundleUnsafe",
+        message:
+          "packet.bundle must have a single link. Write a new copy and retry readPeonBundle.",
+        status: 409,
+      });
     }
 
     if (before.size > BigInt(packetBundleLimit)) {
-      return yield* refusal(
-        `packet.bundle is ${before.size.toString()} bytes, over the 5242880-byte limit. Reduce it and retry readPeonBundle.`,
-        413
-      );
+      return yield* new PeonBundleRefused({
+        code: "BundleTooLarge",
+        message: `packet.bundle is ${before.size.toString()} bytes, over the 5242880-byte limit. Reduce it and retry readPeonBundle.`,
+        size: Number(before.size),
+        status: 413,
+      });
     }
 
     const size = Number(before.size);
@@ -106,22 +114,27 @@ export const readPacketBundleFromHome = (homePath: string) =>
       const result = yield* readAt(packet, bytes, offset, size - offset);
 
       if (result.bytesRead === 0) {
-        return yield* refusal(
-          "packet.bundle changed during the read. Retry readPeonBundle.",
-          409
-        );
+        return yield* new PeonBundleRefused({
+          code: "BundleChanged",
+          message:
+            "packet.bundle changed during the read. Retry readPeonBundle.",
+          status: 409,
+        });
       }
 
       offset += result.bytesRead;
     }
 
-    const after = yield* io(async () => await packet.stat({ bigint: true }));
+    const after = yield* io<BigIntStats>(
+      async () => await packet.stat({ bigint: true })
+    );
 
-    if (after === undefined || !sameFile(before, after)) {
-      return yield* refusal(
-        "packet.bundle changed during the read. Retry readPeonBundle.",
-        409
-      );
+    if (!sameFile(before, after)) {
+      return yield* new PeonBundleRefused({
+        code: "BundleChanged",
+        message: "packet.bundle changed during the read. Retry readPeonBundle.",
+        status: 409,
+      });
     }
 
     return {
@@ -129,6 +142,14 @@ export const readPacketBundleFromHome = (homePath: string) =>
       size,
       sha256: createHash("sha256").update(bytes).digest("hex"),
     } as const;
+  });
+
+const readPacketBundleFromHome = (homePath: string) =>
+  Effect.gen(function* readFromHome() {
+    const home = yield* opened(homePath, directoryFlags);
+    const packet = yield* opened(anchoredAt(home, "packet.bundle"), fileFlags);
+
+    return yield* readPacketDescriptor(packet);
   }).pipe(Effect.scoped);
 
 export const readPacketBundle = (boxDirectory: string) =>

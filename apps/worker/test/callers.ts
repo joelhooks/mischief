@@ -11,7 +11,7 @@ export const AUDIENCE = `${MISCHIEF_DID}#mischief`;
 export interface Caller {
   readonly did: string;
   readonly document: (typeof StaticCallerDocuments.Type)[number];
-  readonly key: CryptoKey;
+  readonly key: Awaited<ReturnType<typeof crypto.subtle.importKey>>;
 }
 
 export interface ClaimsChange {

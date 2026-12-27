@@ -117,6 +117,8 @@ it.effect(
           ),
         ownerAt: () =>
           Effect.die("Unexpected owner lookup in the lifecycle route test"),
+        readBundle: () =>
+          Effect.die("Unexpected bundle read in the lifecycle route test"),
         tail: () =>
           Effect.die("Unexpected tail call in the lifecycle route test"),
       });

@@ -108,16 +108,16 @@ const routeOf = (method: string, target: string): Route | undefined => {
     return method === "DELETE" ? { kind: "act", scope: "control" } : undefined;
   }
 
-  if (method !== "POST" && !(action === "bundle" && method === "GET")) {
+  if (action === "bundle") {
+    return method === "GET" ? { kind: "bundle", scope: "control" } : undefined;
+  }
+
+  if (method !== "POST") {
     return undefined;
   }
 
   if (action === "tail") {
     return { kind: "tail", scope: "control" };
-  }
-
-  if (action === "bundle" && method === "GET") {
-    return { kind: "bundle", scope: "control" };
   }
 
   return { kind: "act", scope: "control" };
@@ -131,7 +131,7 @@ const unverified = () =>
 
 const notAllowed = () =>
   refusal(
-    "This method and target are not declared on the box link. Use a box lifecycle, tail or model-spend route without query parameters.",
+    "This method and target are not declared on the box link. Use a box lifecycle, bundle, tail or model-spend route without query parameters.",
     404
   );
 
@@ -193,6 +193,7 @@ const bindsMutation = Effect.fn("BoxLink.bindsMutation")(
     id: string
   ) {
     switch (route.kind) {
+      case "bundle":
       case "inspect": {
         if (bytes.length !== 0) {
           return yield* invalidBody();
@@ -202,14 +203,6 @@ const bindsMutation = Effect.fn("BoxLink.bindsMutation")(
       }
 
       case "tail": {
-        return false;
-      }
-
-      case "bundle": {
-        if (bytes.length !== 0) {
-          return yield* invalidBody();
-        }
-
         return false;
       }
 

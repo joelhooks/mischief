@@ -95492,26 +95492,33 @@ var PEON_RUN_CAPABILITIES = [
   "readRun"
 ];
 var FleetCapability = Schema149.Literals(PEON_RUN_CAPABILITIES);
-var FleetDefaults = Schema149.fromJsonString(
+var fleetDefaults = (capability) => Schema149.fromJsonString(
   Schema149.Struct({
-    everyone: Schema149.Array(FleetCapability),
-    desks: Schema149.Array(FleetCapability)
+    everyone: Schema149.Array(capability),
+    desks: Schema149.Array(capability)
   })
 );
+var FleetDefaults = fleetDefaults(FleetCapability);
+var RuntimeFleetDefaults = fleetDefaults(Schema149.String);
+var isFleetCapability = Schema149.is(FleetCapability);
 var DEFAULT_FLEET_GRANTS = JSON.stringify({
   everyone: PEON_RUN_CAPABILITIES,
   desks: []
 });
 var DEFAULT_ADMISSION_RESERVED_NAMES = "claude-bridge-owner,cliproxy-owner,joel-iphone,mailbox,operator,pennywise-owner,rubicon-fitness-owner,servo,ship,switchboard,titan";
 var DESK2 = /^[a-z0-9-]+\/(?:[a-z0-9-]+-)?desk[0-9]*$/u;
-var fleetGrants = (config, name) => Schema149.decodeOption(FleetDefaults)(
+var fleetGrants = (config, name) => Schema149.decodeOption(RuntimeFleetDefaults)(
   config === void 0 || config === "" ? DEFAULT_FLEET_GRANTS : config,
   {
     onExcessProperty: "error"
   }
 ).pipe(
   Option80.map(
-    ({ everyone, desks }) => new Set(DESK2.test(name) ? [...everyone, ...desks] : everyone)
+    ({ everyone, desks }) => new Set(
+      (DESK2.test(name) ? [...everyone, ...desks] : everyone).filter(
+        isFleetCapability
+      )
+    )
   )
 );
 

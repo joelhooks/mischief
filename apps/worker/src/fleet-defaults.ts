@@ -9,12 +9,19 @@ const PEON_RUN_CAPABILITIES = [
 
 const FleetCapability = Schema.Literals(PEON_RUN_CAPABILITIES);
 
-export const FleetDefaults = Schema.fromJsonString(
-  Schema.Struct({
-    everyone: Schema.Array(FleetCapability),
-    desks: Schema.Array(FleetCapability),
-  })
-);
+const fleetDefaults = <Name extends string>(capability: Schema.Codec<Name>) =>
+  Schema.fromJsonString(
+    Schema.Struct({
+      everyone: Schema.Array(capability),
+      desks: Schema.Array(capability),
+    })
+  );
+
+export const FleetDefaults = fleetDefaults(FleetCapability);
+
+const RuntimeFleetDefaults = fleetDefaults(Schema.String);
+
+const isFleetCapability = Schema.is(FleetCapability);
 
 export const DEFAULT_FLEET_GRANTS = JSON.stringify({
   everyone: PEON_RUN_CAPABILITIES,
@@ -27,7 +34,7 @@ export const DEFAULT_ADMISSION_RESERVED_NAMES =
 const DESK = /^[a-z0-9-]+\/(?:[a-z0-9-]+-)?desk[0-9]*$/u;
 
 export const fleetGrants = (config: string | undefined, name: string) =>
-  Schema.decodeOption(FleetDefaults)(
+  Schema.decodeOption(RuntimeFleetDefaults)(
     config === undefined || config === "" ? DEFAULT_FLEET_GRANTS : config,
     {
       onExcessProperty: "error",
@@ -35,6 +42,10 @@ export const fleetGrants = (config: string | undefined, name: string) =>
   ).pipe(
     Option.map(
       ({ everyone, desks }) =>
-        new Set<string>(DESK.test(name) ? [...everyone, ...desks] : everyone)
+        new Set<string>(
+          (DESK.test(name) ? [...everyone, ...desks] : everyone).filter(
+            isFleetCapability
+          )
+        )
     )
   );

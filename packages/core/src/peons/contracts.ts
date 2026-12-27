@@ -2,6 +2,7 @@ import { defineContract } from "@mischief/capability/contract";
 import { Schema } from "effect";
 
 import { armWatchContract } from "../watches/capabilities.js";
+import { readPeonBundleContract } from "./bundle.js";
 import {
   PeonId,
   PeonIndexEntry,
@@ -15,6 +16,8 @@ import {
   ResumePeonRefusal,
 } from "./schema.js";
 import { tailPeonContract } from "./tail.js";
+
+export { readPeonBundleContract };
 
 const requestId = Schema.String.check(
   Schema.isMinLength(1),
@@ -168,6 +171,7 @@ export const peonContracts = [
   clonePeonContract,
   destroyPeonContract,
   inspectPeonContract,
+  readPeonBundleContract,
   tailPeonContract,
   listPeonTemplatesContract,
   savePeonTemplateContract,

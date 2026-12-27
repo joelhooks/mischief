@@ -32,7 +32,7 @@ const Grants = Schema.fromJsonString(
               Schema.String.check(
                 Schema.makeFilter((name) => peonCapabilityNames.has(name), {
                   message:
-                    "mischief.peonCapabilities must name supported Peon capabilities; use spawnPeon, promptPeon, suspendPeon, resumePeon, hibernatePeon, clonePeon, destroyPeon, inspectPeon, listPeonTemplates, savePeonTemplate or listPeons",
+                    "mischief.peonCapabilities must name supported Peon capabilities; use spawnPeon, promptPeon, suspendPeon, resumePeon, hibernatePeon, clonePeon, destroyPeon, inspectPeon, readPeonBundle, listPeonTemplates, savePeonTemplate or listPeons",
                 })
               )
             )

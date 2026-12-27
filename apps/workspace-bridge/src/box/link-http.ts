@@ -61,7 +61,7 @@ type Scope = (typeof Pin.Type)["scope"];
 
 type Route =
   | {
-      readonly kind: "create" | "inspect" | "tail" | "act";
+      readonly kind: "create" | "inspect" | "tail" | "bundle" | "act";
       readonly scope: "control";
     }
   | { readonly kind: "admit" | "record"; readonly scope: "spend" };
@@ -90,7 +90,7 @@ const routeOf = (method: string, target: string): Route | undefined => {
   }
 
   const match =
-    /^\/v1\/boxes\/(?<id>[a-z0-9][a-z0-9-]{0,39})(?:\/(?<action>prompt|suspend|resume|hibernate|clone|export|tail))?$/u.exec(
+    /^\/v1\/boxes\/(?<id>[a-z0-9][a-z0-9-]{0,39})(?:\/(?<action>prompt|suspend|resume|hibernate|clone|export|tail|bundle))?$/u.exec(
       path ?? ""
     )?.groups;
 
@@ -108,12 +108,16 @@ const routeOf = (method: string, target: string): Route | undefined => {
     return method === "DELETE" ? { kind: "act", scope: "control" } : undefined;
   }
 
-  if (method !== "POST") {
+  if (method !== "POST" && !(action === "bundle" && method === "GET")) {
     return undefined;
   }
 
   if (action === "tail") {
     return { kind: "tail", scope: "control" };
+  }
+
+  if (action === "bundle" && method === "GET") {
+    return { kind: "bundle", scope: "control" };
   }
 
   return { kind: "act", scope: "control" };
@@ -198,6 +202,14 @@ const bindsMutation = Effect.fn("BoxLink.bindsMutation")(
       }
 
       case "tail": {
+        return false;
+      }
+
+      case "bundle": {
+        if (bytes.length !== 0) {
+          return yield* invalidBody();
+        }
+
         return false;
       }
 

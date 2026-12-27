@@ -132,6 +132,46 @@ const textBinding = (name: string, value: string | undefined) =>
     ? ""
     : `(name = ${JSON.stringify(name)}, text = ${JSON.stringify(value)}),`;
 
+interface SignedBox {
+  readonly port: number;
+  readonly url: string;
+  readonly signer: string;
+  readonly reader: string;
+}
+
+const boxSettings = (boxPort: number | undefined, signedBox?: SignedBox) => {
+  if (boxPort === undefined && signedBox === undefined) {
+    return {
+      bindings: "",
+      namespaces: "",
+      ingress: "",
+      outbound: "",
+      readers: [],
+    };
+  }
+
+  return {
+    bindings: `(name = "PEON", durableObjectNamespace = "Peon"),
+    (name = "PEON_TEMPLATES", durableObjectNamespace = "PeonTemplates"),
+    (name = "MISCHIEF_PEON_BOXES", text = "on"),
+    ${textBinding("MISCHIEF_BOX_URL", signedBox?.url ?? "http://192.0.2.1")}
+    ${textBinding("MISCHIEF_BOX_LINK", signedBox === undefined ? undefined : "signed")}
+    ${textBinding("MISCHIEF_BOX_LINK_SIGNER", signedBox?.signer)}
+    (name = "MISCHIEF_BOX_KEY", text = "fake-box-key"),`,
+    namespaces:
+      '(className = "Peon", uniqueKey = "mischief-peon", enableSql = true), (className = "PeonTemplates", uniqueKey = "mischief-peon-templates", enableSql = true),',
+    ingress:
+      signedBox === undefined
+        ? ""
+        : `(name = "ingress", external = (address = "127.0.0.1:${signedBox.port}", http = ())),`,
+    outbound:
+      signedBox === undefined
+        ? 'globalOutbound = "box",'
+        : 'globalOutbound = "ingress",',
+    readers: signedBox === undefined ? [] : [signedBox.reader],
+  };
+};
+
 const configOf = (
   dir: string,
   port: number,
@@ -154,13 +194,15 @@ const configOf = (
   listedScan: string | undefined,
   listedScanUntil: string,
   evidenceBindings: string,
-  authBindings: string
+  authBindings: string,
+  box: ReturnType<typeof boxSettings>
 ) => `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
     (name = "main", worker = .worker),
     (name = "disk", disk = (path = "${dir}/do", writable = true)),
     ${boxPort === undefined ? "" : '(name = "box", worker = .boxWorker),'}
+    ${box.ingress}
     ${watchMail === undefined ? "" : `(name = "watch-mail", external = (address = "127.0.0.1:${watchMail.port}", http = ())),`}
   ],
   sockets = [(name = "http", address = "127.0.0.1:${port}", http = (), service = "main")${boxPort === undefined ? "" : `, (name = "box", address = "127.0.0.1:${boxPort}", http = (), service = "box")`}],
@@ -169,7 +211,7 @@ const worker :Workerd.Worker = (
   modules = [(name = "worker.js", esModule = embed "worker.js")],
   compatibilityDate = "2026-09-01",
   ${watchMail === undefined ? "" : 'globalOutbound = "watch-mail",'}
-  ${boxPort === undefined ? "" : 'globalOutbound = "box",'}
+  ${box.outbound}
   durableObjectNamespaces = [
     (className = "PlanRun", uniqueKey = "mischief-plan-run", enableSql = true),
     (className = "ServiceTokenLedger", uniqueKey = "mischief-service-tokens", enableSql = true),
@@ -180,7 +222,7 @@ const worker :Workerd.Worker = (
     ${fleetAdmission === undefined ? "" : '(className = "FleetDirectory", uniqueKey = "mischief-fleet-directory", enableSql = true),'}
 
     ${watchOwners === undefined ? "" : '(className = "WatchObject", uniqueKey = "mischief-watch", enableSql = true),'}
-    ${boxPort === undefined ? "" : '(className = "Peon", uniqueKey = "mischief-peon", enableSql = true), (className = "PeonTemplates", uniqueKey = "mischief-peon-templates", enableSql = true),'}
+    ${box.namespaces}
   ],
   durableObjectStorage = (localDisk = "disk"),
   bindings = [
@@ -201,17 +243,12 @@ const worker :Workerd.Worker = (
     ${textBinding("MISCHIEF_ADMISSION_RESERVED_NAMES", admissionReservedNames)}
     ${holdAlarmTo === undefined ? "" : `(name = "MISCHIEF_HOLD_ALARM_TO", text = ${JSON.stringify(holdAlarmTo)}),`}
     ${watchOwners === undefined ? "" : '(name = "WATCH", durableObjectNamespace = "WatchObject"), (name = "MISCHIEF_WATCH_HTTP_HOSTS", text = "checks.example.invalid"),'}
-    ${
-      boxPort === undefined
-        ? ""
-        : `(name = "PEON", durableObjectNamespace = "Peon"),
-    (name = "PEON_TEMPLATES", durableObjectNamespace = "PeonTemplates"),
-    (name = "MISCHIEF_PEON_BOXES", text = "on"),
-    (name = "MISCHIEF_BOX_URL", text = "http://192.0.2.1"),
-    (name = "MISCHIEF_BOX_KEY", text = "fake-box-key"),`
-    }
+    ${box.bindings}
     (name = "MISCHIEF_PEON_GRANTS", text = ${JSON.stringify(
       JSON.stringify({
+        ...Object.fromEntries(
+          box.readers.map((did) => [did, ["readPeonBundle"]])
+        ),
         ...Object.fromEntries(peonReaders.map((did) => [did, ["inspectPeon"]])),
         ...Object.fromEntries(
           peonCloners.map((did) => [did, ["spawnPeon", "clonePeon"]])
@@ -285,6 +322,7 @@ export const prepare = (
     readonly driverName?: string;
     readonly omitAuthBinding?: "did" | "callers";
     readonly peons?: boolean;
+    readonly signedBox?: SignedBox;
     readonly peonReaders?: readonly string[];
     readonly peonCloners?: readonly string[];
     readonly watchOwners?: readonly string[];
@@ -361,7 +399,8 @@ export const prepare = (
               : JSON.stringify(
                   [driver, ...others].map(({ document }) => document)
                 )
-          )
+          ),
+        boxSettings(boxPort, options.signedBox)
       ) + (boxPort === undefined ? "" : boxConfig)
     );
 

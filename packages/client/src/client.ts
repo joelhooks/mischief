@@ -17,6 +17,7 @@ import {
   clonePeonContract,
   destroyPeonContract,
   inspectPeonContract,
+  readPeonBundleContract,
   listPeonTemplatesContract,
   savePeonTemplateContract,
   listPeonsContract,
@@ -67,6 +68,7 @@ export interface MischiefClient {
   readonly clonePeon: Call<typeof clonePeonContract>;
   readonly destroyPeon: Call<typeof destroyPeonContract>;
   readonly inspectPeon: Call<typeof inspectPeonContract>;
+  readonly readPeonBundle: Call<typeof readPeonBundleContract>;
   readonly listPeonTemplates: Call<typeof listPeonTemplatesContract>;
   readonly savePeonTemplate: Call<typeof savePeonTemplateContract>;
   readonly listPeons: Call<typeof listPeonsContract>;
@@ -270,6 +272,7 @@ export const makeClient = Effect.fn("MischiefClient.make")(function* makeClient(
     destroyPeon: method(destroyPeonContract),
     hibernatePeon: method(hibernatePeonContract),
     inspectPeon: method(inspectPeonContract),
+    readPeonBundle: method(readPeonBundleContract),
     inspectRun: method(runCapabilities[1].contract),
     inspectSchedule: method(inspectScheduleContract),
     listPeonTemplates: method(listPeonTemplatesContract),

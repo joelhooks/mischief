@@ -61,7 +61,7 @@ type Scope = (typeof Pin.Type)["scope"];
 
 type Route =
   | {
-      readonly kind: "create" | "inspect" | "tail" | "act";
+      readonly kind: "create" | "inspect" | "tail" | "bundle" | "act";
       readonly scope: "control";
     }
   | { readonly kind: "admit" | "record"; readonly scope: "spend" };
@@ -90,7 +90,7 @@ const routeOf = (method: string, target: string): Route | undefined => {
   }
 
   const match =
-    /^\/v1\/boxes\/(?<id>[a-z0-9][a-z0-9-]{0,39})(?:\/(?<action>prompt|suspend|resume|hibernate|clone|export|tail))?$/u.exec(
+    /^\/v1\/boxes\/(?<id>[a-z0-9][a-z0-9-]{0,39})(?:\/(?<action>prompt|suspend|resume|hibernate|clone|export|tail|bundle))?$/u.exec(
       path ?? ""
     )?.groups;
 
@@ -106,6 +106,10 @@ const routeOf = (method: string, target: string): Route | undefined => {
     }
 
     return method === "DELETE" ? { kind: "act", scope: "control" } : undefined;
+  }
+
+  if (action === "bundle") {
+    return method === "GET" ? { kind: "bundle", scope: "control" } : undefined;
   }
 
   if (method !== "POST") {
@@ -127,7 +131,7 @@ const unverified = () =>
 
 const notAllowed = () =>
   refusal(
-    "This method and target are not declared on the box link. Use a box lifecycle, tail or model-spend route without query parameters.",
+    "This method and target are not declared on the box link. Use a box lifecycle, bundle, tail or model-spend route without query parameters.",
     404
   );
 
@@ -189,6 +193,7 @@ const bindsMutation = Effect.fn("BoxLink.bindsMutation")(
     id: string
   ) {
     switch (route.kind) {
+      case "bundle":
       case "inspect": {
         if (bytes.length !== 0) {
           return yield* invalidBody();

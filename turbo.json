@@ -33,6 +33,15 @@
       "outputs": [],
       "passThroughEnv": ["VITEST_MAX_WORKERS"]
     },
+    "@mischief/workspace-bridge#test": {
+      "dependsOn": ["build", "@mischief/worker#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/worker/test/{workerd,callers}.ts"
+      ],
+      "outputs": [],
+      "passThroughEnv": ["VITEST_MAX_WORKERS"]
+    },
     "@mischief/infra#test": {
       "dependsOn": ["build", "@mischief/worker#build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/research-egress/**"],

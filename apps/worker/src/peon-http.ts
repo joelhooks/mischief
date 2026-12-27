@@ -20,6 +20,7 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { boxLinkReady } from "./box-link.js";
+import { bundleRefusal, fetchPeonBundle } from "./peon-bundle.js";
 import { freshPeonId as freshId, hashPeonText } from "./peon-crypto.js";
 import { peonGranted } from "./peon-grants.js";
 import { assertPeonSpawnable } from "./peon-host.js";
@@ -219,6 +220,33 @@ export const peonServices = (env: Env, owner: string): Peons["Service"] => {
         return yield* command("destroy", input);
       }),
     hibernatePeon: (input) => command("hibernate", input),
+    readPeonBundle: ({ peonId }) =>
+      Effect.gen(function* readBundle() {
+        const peon = yield* owned(peonId);
+
+        const context = yield* peonRpc(
+          async () => await peon.watchContext(owner)
+        );
+
+        const state = context?.state;
+
+        if (state === "running") {
+          return yield* bundleRefusal("BundleBoxRunning", 409);
+        }
+
+        if (state === "hibernated") {
+          return yield* bundleRefusal("BundleBoxHibernated", 409);
+        }
+
+        if (
+          context?.pending !== false ||
+          (state !== "idle" && state !== "suspended")
+        ) {
+          return yield* bundleRefusal("BundleBoxUnavailable", 409);
+        }
+
+        return yield* fetchPeonBundle(env, { peonId });
+      }),
     inspectPeon: ({ peonId }) =>
       Effect.gen(function* inspect() {
         const entry = yield* entryFor(peonId);

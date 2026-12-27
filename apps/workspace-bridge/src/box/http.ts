@@ -1,6 +1,6 @@
 import { defineContract } from "@mischief/capability/contract";
 import { implement } from "@mischief/capability/implement";
-import { PeonTailQuery } from "@mischief/core";
+import { PeonBundle, PeonBundleRefused, PeonTailQuery } from "@mischief/core";
 import { authorized } from "@mischief/model-bridge/auth";
 import { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
 import { Effect, Layer, Schema } from "effect";
@@ -96,6 +96,17 @@ const invalidTailQuery = () =>
     "Invalid tail body. Supply only entries (1–200) and sinceId (a cursor from a previous tail response)."
   );
 
+const readBundleBox = implement(
+  defineContract("readBundleBox", {
+    annotations: { idempotent: true, readOnly: true },
+    description: "Read the fixed packet bundle from a stopped box",
+    failure: Schema.Union([BridgeFailure, PeonBundleRefused]),
+    input: Schema.Struct({ peonId: PeonId }),
+    output: PeonBundle,
+  }),
+  ({ peonId }) => Boxes.use(({ readBundle }) => readBundle(peonId))
+);
+
 const tailBox = implement(
   defineContract("tailBox", {
     annotations: { idempotent: true, readOnly: true },
@@ -172,13 +183,13 @@ const route = (key: Redacted.Redacted, signedLink: boolean) =>
     }
 
     const match =
-      /^\/v1\/boxes\/(?<id>[a-z0-9][a-z0-9-]{0,39})(?:\/(?<action>prompt|suspend|resume|hibernate|clone|export|tail))?$/u.exec(
+      /^\/v1\/boxes\/(?<id>[a-z0-9][a-z0-9-]{0,39})(?:\/(?<action>prompt|suspend|resume|hibernate|clone|export|tail|bundle))?$/u.exec(
         request.url
       )?.groups;
 
     if (match?.id === undefined) {
       return yield* refusal(
-        "Unknown box route. Use POST /v1/boxes, GET or DELETE /v1/boxes/{id}, or POST /v1/boxes/{id}/{prompt,suspend,resume,hibernate,clone,export,tail}.",
+        "Unknown box route. Use POST /v1/boxes, GET /v1/boxes/{id}/bundle, GET or DELETE /v1/boxes/{id}, or POST /v1/boxes/{id}/{prompt,suspend,resume,hibernate,clone,export,tail}.",
         404
       );
     }
@@ -193,6 +204,13 @@ const route = (key: Redacted.Redacted, signedLink: boolean) =>
       return yield* tailResponse(
         match.id,
         signedLink && request.headers["x-mischief-box-tail-resume"] === "true"
+      );
+    }
+
+    if (request.method === "GET" && match.action === "bundle") {
+      return HttpServerResponse.jsonUnsafe(
+        yield* readBundleBox.handler({ peonId: match.id }),
+        { headers: { "cache-control": "no-store" } }
       );
     }
 
@@ -239,6 +257,13 @@ const route = (key: Redacted.Redacted, signedLink: boolean) =>
     );
   }).pipe(
     Effect.catchTags({
+      PeonBundleRefused: (failure) =>
+        Effect.succeed(
+          HttpServerResponse.jsonUnsafe(
+            { error: { code: failure.code, size: failure.size } },
+            { status: failure.status }
+          )
+        ),
       BridgeFailure: (failure) =>
         Effect.succeed(
           signedLink &&

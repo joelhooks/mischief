@@ -1162,6 +1162,13 @@ it.live(
         requestId: "turn-eviction",
       });
 
+      const bundle = yield* post(world, "readPeonBundle", {
+        peonId: "worker-a",
+      });
+
+      expect(bundle.body).toMatchObject({ bundleCode: "BundleBoxRunning" });
+      expect((yield* report(world)).pending).toEqual(running.pending);
+
       const runningList = yield* post(world, "listPeons", { state: "running" });
       expect(runningList.body).toMatchObject({
         peons: [{ peonId: "worker-a", state: "running" }],

@@ -1,7 +1,11 @@
 import { hostname } from "node:os";
 
-import { PeonState } from "@mischief/core";
-import type { BoxTailResult, PeonTailQuery } from "@mischief/core";
+import { PeonState, PeonBundleRefused } from "@mischief/core";
+import type {
+  BoxTailResult,
+  PeonTailQuery,
+  PeonBundleValue,
+} from "@mischief/core";
 import { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
 import {
   Cause,
@@ -43,6 +47,7 @@ import { BoxNetworkStale } from "./box-network-stale.js";
 import { BoxNetworkUnavailable } from "./box-network-unavailable.js";
 import { rewriteBrowserProviders } from "./browser-provider.js";
 import { browserArgs } from "./browser.js";
+import { readPacketBundle } from "./bundle.js";
 import {
   BoxImages,
   DEFAULT_BROWSER_BUILD_ROOT,
@@ -293,11 +298,15 @@ export class Boxes extends Context.Service<
       typeof BoxTailResult.Type,
       BridgeFailure | BoxTailCursorStale
     >;
+    readonly readBundle: (
+      id: string
+    ) => Effect.Effect<PeonBundleValue, PeonBundleRefused>;
   }
 >()("@mischief/workspace-bridge/Boxes") {
   static readonly layer = (
     config: BoxConfig,
-    available: Effect.Effect<number, string> = availableBytes(config.mount)
+    available: Effect.Effect<number, string> = availableBytes(config.mount),
+    readBundleFile: typeof readPacketBundle = readPacketBundle
   ) =>
     Layer.effect(
       Boxes,
@@ -2772,6 +2781,82 @@ export class Boxes extends Context.Service<
           Effect.catchTag("PlatformError", hostFailure)
         );
 
+        const checkBundleState = (id: string, phase: "before" | "after") =>
+          Effect.gen(function* checkState() {
+            const box = yield* load(id);
+
+            if (box.peonId !== id || box.destroying !== undefined) {
+              return yield* refusal(
+                "Box metadata mismatches its id or destruction has started. Check the box record before retrying readPeonBundle.",
+                503
+              );
+            }
+
+            if (box.state === "running") {
+              return yield* new PeonBundleRefused({
+                code: "BundleBoxRunning",
+                message:
+                  "A prompt may still be writing packet.bundle. Retry readPeonBundle after it finishes.",
+                status: 409,
+              });
+            }
+
+            if (box.state === "idle" || box.state === "suspended") {
+              return yield* Effect.void;
+            }
+
+            if (box.state === "hibernated") {
+              return yield* new PeonBundleRefused({
+                code: "BundleBoxHibernated",
+                message:
+                  "The box is hibernated and reading its bundle would unpack the full home. Resume it first, then retry readPeonBundle.",
+                status: 409,
+              });
+            }
+
+            return yield* refusal(
+              `Box ${id} is ${box.state}; readPeonBundle only works for idle or suspended boxes.`,
+              409
+            );
+          }).pipe(
+            Effect.catchTag("PlatformError", hostFailure),
+            Effect.catchTag("BridgeFailure", (failure) =>
+              Effect.gen(function* bundleFailure() {
+                const missing =
+                  failure.status === 404 &&
+                  phase === "before" &&
+                  !(yield* Ref.get(locks)).has(id);
+
+                return yield* new PeonBundleRefused({
+                  code: missing ? "BundleBoxMissing" : "BundleBoxUnavailable",
+                  message: missing
+                    ? failure.message
+                    : "Box is unavailable or changing. Call inspectPeon and retry readPeonBundle when idle or suspended.",
+                  status: missing ? 404 : 409,
+                });
+              })
+            )
+          );
+
+        const readBundle = Effect.fn("Boxes.readBundle")(function* readBundle(
+          id: string
+        ) {
+          if (!Schema.is(PeonId)(id)) {
+            return yield* new PeonBundleRefused({
+              code: "BundleBoxUnavailable",
+              message:
+                "Invalid peonId. Call listPeons and retry readPeonBundle with an existing id.",
+              status: 409,
+            });
+          }
+
+          yield* checkBundleState(id, "before");
+          const result = yield* Effect.result(readBundleFile(base(id)));
+          yield* checkBundleState(id, "after");
+
+          return yield* Effect.fromResult(result);
+        });
+
         const orphans = yield* findOrphans();
 
         yield* Ref.update(
@@ -2788,7 +2873,7 @@ export class Boxes extends Context.Service<
           { concurrency: REPAIRS_AT_ONCE, discard: true }
         ).pipe(Effect.forkScoped);
 
-        return Boxes.of({ act, create, inspect, ownerAt, tail });
+        return Boxes.of({ act, create, inspect, ownerAt, readBundle, tail });
       }).pipe(Effect.catchTag("PlatformError", hostFailure))
     );
 }

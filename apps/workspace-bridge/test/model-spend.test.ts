@@ -115,6 +115,7 @@ for (const surface of ["full", "restricted"] as const) {
             act: () => Effect.die("Unexpected lifecycle action"),
             create: () => Effect.die("Unexpected box creation"),
             inspect: () => Effect.die("Unexpected box inspection"),
+            readBundle: () => Effect.die("Unexpected bundle read"),
             tail: () => Effect.die("Unexpected session tail"),
             ownerAt: Effect.fnUntraced(function* ownerAt(peer) {
               const peonId = yield* liveBoxId(inventory, peer);

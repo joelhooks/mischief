@@ -7,6 +7,7 @@ import {
   destroyPeonContract,
   hibernatePeonContract,
   inspectPeonContract,
+  readPeonBundleContract,
   listPeonsContract,
   listPeonTemplatesContract,
   promptPeonContract,
@@ -38,6 +39,7 @@ export class Peons extends Context.Service<
     readonly clonePeon: Operation<typeof clonePeonContract>;
     readonly destroyPeon: Operation<typeof destroyPeonContract>;
     readonly inspectPeon: Operation<typeof inspectPeonContract>;
+    readonly readPeonBundle: Operation<typeof readPeonBundleContract>;
     readonly tailPeon: (
       input: typeof tailPeonContract.input.Type
     ) => Effect.Effect<
@@ -82,6 +84,10 @@ export const inspectPeon = implement(inspectPeonContract, (input) =>
   Peons.use((peons) => peons.inspectPeon(input))
 );
 
+export const readPeonBundle = implement(readPeonBundleContract, (input) =>
+  Peons.use((peons) => peons.readPeonBundle(input))
+);
+
 export const tailPeon = implement(tailPeonContract, (input) =>
   Peons.use((peons) => peons.tailPeon(input))
 );
@@ -107,6 +113,7 @@ export const peonCapabilities = [
   clonePeon,
   destroyPeon,
   inspectPeon,
+  readPeonBundle,
   tailPeon,
   listPeonTemplates,
   savePeonTemplate,

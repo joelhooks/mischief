@@ -69,6 +69,7 @@ export {
   clonePeonContract,
   destroyPeonContract,
   inspectPeonContract,
+  readPeonBundleContract,
   listPeonTemplatesContract,
   savePeonTemplateContract,
   listPeonsContract,
@@ -77,6 +78,14 @@ export {
 } from "./peons/contracts.js";
 
 export { Peons, peonCapabilities } from "./peons/capabilities.js";
+
+export {
+  PeonBundle,
+  PeonBundleRefusalCode,
+  PeonBundleRefused,
+} from "./peons/bundle.js";
+
+export type { PeonBundleValue } from "./peons/bundle.js";
 
 export {
   armWatchContract,

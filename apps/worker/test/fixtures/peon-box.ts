@@ -309,6 +309,10 @@ export class FakeBox extends DurableObject {
         return missingRejectedBox();
       }
 
+      if (path === "/v1/boxes/slow-to-measure") {
+        await Effect.runPromise(Effect.sleep("1 second"));
+      }
+
       const state = (await this.ctx.storage.get(`${path}/state`)) ?? "idle";
 
       if (path === "/v1/boxes/alarm-stale-browser") {

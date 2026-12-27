@@ -940,6 +940,56 @@ it.live(
 );
 
 it.live(
+  "a box that callers inspect without a pause around its bedtime still goes to sleep",
+  () =>
+    Effect.gen(function* inspectedAtBedtime() {
+      const world = yield* prepare(60_000, [], undefined, { peons: true });
+      const logs: string[] = [];
+      yield* start(world, logs);
+      const peonId = "slow-to-measure";
+
+      const spawn = yield* post(world, "spawnPeon", {
+        peonId,
+        template: "full",
+        overrides: { workspace, suspendAfter: 1500 },
+      });
+
+      expect(spawn.status).toBe(200);
+
+      const inspect = post(world, "inspectPeon", { peonId }).pipe(
+        Effect.flatMap(({ body }) =>
+          Schema.decodeUnknownEffect(PeonReport)(body)
+        )
+      );
+
+      yield* Effect.replicateEffect(Effect.forever(inspect), 4, {
+        concurrency: "unbounded",
+        discard: true,
+      }).pipe(Effect.forkScoped);
+
+      yield* readCalls(world).pipe(
+        Effect.filterOrFail(
+          (calls) => calls.some(({ path }) => path.endsWith("/suspend")),
+          () => "the box is still awake"
+        ),
+        Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 140 })
+      );
+
+      const asleep = yield* inspect.pipe(
+        Effect.filterOrFail(
+          ({ pending, state }) => pending === null && state === "suspended",
+          () => "the suspend is not recorded"
+        ),
+        Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 50 })
+      );
+
+      expect(asleep.fault).toBeNull();
+      expect(logs.join("")).not.toContain("already handling a call");
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000
+);
+
+it.live(
   "other pending operations tell a conflicting prompt what must finish",
   () =>
     Effect.gen(function* pendingConflicts() {

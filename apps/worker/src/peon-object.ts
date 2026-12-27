@@ -2,11 +2,12 @@
 import type { PeonIndexEntry, PeonReport, PeonTemplate } from "@mischief/core";
 import { PeonRefused } from "@mischief/core";
 import { DurableObject } from "cloudflare:workers";
-import { Effect, Option, Schema, Semaphore } from "effect";
+import { Effect, Option, Schema } from "effect";
 
 import { boxLink, boxLinkReady } from "./box-link.js";
 import { peonBox } from "./peon-box.js";
 import { peonHost } from "./peon-host.js";
+import { peonLock } from "./peon-lock.js";
 import { PEON_REGISTRY, PeonRequestReceipt, PeonStored } from "./peon-state.js";
 import type { PeonPending } from "./peon-state.js";
 import { safeLastTurn } from "./peon-tail.js";
@@ -39,7 +40,11 @@ const events = {
 
 export class Peon extends DurableObject<Env> {
   private readonly host;
-  private readonly lock = Semaphore.makeUnsafe(1);
+  private readonly lock = peonLock((at) =>
+    Effect.promise(async () => {
+      await this.ctx.storage.setAlarm(at);
+    })
+  );
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -150,7 +155,7 @@ export class Peon extends DurableObject<Env> {
     });
   }
 
-  private async run<A>(effect: Effect.Effect<A, PeonRefused>, prompt = false) {
+  private requireBoxLink() {
     if (!boxLinkReady(this.env, false)) {
       throw new PeonRefused({
         reason:
@@ -159,10 +164,14 @@ export class Peon extends DurableObject<Env> {
             : "Peon boxes are off or unwired; starting one would bypass host authorization. Ask the desk to set MISCHIEF_PEON_BOXES=on, MISCHIEF_BOX_URL and MISCHIEF_BOX_KEY, then retry spawnPeon.",
       });
     }
+  }
+
+  private async run<A>(effect: Effect.Effect<A, PeonRefused>, prompt = false) {
+    this.requireBoxLink();
 
     return await Effect.runPromise(
       this.lock
-        .withPermitsIfAvailable(1)(effect)
+        .whenFree(effect)
         .pipe(
           Effect.flatMap((value) =>
             Option.isSome(value)
@@ -230,7 +239,7 @@ export class Peon extends DurableObject<Env> {
     return await Effect.runPromise(
       this.env.MISCHIEF_PEON_BOXES === "on"
         ? this.lock
-            .withPermitsIfAvailable(1)(this.host.inspect)
+            .measureWhenFree(this.host.inspect)
             .pipe(
               Effect.flatMap((result) =>
                 Option.isSome(result)
@@ -274,6 +283,7 @@ export class Peon extends DurableObject<Env> {
       return;
     }
 
-    await this.run(this.host.idle("alarm"));
+    this.requireBoxLink();
+    await Effect.runPromise(this.lock.alarm(this.host.idle("alarm")));
   }
 }

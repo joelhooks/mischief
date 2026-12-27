@@ -37,6 +37,7 @@ import {
   preserveSpendCap,
   preserveSpendFailure,
   proxyFailureResponse,
+  refuseRedirect,
   socketPeer,
 } from "./model-spend.js";
 import type { ModelSpend } from "./model-spend.js";
@@ -48,6 +49,7 @@ import {
 } from "./protocol.js";
 import type { ProxyHealth } from "./protocol.js";
 import { proxyHealthRoute } from "./proxy-health.js";
+import { isRedirect, withoutRedirects } from "./redirects.js";
 import { collectBytes } from "./runner.js";
 
 const Input = Schema.Struct({
@@ -97,7 +99,7 @@ export class FullProxy extends Context.Service<
     Layer.effect(
       FullProxy,
       Effect.gen(function* makeFullProxy() {
-        const client = yield* HttpClient.HttpClient;
+        const client = withoutRedirects(yield* HttpClient.HttpClient);
         const random = yield* SecureRandom.SecureRandom;
         const count = yield* Ref.make(0);
 
@@ -285,7 +287,8 @@ export class FullProxy extends Context.Service<
               )
             );
 
-          const upstreamFailed = response.status >= 500;
+          const redirected = isRedirect(response.status);
+          const upstreamFailed = redirected || response.status >= 500;
 
           if (upstreamFailed) {
             yield* reportFailure({ upstreamStatus: response.status });
@@ -305,6 +308,10 @@ export class FullProxy extends Context.Service<
             stream,
             route === "/v1/messages"
           );
+
+          if (redirected) {
+            return yield* refuseRedirect(response.status, accounted);
+          }
 
           if (response.status >= 400) {
             yield* collectBytes(accounted, 64 * 1024).pipe(

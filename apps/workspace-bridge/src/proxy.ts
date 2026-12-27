@@ -38,6 +38,7 @@ import {
   preserveSpendCap,
   preserveSpendFailure,
   proxyFailureResponse,
+  refuseRedirect,
   socketPeer,
 } from "./model-spend.js";
 import type { ModelSpend } from "./model-spend.js";
@@ -49,6 +50,7 @@ import {
 } from "./protocol.js";
 import type { ProxyHealth } from "./protocol.js";
 import { proxyHealthRoute } from "./proxy-health.js";
+import { isRedirect, withoutRedirects } from "./redirects.js";
 import { collectBytes } from "./runner.js";
 
 const MessageBody = ModelBodySchema;
@@ -412,7 +414,13 @@ export class Proxy extends Context.Service<
     Layer.effect(
       Proxy,
       Effect.gen(function* makeProxy() {
-        const client = yield* HttpClient.HttpClient;
+        const client = withoutRedirects(yield* HttpClient.HttpClient);
+
+        const messagesTransport =
+          messagesClient === undefined
+            ? client
+            : withoutRedirects(messagesClient);
+
         const count = yield* Ref.make(0);
 
         const health = yield* configuredModels(
@@ -521,9 +529,9 @@ export class Proxy extends Context.Service<
               outboundWire
             );
 
-            const send = (
-              messages ? (messagesClient ?? client) : client
-            ).execute(measuredRequest(outbound, meter));
+            const send = (messages ? messagesTransport : client).execute(
+              measuredRequest(outbound, meter)
+            );
 
             const response = yield* (
               messages
@@ -572,6 +580,10 @@ export class Proxy extends Context.Service<
               response.stream,
               messages
             );
+
+            if (isRedirect(response.status)) {
+              return yield* refuseRedirect(response.status, accounted);
+            }
 
             if (response.status < 400) {
               return withMessagesHeaders(

@@ -768,6 +768,90 @@ it.live(
   30_000
 );
 
+it.live.each([
+  {
+    everyone: ["inspectRun", "deliverReply"],
+    desks: [],
+    workerStatus: admittedProbeStatus,
+    deskStatus: admittedProbeStatus,
+  },
+  {
+    everyone: ["deliverReply"],
+    desks: ["inspectRun", "futureRoute"],
+    workerStatus: 403,
+    deskStatus: admittedProbeStatus,
+  },
+  {
+    everyone: ["futureRoute"],
+    desks: ["deliverReply"],
+    workerStatus: 403,
+    deskStatus: 403,
+  },
+  {
+    everyone: ["inspectRun"],
+    desks: ["futureRoute"],
+    workerStatus: admittedProbeStatus,
+    deskStatus: admittedProbeStatus,
+  },
+  { everyone: [], desks: [], workerStatus: 403, deskStatus: 403 },
+])(
+  "directory grants honor only supported names in everyone=$everyone and desks=$desks",
+  ({ everyone, desks, workerStatus, deskStatus }) =>
+    Effect.gen(function* scopedDefaults() {
+      const worker = yield* freshCaller("example.worker.pi");
+      const desk = yield* freshCaller("example.desk.pi");
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        fleetDefaults: JSON.stringify({ everyone, desks }),
+        watchMail: yield* mailboxFixture([worker, desk]),
+      });
+
+      yield* start(world);
+
+      for (const [caller, status] of [
+        [worker, workerStatus],
+        [desk, deskStatus],
+      ] as const) {
+        const probe = yield* spec(world, caller);
+        expect(probe.status).toBe(status);
+
+        if (status === 403) {
+          expect(probe.body).toMatchObject({ error: "NotGranted" });
+        }
+
+        expect(
+          yield* postStored(world, "deliverReply", {}, caller)
+        ).toMatchObject({ status: 403, body: { error: "NotGranted" } });
+      }
+    }).pipe(Effect.scoped, Effect.provide(services))
+);
+
+it.live.each([
+  "",
+  "{",
+  '{"everyone":[],"desks":"inspectRun"}',
+  '{"everyone":[1],"desks":[]}',
+  '{"everyone":[],"desks":[],"extra":[]}',
+])(
+  "directory defaults distinguish an empty setting from malformed config: %s",
+  (fleetDefaults) =>
+    Effect.gen(function* malformedDefaults() {
+      const worker = yield* freshCaller("example.worker.pi");
+
+      const world = yield* prepare(30_000, [], undefined, {
+        fleetAdmission: "on",
+        fleetDefaults,
+        watchMail: yield* mailboxFixture([worker]),
+      });
+
+      yield* start(world);
+      expect((yield* spec(world, worker)).status).toBe(
+        fleetDefaults === "" ? admittedProbeStatus : 503
+      );
+    }).pipe(Effect.scoped, Effect.provide(services))
+);
+
 it.live(
   "custom fleet defaults replace built-ins; invalid defaults fail closed",
   () =>
@@ -794,7 +878,7 @@ it.live(
       const invalid = yield* prepare(30_000, [], undefined, {
         bundle,
         fleetAdmission: "on",
-        fleetDefaults: '{"everyone":["deliverReply"],"desks":[]}',
+        fleetDefaults: '{"everyone":["inspectRun"]}',
         watchMail: mail,
       });
 

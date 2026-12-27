@@ -53,7 +53,7 @@ import {
   serviceAuthRefusal,
 } from "./service-auth.js";
 import type { AuthRefused } from "./service-auth.js";
-import { StaticCallerDocuments } from "./static-caller-config.js";
+import { RuntimeCallerDocuments } from "./static-caller-config.js";
 import { openApi, staticRoutes } from "./static-routes.js";
 import { thinkStatusHttp } from "./think-status-http.js";
 import { thinkTelemetry } from "./think-telemetry.js";
@@ -257,7 +257,7 @@ const admit = async (
   request: Request,
   env: LookupEvidenceEnv,
   did: string,
-  callers: typeof StaticCallerDocuments.Type,
+  callers: typeof RuntimeCallerDocuments.Type,
   capability: string,
   background: Background
 ) => {
@@ -435,7 +435,7 @@ const respond = async (
     });
   }
 
-  const callers = Schema.decodeUnknownOption(StaticCallerDocuments)(
+  const callers = Schema.decodeOption(RuntimeCallerDocuments)(
     env.MISCHIEF_CALLERS ?? ""
   );
 

@@ -2389,6 +2389,157 @@ it.effect("hibernated custody preserves a retained snapshot", () =>
   )
 );
 
+const gitAt =
+  (directory: string) =>
+  (...args: string[]) =>
+    checked({
+      executable: "git",
+      args: [
+        "-C",
+        directory,
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        ...args,
+      ],
+    });
+
+it.effect.each([
+  "older",
+  "current",
+  "tags",
+  "branch",
+  "diverged",
+  "detached",
+  "retry",
+  "unlanded",
+])("box creation leaves only pinned history: %s", (scenario) =>
+  Effect.gen(function* pinnedHistory() {
+    const fixture = yield* custodyFixture;
+    const peonId = "pinned";
+    const work = `${fixture.root}/boxes/${peonId}/work`;
+    const mirror = gitAt(fixture.config.mirrors["example/review"]);
+    const git = gitAt(work);
+    const branch = scenario === "diverged" ? "release/stable" : "main";
+    const pin = fixture.template.workspace.sha;
+    yield* mirror("branch", "-M", branch);
+    yield* mirror("tag", "-a", "base", "-m", "base");
+
+    if (scenario !== "current") {
+      if (scenario === "diverged") {
+        yield* mirror("branch", "topic");
+        yield* mirror("switch", "--orphan", "other");
+        yield* mirror("branch", "-M", branch);
+      }
+
+      yield* mirror("commit", "--allow-empty", "-m", "later");
+    }
+
+    if (scenario === "tags") {
+      yield* mirror("tag", "future/'$odd");
+      yield* mirror("tag", "-a", "later", "-m", "later");
+      yield* mirror("tag", "tree", "HEAD^{tree}");
+      yield* mirror("checkout", "-B", branch, pin);
+    }
+
+    if (scenario === "detached") {
+      yield* mirror("checkout", "--detach");
+      yield* mirror("commit", "--allow-empty", "-m", "detached tip");
+    }
+
+    const create = { peonId, template: fixture.template, requestId: "create" };
+    const layer = Boxes.layer(fixture.config).pipe(Layer.provide(fixture.disk));
+
+    if (scenario === "retry") {
+      const cutting = Runner.of({
+        run: (command) =>
+          command.executable === "git" && command.args.includes("checkout")
+            ? fixture.runner.run(command).pipe(Effect.andThen(Effect.interrupt))
+            : fixture.runner.run(command),
+      });
+
+      const attempt = yield* Effect.forkChild(
+        Boxes.use((boxes) => boxes.create(create)).pipe(
+          Effect.provide(layer),
+          Effect.provideService(Runner, cutting)
+        )
+      );
+
+      expect(Exit.isFailure(yield* Fiber.await(attempt))).toBe(true);
+    }
+
+    yield* Effect.gen(function* closePinnedBox() {
+      const boxes = yield* Boxes;
+
+      if (scenario === "retry") {
+        expect(yield* Effect.flip(boxes.create(create))).toBeInstanceOf(
+          BoxRequestHeld
+        );
+      }
+
+      yield* boxes.create({ ...create, requestId: "fresh" });
+      expect((yield* git("describe", "--exact-match")).trim()).toBe("base");
+
+      if (scenario !== "detached") {
+        expect((yield* git("rev-parse", branch)).trim()).toBe(pin);
+      }
+
+      const exported = yield* Schema.decodeUnknownEffect(Export)(
+        yield* boxes.act({ action: "export", peonId })
+      );
+
+      yield* fixture.replicate(exported.exportReceipt.id);
+
+      const destroy = (requestId: string, landedHead: string) =>
+        boxes.act({ action: "destroy", peonId, requestId, landedHead });
+
+      if (scenario === "unlanded") {
+        yield* git("switch", "main");
+        yield* git("commit", "--allow-empty", "-m", "local work");
+        yield* git("checkout", "--detach", pin);
+        const mainRefusal = yield* Effect.flip(destroy("main", pin));
+        expect(
+          Predicate.isTagged(mainRefusal, "WorkspaceUnlanded") &&
+            mainRefusal.refs
+        ).toEqual(["refs/heads/main"]);
+        yield* git("tag", "keep", "main");
+        yield* git("branch", "-f", "main", pin);
+        const tagRefusal = yield* Effect.flip(destroy("tag", pin));
+        expect(
+          Predicate.isTagged(tagRefusal, "WorkspaceUnlanded") && tagRefusal.refs
+        ).toEqual(["refs/tags/keep"]);
+
+        return;
+      }
+
+      if (scenario === "branch") {
+        yield* git("switch", "-c", "fix");
+        yield* git("commit", "--allow-empty", "-m", "landed");
+      }
+
+      const landed =
+        scenario === "branch" ? (yield* git("rev-parse", "HEAD")).trim() : pin;
+
+      expect(yield* destroy("verified", landed)).toMatchObject({
+        abandoned: [],
+        state: "destroyed",
+      });
+    }).pipe(
+      Effect.provide(layer),
+      Effect.provideService(Runner, fixture.runner)
+    );
+  }).pipe(
+    Effect.provide(
+      boxRunnerLayer().pipe(
+        Layer.provideMerge(
+          Layer.merge(NodeServices.layer, Digest.layerWebCrypto)
+        )
+      )
+    )
+  )
+);
+
 it.effect(
   "destroy checks landed bytes and refs without using worktree Git settings",
   () =>

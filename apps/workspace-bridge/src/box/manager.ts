@@ -2149,6 +2149,69 @@ export class Boxes extends Context.Service<
           );
         });
 
+        const cloneWorkspace = Effect.fn("Boxes.cloneWorkspace")(
+          function* cloneWorkspace(id: string, mirror: string, sha: string) {
+            const staging = path.join(base(id), ".creating");
+
+            const git = (...args: string[]) =>
+              execute({ executable: "git", args: ["-C", staging, ...args] });
+
+            yield* fs.remove(staging, { recursive: true, force: true });
+            yield* execute({
+              args: [
+                "clone",
+                "--quiet",
+                "--local",
+                "--no-hardlinks",
+                "--no-checkout",
+                "--",
+                mirror,
+                staging,
+              ],
+              executable: "git",
+            });
+            yield* git("checkout", "--detach", sha);
+
+            if ((yield* git("rev-parse", "HEAD")).trim() !== sha) {
+              return yield* refusal(
+                "Git checkout differs from the pinned sha; using it would run the wrong code. Repair the local mirror and retry create.",
+                409
+              );
+            }
+
+            yield* git("remote", "remove", "origin");
+
+            const refs = (...args: string[]) =>
+              git("for-each-ref", "--format=%(refname)", ...args).pipe(
+                Effect.map((text) => text.split("\n").filter(Boolean))
+              );
+
+            const inherited = yield* refs("refs/heads", "refs/tags");
+
+            const reachableTags = new Set(
+              yield* refs(`--merged=${sha}`, "refs/tags")
+            );
+
+            const input = inherited
+              .filter((ref) => !reachableTags.has(ref))
+              .map((ref) =>
+                ref.startsWith("refs/heads/")
+                  ? `update ${ref}\0${sha}\0\0`
+                  : `delete ${ref}\0\0`
+              )
+              .join("");
+
+            yield* execute({
+              executable: "git",
+              args: ["-C", staging, "update-ref", "--stdin", "-z"],
+              input,
+            });
+            yield* git("reflog", "expire", "--expire=all", "--all");
+
+            return yield* fs.rename(staging, work(id));
+          }
+        );
+
         const create = Effect.fn("Boxes.create")(
           function* create(input: typeof Create.Type) {
             const { peonId: id, template } = input;
@@ -2206,46 +2269,7 @@ export class Boxes extends Context.Service<
                       mode: 0o770,
                       recursive: true,
                     });
-                    yield* execute({
-                      args: [
-                        "clone",
-                        "--quiet",
-                        "--local",
-                        "--no-hardlinks",
-                        "--no-checkout",
-                        "--",
-                        mirror,
-                        work(id),
-                      ],
-                      executable: "git",
-                    });
-                    yield* execute({
-                      args: [
-                        "-C",
-                        work(id),
-                        "checkout",
-                        "--detach",
-                        template.workspace.sha,
-                      ],
-                      executable: "git",
-                    });
-
-                    const actual = yield* execute({
-                      args: ["-C", work(id), "rev-parse", "HEAD"],
-                      executable: "git",
-                    });
-
-                    if (actual.trim() !== template.workspace.sha) {
-                      return yield* refusal(
-                        "Git checkout differs from the pinned sha; using it would run the wrong code. Repair the local mirror and retry create.",
-                        409
-                      );
-                    }
-
-                    yield* execute({
-                      args: ["-C", work(id), "remote", "remove", "origin"],
-                      executable: "git",
-                    });
+                    yield* cloneWorkspace(id, mirror, template.workspace.sha);
 
                     const agent = path.join(
                       home(id),

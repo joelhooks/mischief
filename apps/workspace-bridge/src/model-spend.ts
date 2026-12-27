@@ -23,6 +23,7 @@ import {
 import { errorResponse } from "./http.js";
 import { estimatedTokens, isEventStream, usageFrames } from "./model-usage.js";
 import { refusal } from "./protocol.js";
+import { isRedirect, withoutRedirects } from "./redirects.js";
 import { collectBytes } from "./runner.js";
 
 export interface ModelMeter {
@@ -137,6 +138,12 @@ const managerUnavailable = () =>
     503
   );
 
+const managerRedirected = (status: number) =>
+  refusal(
+    `The box manager's address answered with a redirect (HTTP ${status}); following it could send the manager bearer elsewhere. Check what listens on the manager port, then retry promptPeon.`,
+    502
+  );
+
 const unidentified = () =>
   refusal(
     "Model requests need an approved workspace or managed box network peer. Use the assigned model proxy from a running peon.",
@@ -162,6 +169,10 @@ const managerHttpFailure = (status: number): ManagerFailure => {
     return TRANSIENT_MANAGER_FAILURE;
   }
 
+  if (isRedirect(status)) {
+    return managerRedirected(status);
+  }
+
   return status === 403 ? unidentified() : managerUnavailable();
 };
 
@@ -181,10 +192,12 @@ const legacyWorkspacePeer = (peer: string) => {
 };
 
 export const modelSpend = (
-  client: HttpClient.HttpClient,
+  transport: HttpClient.HttpClient,
   manager: Redacted.Redacted | undefined,
   restricted: boolean
 ): ModelSpend => {
+  const client = withoutRedirects(transport);
+
   const post = <A>(
     path: typeof ADMIT_PATH | typeof RECORD_PATH,
     body: Schema.Json,
@@ -425,6 +438,21 @@ export const meterResponse = <E>(
           Stream.catch(frameOrFail)
         );
       });
+
+export const refuseRedirect = <E>(
+  status: number,
+  accounted: Stream.Stream<Uint8Array, E>
+) => {
+  const redirected = refusal(
+    `The provider answered with a redirect (HTTP ${status}); following it could send the host key elsewhere. Check MISCHIEF_PEON_CLIPROXY_URL and the host provider, then retry the peon prompt.`,
+    502
+  );
+
+  return collectBytes(accounted, 64 * 1024).pipe(
+    Effect.mapError((cause) => (isSpendCap(cause) ? cause : redirected)),
+    Effect.andThen(Effect.fail(redirected))
+  );
+};
 
 export const prepareMeteredResponse = <E>(
   meter: ModelMeter | undefined,

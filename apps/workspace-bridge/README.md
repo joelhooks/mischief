@@ -48,6 +48,8 @@ The manager also ends long turns itself, with the same 504. The caller drops a r
 
 Pi's raw event stream goes to the private host file `metadata/<peon>/requests/<request hash>/events.jsonl`, not the box home. It is a bounded debug window: the manager truncates and restarts it when the next write would cross 32 MiB, so it can begin mid-record. The manager parses live events, never reads the file back to recover a turn, and uses the request receipt as the authority on replay. The returned reply and tool names still share a 16 MiB budget.
 
+`readPeonBundle` assumes the box volume is mounted with `nodev` because opening a device file could stall the manager. It also assumes `noatime` so reading a bundle does not write an access timestamp to the volume.
+
 ## Signed box control link
 
 `MISCHIEF_BOX_LINK` defaults to `off`. In `signed` mode the Worker signs lifecycle and tail calls with its dedicated `MISCHIEF_BOX_LINK_SIGNER`. The box host pins the corresponding public key in `MISCHIEF_BOX_LINK_PINS`. Spend routes only accept a separately pinned spend signer. Signed requests use an HTTPS `MISCHIEF_BOX_URL`; the local bearer remains on the box host and is added only on the loopback hop to the manager.

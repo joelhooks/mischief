@@ -74,6 +74,7 @@ import { BoxCapacity } from "../src/box/box-capacity.js";
 import { BoxImageMissing } from "../src/box/box-image-missing.js";
 import { BoxNetworkStale } from "../src/box/box-network-stale.js";
 import { BoxNetworkUnavailable } from "../src/box/box-network-unavailable.js";
+import { readPacketBundle } from "../src/box/bundle.js";
 import { boxRoutes } from "../src/box/http.js";
 import { boxLinkRoutes } from "../src/box/link-http.js";
 import { BoxLinkLedger } from "../src/box/link-ledger.js";
@@ -3963,6 +3964,142 @@ const liveBoxTest = Layer.mergeAll(
     Layer.provideMerge(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))
   ),
   FetchHttpClient.layer
+);
+
+it.effect.each([
+  "suspend",
+  "prompt",
+  "hibernate",
+  "destroying",
+  "removed",
+] as const)(
+  "an open bundle read yields to %s and checks the resulting state",
+  (change) =>
+    Effect.gen(function* bundleRace() {
+      const fixture = yield* harness;
+      const fs = yield* FileSystem.FileSystem;
+      const readStarted = yield* Deferred.make<undefined>();
+      const releaseRead = yield* Deferred.make<undefined>();
+      const promptStarted = yield* Deferred.make<undefined, string>();
+      const releasePrompt = yield* Deferred.make<undefined>();
+      const peonId = "bundle-race";
+
+      const slowRead = (directory: string) =>
+        readPacketBundle(directory).pipe(
+          Effect.tap(() => Deferred.succeed(readStarted, undefined)),
+          Effect.tap(() => Deferred.await(releaseRead))
+        );
+
+      const runner = Runner.of({
+        run: (command) =>
+          command.args.includes("pi")
+            ? Deferred.succeed(promptStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(releasePrompt)),
+                Effect.andThen(fixture.runner.run(command))
+              )
+            : fixture.runner.run(command),
+      });
+
+      const boxes = yield* Boxes.pipe(
+        Effect.provide(
+          Boxes.layer(fixture.config, undefined, slowRead).pipe(
+            Layer.provide(ArchivePort.memory),
+            Layer.provide(Layer.succeed(Runner, runner))
+          )
+        )
+      );
+
+      yield* boxes.create({
+        peonId,
+        requestId: "create",
+        template: fixture.template,
+      });
+      yield* fs.writeFileString(
+        `${fixture.config.root}/${peonId}/home/packet.bundle`,
+        "done"
+      );
+      const metadata = `${fixture.config.metadata}/${peonId}/box.json`;
+      const read = yield* Effect.forkChild(boxes.readBundle(peonId));
+      yield* Deferred.await(readStarted);
+
+      if (change === "suspend") {
+        const suspended = yield* boxes.act({
+          peonId,
+          action: "suspend",
+          requestId: "sleep",
+        });
+
+        expect(suspended.state).toBe("suspended");
+        yield* Deferred.succeed(releaseRead, undefined);
+        expect((yield* Fiber.join(read)).bytes).toBe("ZG9uZQ==");
+
+        return;
+      }
+
+      if (change === "prompt") {
+        const prompt = yield* Effect.forkChild(
+          boxes
+            .act({ peonId, action: "prompt", text: "work", requestId: "turn" })
+            .pipe(
+              Effect.tapError((failure) =>
+                Deferred.fail(promptStarted, failure.message)
+              )
+            )
+        );
+
+        yield* Deferred.await(promptStarted);
+        yield* Deferred.succeed(releaseRead, undefined);
+        expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({
+          code: "BundleBoxRunning",
+        });
+        expect(yield* Effect.flip(boxes.readBundle(peonId))).toMatchObject({
+          code: "BundleBoxRunning",
+        });
+        yield* Deferred.succeed(releasePrompt, undefined);
+        yield* Fiber.join(prompt);
+        expect((yield* boxes.inspect(peonId)).state).toBe("idle");
+
+        return;
+      }
+
+      if (change === "removed") {
+        yield* fs.remove(metadata);
+      } else {
+        const stored = yield* Schema.decodeEffect(
+          Schema.fromJsonString(Metadata)
+        )(yield* fs.readFileString(metadata));
+
+        const transition =
+          change === "hibernate"
+            ? { state: "hibernated" }
+            : {
+                destroying: {
+                  abandoned: [],
+                  ignored: 0,
+                  bytesFreed: 0,
+                  disposition: "discard",
+                  requestId: "destroy",
+                  receiptId: "receipt",
+                  retainSnapshot: false,
+                  snapshotWorkSuperseded: false,
+                  snapshotBytes: 0,
+                },
+              };
+
+        yield* fs.writeFileString(
+          metadata,
+          JSON.stringify({ ...stored, ...transition })
+        );
+      }
+
+      yield* Deferred.succeed(releaseRead, undefined);
+      expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({
+        code:
+          change === "hibernate"
+            ? "BundleBoxHibernated"
+            : "BundleBoxUnavailable",
+      });
+    }).pipe(Effect.scoped, Effect.provide(liveBoxTest))
 );
 
 it.live(

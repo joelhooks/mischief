@@ -86836,23 +86836,15 @@ import { Effect as Effect59, Option as Option46, Schema as Schema105 } from "eff
 
 // src/peon-grants.ts
 import { Option as Option45, Schema as Schema103 } from "effect";
-var PeonGrants = Schema103.Record(
-  Schema103.String,
-  Schema103.Array(
-    Schema103.String.check(
-      Schema103.makeFilter((name) => peonCapabilityNames.has(name))
-    )
+var decodeGrants = Schema103.decodeOption(
+  Schema103.fromJsonString(
+    Schema103.Record(Schema103.String, Schema103.Array(Schema103.String))
   )
 );
-var peonGranted = (grants, owner, capability) => Option45.exists(
-  Schema103.decodeUnknownOption(Schema103.fromJsonString(PeonGrants))(
-    grants ?? "{}"
-  ),
-  (value) => {
-    const granted = value[owner];
-    return granted?.includes(capability) === true || capability === "tailPeon" && granted?.includes("inspectPeon") === true;
-  }
-);
+var peonGranted = (grants, owner, capability) => peonCapabilityNames.has(capability) && Option45.exists(decodeGrants(grants ?? "{}"), (value) => {
+  const granted = Object.hasOwn(value, owner) ? value[owner] : void 0;
+  return granted?.includes(capability) === true || capability === "tailPeon" && granted?.includes("inspectPeon") === true;
+});
 
 // src/peon-state.ts
 import { Schema as Schema104 } from "effect";

@@ -11,6 +11,8 @@ import {
   CachedKeyRejected,
   serviceAuthRefusal,
 } from "../src/service-auth.js";
+import { RuntimeCallerDocuments } from "../src/static-caller-config.js";
+import { openApi as apiRoute, staticRoutes } from "../src/static-routes.js";
 import {
   bearer,
   freshCaller,
@@ -115,6 +117,163 @@ const countedPost = (world: Workerd, route: string, caller: Caller) =>
       HttpClient.execute
     );
   });
+
+const scopedCaller = (name: string, lxms: readonly string[]) =>
+  freshCaller(name).pipe(
+    Effect.map((caller) => ({
+      ...caller,
+      document: { ...caller.document, mischief: { lxms } },
+    }))
+  );
+
+const futureLxm = "sh.mschf.mischief.futureRoute";
+
+it.effect(
+  "the runtime decoder drops future names but retains an explicit deny-all scope",
+  () =>
+    Effect.gen(function* scopes() {
+      const denied = yield* scopedCaller("denied", [futureLxm]);
+
+      const mixed = yield* scopedCaller("mixed", [
+        futureLxm,
+        "sh.mschf.mischief.openApi",
+      ]);
+
+      const callers = yield* Schema.decodeEffect(RuntimeCallerDocuments)(
+        JSON.stringify([denied.document, mixed.document])
+      );
+
+      expect(callers.map(({ mischief }) => mischief?.lxms)).toEqual([
+        [],
+        ["sh.mschf.mischief.openApi"],
+      ]);
+    })
+);
+
+it.live(
+  "unknown-only and empty static lists deny every route, including openApi",
+  () =>
+    Effect.gen(function* deniedLists() {
+      const unknown = yield* scopedCaller("unknown-only", [futureLxm]);
+      const empty = yield* scopedCaller("empty", []);
+      const world = yield* prepare(30_000, [unknown, empty]);
+      yield* start(world);
+
+      for (const caller of [unknown, empty]) {
+        for (const route of staticRoutes.keys()) {
+          const result =
+            route === apiRoute.name
+              ? yield* getJson(
+                  world,
+                  apiRoute.path,
+                  yield* bearer(caller, route)
+                )
+              : yield* postStored(world, route, {}, caller);
+
+          expect(result.status, route).toBe(403);
+          expect(result.body).toMatchObject({ error: "NotGranted" });
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(services))
+);
+
+it.live("a future lxm leaves the same caller's known routes intact", () =>
+  Effect.gen(function* mixedList() {
+    const reader = yield* scopedCaller("mixed", [
+      futureLxm,
+      "sh.mschf.mischief.openApi",
+    ]);
+
+    const world = yield* prepare(30_000, [reader]);
+    yield* start(world);
+
+    const api = yield* getJson(
+      world,
+      apiRoute.path,
+      yield* bearer(reader, apiRoute.name)
+    );
+
+    expect(api.status).toBe(200);
+    const denied = yield* postStored(world, "inspectRun", {}, reader);
+    expect(denied).toMatchObject({
+      status: 403,
+      body: { error: "NotGranted" },
+    });
+    const unknown = yield* postStored(world, "futureRoute", {}, reader);
+    expect(unknown).toMatchObject({
+      status: 404,
+      body: { error: "UnknownCapability" },
+    });
+  }).pipe(Effect.scoped, Effect.provide(services))
+);
+
+it.live("a future lxm leaves an unscoped caller's routes intact", () =>
+  Effect.gen(function* unrestricted() {
+    const scoped = yield* scopedCaller("future", [futureLxm]);
+    const world = yield* prepare(30_000, [scoped]);
+    yield* start(world);
+
+    const api = yield* getJson(
+      world,
+      apiRoute.path,
+      yield* bearer(world.driver, apiRoute.name)
+    );
+
+    expect(api.status).toBe(200);
+
+    const submitted = yield* postStored(world, "submitPlan", {
+      plan: thinkPlan,
+      runId: "unscoped",
+    });
+
+    expect(submitted.status).toBe(200);
+  }).pipe(Effect.scoped, Effect.provide(services))
+);
+
+it.live.each([
+  "broken JSON",
+  "string",
+  "non-string element",
+  "broken document",
+] as const)(
+  "a malformed static caller setting (%s) still fails closed for all callers",
+  (fault) =>
+    Effect.gen(function* malformed() {
+      const other = yield* freshCaller("other");
+
+      const world = yield* prepare(30_000, [other], undefined, {
+        callerConfig: (documents) => {
+          if (fault === "broken JSON") {
+            return JSON.stringify(documents).slice(0, -1);
+          }
+
+          const invalid =
+            fault === "broken document"
+              ? { id: 123 }
+              : {
+                  ...other.document,
+                  mischief: {
+                    lxms: fault === "string" ? futureLxm : [futureLxm, 1],
+                  },
+                };
+
+          return JSON.stringify([documents[0], invalid]);
+        },
+      });
+
+      yield* start(world);
+
+      for (const caller of [world.driver, other]) {
+        const api = yield* getJson(
+          world,
+          apiRoute.path,
+          yield* bearer(caller, apiRoute.name)
+        );
+
+        expect(api.status).toBe(503);
+      }
+    }).pipe(Effect.scoped, Effect.provide(services))
+);
 
 it.live(
   "static caller grants admit exactly their listed routes without calling PlanRun on refusal",

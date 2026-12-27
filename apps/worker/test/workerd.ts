@@ -320,6 +320,7 @@ export const prepare = (
     readonly mayMail?: readonly string[];
     readonly mailReach?: string;
     readonly driverName?: string;
+    readonly callerConfig?: (documents: DocumentsValue) => string;
     readonly omitAuthBinding?: "did" | "callers";
     readonly peons?: boolean;
     readonly signedBox?: SignedBox;
@@ -396,7 +397,7 @@ export const prepare = (
             "MISCHIEF_CALLERS",
             options.omitAuthBinding === "callers"
               ? undefined
-              : JSON.stringify(
+              : (options.callerConfig ?? JSON.stringify)(
                   [driver, ...others].map(({ document }) => document)
                 )
           ),

@@ -96664,7 +96664,7 @@ var scheduleIdOf = (body) => decodeAddress2(body).pipe(
 var NO_SCHEDULE_ID = "this request names no schedule. createSchedule, inspectSchedule and completeSchedule each take a JSON body with scheduleId; add it and send the request again. GET /openapi.json lists every capability";
 
 // src/static-caller-config.ts
-import { Schema as Schema161 } from "effect";
+import { Schema as Schema161, SchemaGetter as SchemaGetter3 } from "effect";
 
 // src/static-routes.ts
 var openApi = { name: "openApi", path: "/openapi.json" };
@@ -96688,27 +96688,38 @@ var staticRoutes = new Map(
 var staticLxms = new Set(
   Array.from(staticRoutes.keys(), (name) => `${NSID_PREFIX}${name}`)
 );
-var StaticCallerDocuments = Schema161.fromJsonString(
+var callerDocuments = (lxms) => Schema161.fromJsonString(
   Schema161.Array(
     Schema161.Struct({
       ...Document2.fields,
       mischief: Schema161.optionalKey(
         Schema161.Struct({
-          lxms: Schema161.optionalKey(
-            Schema161.Array(
-              Schema161.String.check(
-                Schema161.makeFilter(
-                  (lxm) => staticLxms.has(lxm) ? void 0 : `Unknown static caller lxm ${JSON.stringify(lxm)}. Use the exact lxm of a routed Mischief capability, then retry the plan.`
-                )
-              )
-            ).check(
-              Schema161.isMinLength(1, {
-                message: "An empty static caller lxm grant would refuse every route. List at least one routed Mischief lxm, then retry the plan."
-              })
-            )
-          )
+          lxms: Schema161.optionalKey(lxms)
         })
       )
+    })
+  )
+);
+var StaticCallerDocuments = callerDocuments(
+  Schema161.Array(
+    Schema161.String.check(
+      Schema161.makeFilter(
+        (lxm) => staticLxms.has(lxm) ? void 0 : `Unknown static caller lxm ${JSON.stringify(lxm)}. Use the exact lxm of a routed Mischief capability, then retry the plan.`
+      )
+    )
+  ).check(
+    Schema161.isMinLength(1, {
+      message: "An empty static caller lxm grant would refuse every route. List at least one routed Mischief lxm, then retry the plan."
+    })
+  )
+);
+var RuntimeCallerDocuments = callerDocuments(
+  Schema161.Array(Schema161.String).pipe(
+    Schema161.decode({
+      decode: SchemaGetter3.transform(
+        (names3) => names3.filter((name) => staticLxms.has(name))
+      ),
+      encode: SchemaGetter3.passthrough()
     })
   )
 );
@@ -97120,7 +97131,7 @@ var respond = async (request2, env, background, onBody) => {
       version: __BUNDLE_VERSION__
     });
   }
-  const callers = Schema163.decodeUnknownOption(StaticCallerDocuments)(
+  const callers = Schema163.decodeOption(RuntimeCallerDocuments)(
     env.MISCHIEF_CALLERS ?? ""
   );
   const { pathname } = new URL(request2.url);

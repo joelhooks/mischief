@@ -9,6 +9,7 @@ import {
   Layer,
   Redacted,
   Ref,
+  Result,
   Schema,
   Stream,
 } from "effect";
@@ -52,6 +53,8 @@ import type { ProxyHealth } from "./protocol.js";
 import { clientError, providerErrorOf } from "./provider-errors.js";
 import { proxyHealthRoute } from "./proxy-health.js";
 import { isRedirect, withoutRedirects } from "./redirects.js";
+import { admissionReason, logModelRequest } from "./request-log.js";
+import type { RefusalReason } from "./request-log.js";
 import { collectBytes } from "./runner.js";
 
 const Input = Schema.Struct({
@@ -85,25 +88,92 @@ export interface FullProxyConfig {
   readonly spend?: ModelSpend;
 }
 
-const secondModelRefusal = (
-  body: typeof ModelBodySchema.Type,
-  models: readonly string[]
+const refused = (
+  reason: RefusalReason,
+  failure: typeof FullProxyFailure.Type
+) => Result.fail({ failure, reason });
+
+const admissible = (
+  { body, peer, target }: typeof Input.Type,
+  models: readonly string[],
+  metered: boolean
 ) => {
+  const { model } = body;
+
+  if (!Schema.is(ProxyModel)(model)) {
+    return refused(
+      "model",
+      refusal(
+        `Model is not in MISCHIEF_PEON_FULL_MODELS; unapproved pool use would charge the wrong account. Select one of ${models.join(", ")} and retry.`,
+        403
+      )
+    );
+  }
+
+  const route = routeForModel(model);
+
+  if (!models.includes(model)) {
+    return refused(
+      "model",
+      refusal(
+        `Model ${model} on ${route} is not enabled in MISCHIEF_PEON_FULL_MODELS. To avoid unapproved spend, retry with one of ${models.join(", ")} on its own route.`,
+        403
+      )
+    );
+  }
+
+  if (target !== route && target !== `${route}?beta=true`) {
+    return refused(
+      "route",
+      refusal(
+        `Model ${model} cannot use ${target}; sending it to the wrong provider would misroute the request. Retry POST ${route} with or without ?beta=true.`,
+        403
+      )
+    );
+  }
+
   if (Object.hasOwn(body, "fallbacks")) {
-    return refusal(
-      "Refused fallbacks: it lets a request run on models outside MISCHIEF_PEON_FULL_MODELS. Remove the field and retry; to use another approved model, send it as model.",
-      403
+    return refused(
+      "fallbacks",
+      refusal(
+        "Refused fallbacks: it lets a request run on models outside MISCHIEF_PEON_FULL_MODELS. Remove the field and retry; to use another approved model, send it as model.",
+        403
+      )
     );
   }
 
   const field = unapprovedModelField(body, models);
 
-  return field === null
-    ? null
-    : refusal(
+  if (field !== null) {
+    return refused(
+      "second model",
+      refusal(
         `Refused ${field}: it names a model outside MISCHIEF_PEON_FULL_MODELS. Leave that model out or name one of ${models.join(", ")}, then retry.`,
         403
-      );
+      )
+    );
+  }
+
+  if (metered && body.background === true) {
+    return refused(
+      "background",
+      refusal(
+        "Background model requests escape spend measurement. Send a synchronous or streamed request and retry.",
+        403
+      )
+    );
+  }
+
+  const messages = route === "/v1/messages";
+
+  const browserTool =
+    boxNetworkForPeer(peer ?? "") === BROWSER_BOX_NETWORK
+      ? browserToolRefusal(body, messages)
+      : null;
+
+  return browserTool === null
+    ? Result.succeed({ messages, model, route })
+    : refused("browser tools", browserTool);
 };
 
 export class FullProxy extends Context.Service<
@@ -158,46 +228,32 @@ export class FullProxy extends Context.Service<
         const forward = Effect.fn("FullProxy.forward")(function* forward(
           input: typeof Input.Type
         ) {
-          const { model } = input.body;
+          const box = yield* Ref.make<string | undefined>(undefined);
 
-          if (!Schema.is(ProxyModel)(model)) {
-            return yield* refusal(
-              `Model is not in MISCHIEF_PEON_FULL_MODELS; unapproved pool use would charge the wrong account. Select one of ${models.join(", ")} and retry.`,
-              403
+          const note = (reason?: RefusalReason) =>
+            Ref.get(box).pipe(
+              Effect.flatMap((peonId) =>
+                logModelRequest({
+                  body: input.body,
+                  models,
+                  peer: input.peer ?? "",
+                  peonId,
+                  refused: reason,
+                  route: input.target.replace("?beta=true", ""),
+                })
+              )
             );
+
+          const checked = admissible(input, models, config.spend !== undefined);
+
+          if (Result.isFailure(checked)) {
+            const { failure, reason } = checked.failure;
+            yield* note(reason);
+
+            return yield* failure;
           }
 
-          const route = routeForModel(model);
-
-          if (!models.includes(model)) {
-            return yield* refusal(
-              `Model ${model} on ${route} is not enabled in MISCHIEF_PEON_FULL_MODELS. To avoid unapproved spend, retry with one of ${models.join(", ")} on its own route.`,
-              403
-            );
-          }
-
-          if (input.target !== route && input.target !== `${route}?beta=true`) {
-            return yield* refusal(
-              `Model ${model} cannot use ${input.target}; sending it to the wrong provider would misroute the request. Retry POST ${route} with or without ?beta=true.`,
-              403
-            );
-          }
-
-          const secondModel = secondModelRefusal(input.body, models);
-
-          if (secondModel !== null) {
-            return yield* secondModel;
-          }
-
-          const messages = route === "/v1/messages";
-
-          if (boxNetworkForPeer(input.peer ?? "") === BROWSER_BOX_NETWORK) {
-            const rejected = browserToolRefusal(input.body, messages);
-
-            if (rejected !== null) {
-              return yield* rejected;
-            }
-          }
+          const { messages, model, route } = checked.success;
 
           yield* Effect.acquireRelease(
             Effect.gen(function* admit() {
@@ -207,6 +263,8 @@ export class FullProxy extends Context.Service<
               ]);
 
               if (!admitted) {
+                yield* note("busy");
+
                 return yield* refusal(
                   "Eight full proxy streams are already active; more would overload the provider. Retry after a stream finishes.",
                   503
@@ -269,15 +327,7 @@ export class FullProxy extends Context.Service<
           const transportFailure = (error: HttpClientError.HttpClientError) =>
             reportFailure({ errorClass: error.reason._tag });
 
-          if (config.spend !== undefined && input.body.background === true) {
-            return yield* refusal(
-              "Background model requests escape spend measurement. Send a synchronous or streamed request and retry.",
-              403
-            );
-          }
-
-          const outputKey =
-            route === "/v1/messages" ? "max_tokens" : "max_output_tokens";
+          const outputKey = messages ? "max_tokens" : "max_output_tokens";
 
           const wire = JSON.stringify(input.body);
 
@@ -286,8 +336,11 @@ export class FullProxy extends Context.Service<
             input.peer,
             Buffer.byteLength(wire),
             input.body,
-            outputKey
-          );
+            outputKey,
+            (peonId) => Ref.set(box, peonId)
+          ).pipe(Effect.tapError((failure) => note(admissionReason(failure))));
+
+          yield* note();
 
           const outboundWire = modelWire(wire, input.body, outputKey, meter);
           const requestBytes = Buffer.byteLength(outboundWire);
@@ -336,7 +389,7 @@ export class FullProxy extends Context.Service<
             requestBytes,
             contentType,
             stream,
-            route === "/v1/messages"
+            messages
           );
 
           if (redirected) {
@@ -405,6 +458,7 @@ const forwardFullModel = implement(
 
 const route = Effect.gen(function* fullProxyRoute() {
   const request = yield* HttpServerRequest.HttpServerRequest;
+  const peer = socketPeer(request.peerAddress);
 
   const target = yield* Schema.decodeUnknownEffect(Input.fields.target)(
     request.url
@@ -413,23 +467,35 @@ const route = Effect.gen(function* fullProxyRoute() {
       refusal(
         "Only POST /v1/messages or /v1/responses with optional ?beta=true is supported. Correct the provider URL and retry."
       )
-    )
+    ),
+    Effect.tapError(() => logModelRequest({ peer, refused: "path" }))
   );
 
-  const body = yield* Schema.decodeUnknownEffect(
-    Schema.fromJsonString(Input.fields.body)
-  )(yield* readBody).pipe(
-    Effect.mapError(() =>
-      refusal(
-        "Invalid model JSON could not be forwarded. Send a JSON object containing model and retry."
+  const body = yield* readBody.pipe(
+    Effect.flatMap((text) =>
+      Schema.decodeUnknownEffect(Schema.fromJsonString(Input.fields.body))(
+        text
+      ).pipe(
+        Effect.mapError(() =>
+          refusal(
+            "Invalid model JSON could not be forwarded. Send a JSON object containing model and retry."
+          )
+        )
       )
+    ),
+    Effect.tapError(() =>
+      logModelRequest({
+        peer,
+        refused: "body",
+        route: target.replace("?beta=true", ""),
+      })
     )
   );
 
   const result = yield* forwardFullModel.handler({
     body,
     headers: modelHeaders(request.headers),
-    peer: socketPeer(request.peerAddress),
+    peer,
     target,
   });
 
@@ -466,15 +532,20 @@ export const fullProxyRoutes = Layer.mergeAll(
   HttpRouter.add(
     "*",
     "/*",
-    Effect.succeed(
-      HttpServerResponse.jsonUnsafe(
-        {
-          error: {
-            message:
-              "Unsupported full model route. Send POST /v1/messages or /v1/responses with optional ?beta=true.",
+    HttpServerRequest.HttpServerRequest.pipe(
+      Effect.flatMap(({ peerAddress }) =>
+        logModelRequest({ peer: socketPeer(peerAddress), refused: "path" })
+      ),
+      Effect.as(
+        HttpServerResponse.jsonUnsafe(
+          {
+            error: {
+              message:
+                "Unsupported full model route. Send POST /v1/messages or /v1/responses with optional ?beta=true.",
+            },
           },
-        },
-        { status: 405 }
+          { status: 405 }
+        )
       )
     )
   )

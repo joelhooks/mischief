@@ -33,7 +33,7 @@ const admit = implement(
       Effect.flatMap((owner) =>
         SpendLedger.use((ledger) =>
           ledger.admit(owner, tokens, outputTokens, requestId)
-        )
+        ).pipe(Effect.map((permit) => ({ ...permit, peonId: owner.peonId })))
       )
     )
 );

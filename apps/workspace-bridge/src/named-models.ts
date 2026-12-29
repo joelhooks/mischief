@@ -4,7 +4,7 @@ import type { ModelBodySchema } from "./model-spend.js";
 
 type ModelBody = typeof ModelBodySchema.Type;
 
-type BodyValue = ModelBody[string];
+export type BodyValue = ModelBody[string];
 
 const MODEL_FIELD = /^(?:\w+_)?models?$/iu;
 
@@ -28,7 +28,7 @@ const TOOL_CALLS = new Set<BodyValue>([
   "tool_use",
 ]);
 
-const isList = Schema.is(Schema.Array(Schema.Unknown));
+export const isList = Schema.is(Schema.Array(Schema.Unknown));
 
 const approves = (approved: readonly string[], named: BodyValue): boolean =>
   named === null ||
@@ -38,7 +38,18 @@ const approves = (approved: readonly string[], named: BodyValue): boolean =>
 const isCallerData = (holder: ModelBody, key: string) =>
   CALLER_DATA.has(key) || (key === "input" && TOOL_CALLS.has(holder.type));
 
-const namesOther = (approved: readonly string[], root: BodyValue) => {
+export const modelNames = (key: string, value: BodyValue) => {
+  if (!MODEL_FIELD.test(key)) {
+    return [];
+  }
+
+  return (isList(value) ? value : [value]).filter(Predicate.isString);
+};
+
+export const searchFields = (
+  root: BodyValue,
+  found: (holder: ModelBody, key: string, value: BodyValue) => boolean
+) => {
   const pending = [root];
 
   while (pending.length > 0) {
@@ -54,7 +65,7 @@ const namesOther = (approved: readonly string[], root: BodyValue) => {
           continue;
         }
 
-        if (MODEL_FIELD.test(key) && !approves(approved, child)) {
+        if (found(value, key, child)) {
           return true;
         }
 
@@ -65,6 +76,12 @@ const namesOther = (approved: readonly string[], root: BodyValue) => {
 
   return false;
 };
+
+const namesOther = (approved: readonly string[], root: BodyValue) =>
+  searchFields(
+    root,
+    (_holder, key, child) => MODEL_FIELD.test(key) && !approves(approved, child)
+  );
 
 export const unapprovedModelField = (
   body: ModelBody,

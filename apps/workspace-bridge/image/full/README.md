@@ -76,6 +76,16 @@ A request can name more models than its own: in `fallbacks`, in a provider tool 
 
 Provider tools without a model of their own pass. The spend ledger counts the tokens in the top-level `usage` only. It does not see fees per search, file search or container, image tokens, or an advisor's tokens, which Anthropic reports in `usage.iterations`.
 
+Every request gets one `peon_model_request` JSON line on stdout, once it is admitted or refused. The line holds:
+
+- `outcome` (`forwarded` or `refused`) and, for a refusal, `reason`: `background`, `body`, `box unknown`, `browser tools`, `busy`, `fallbacks`, `manager`, `model`, `output limit`, `path`, `route`, `second model` or `spend`;
+- `peonId`, which the box manager returns at admission, and `peer`, the socket address. A request refused before admission, or one on a proxy without spend metering, has only `peer`;
+- `route` without its query, and `model`, which is null unless it is on the list;
+- `otherModels`: the approved models that tools or other fields name;
+- `tools`: a count per tool type, including tools added through the history. Dated versions count under the plain name, a tool without a type as `untyped`, and any type outside the list in `src/request-log.ts` as `other`.
+
+Nothing else the box writes reaches the line: no tool names, descriptions, arguments or text. It describes the request as the box sent it, not what a later hop adds. If the line cannot be written, the request goes on. To list the requests that used a paid tool, filter on `tools`.
+
 Upstream transport failures and HTTP 5xx responses emit one `peon_upstream_transport_error` JSON line on stderr. The line contains the model, route without its query, elapsed milliseconds, status or error class, and the proxy-generated ID sent upstream as `x-mischief-request-id`. It excludes headers, bodies, keys and raw exception text. A 503 from the proxy's own stream limit is not an upstream failure.
 
 No host provider key enters a box. The only model credentials written into a box are the placeholder `proxy` values.

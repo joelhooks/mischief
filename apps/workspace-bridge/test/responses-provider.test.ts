@@ -1,4 +1,8 @@
-import { normalizeContext } from "@earendil-works/pi-ai";
+import {
+  isContextOverflow,
+  isRetryableAssistantError,
+  normalizeContext,
+} from "@earendil-works/pi-ai";
 import type { Model, StreamOptions } from "@earendil-works/pi-ai";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { NodeHttpServer } from "@effect/platform-node";
@@ -21,6 +25,12 @@ import {
 import { vi } from "vitest";
 
 import { Proxy, proxyRoutes } from "../src/proxy.js";
+
+const providerTexts = [
+  "Your input exceeds the context window of this model.",
+  "This model's maximum context length is 272000 tokens.",
+  "Unsupported parameter.",
+];
 
 const ImageConfig = Schema.Struct({
   providers: Schema.Struct({
@@ -79,13 +89,18 @@ it.effect(
       const seen = yield* Ref.make<HttpClientRequest.HttpClientRequest[]>([]);
 
       const upstream = HttpClient.make((request) =>
-        Ref.update(seen, (requests) => [...requests, request]).pipe(
-          Effect.as(
+        Ref.getAndUpdate(seen, (requests) => [...requests, request]).pipe(
+          Effect.map(({ length: requests }) =>
             HttpClientResponse.fromWeb(
               request,
-              new Response(
-                '{"error":{"type":"invalid_request_error","message":"fake provider boundary"}}',
-                { headers: { "content-type": "application/json" }, status: 400 }
+              Response.json(
+                {
+                  error: {
+                    message: `${providerTexts[requests % providerTexts.length]} (acct-fixture at internal.invalid)`,
+                    type: "invalid_request_error",
+                  },
+                },
+                { status: 400 }
               )
             )
           )
@@ -120,14 +135,9 @@ it.effect(
         globalThis.fetch
       );
 
-      for (const reasoning of [
-        "minimal",
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-      ] as const) {
+      for (const [index, reasoning] of (
+        ["minimal", "low", "medium", "high", "xhigh", "max"] as const
+      ).entries()) {
         const stream = openAIResponsesApi().streamSimple(
           model,
           normalizeContext({
@@ -154,7 +164,13 @@ it.effect(
         );
 
         const result = yield* Effect.promise(stream.result.bind(stream));
-        expect(result.errorMessage).toContain("fake provider boundary");
+        const overflowed = index % providerTexts.length !== 2;
+        expect(isContextOverflow(result)).toBe(overflowed);
+        expect(isRetryableAssistantError(result)).toBe(false);
+        expect(result.errorMessage).toContain(
+          overflowed ? "prompt is too long" : "answered HTTP 400"
+        );
+        expect(result.errorMessage).not.toMatch(/acct|internal\.invalid/u);
       }
 
       const requests = yield* Ref.get(seen);

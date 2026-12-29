@@ -71,9 +71,9 @@ Deploy the box manager and both model proxies together before admitting browser 
 
 Sol uses **OpenAI Responses** through the Codex pool, unchanged. Only `POST /v1/responses` without a query string reaches that route. The proxy replaces the bearer with its host-only key, preserves Pi's identity and session headers, adds `X-Cliproxy-Client: mischief/peons`, and preserves successful stream bytes. It refuses unknown top-level fields, hosted tools, `previous_response_id` and `background` (even false). Tools must be Pi function definitions for read, grep, find, ls and bash; custom/grammar tools and deferred tool loading are refused on this route.
 
-Opus uses **Anthropic Messages** through `claude-bridge`, the fleet's standard Pi provider backed by Claude Code's Agent SDK. Pi supplies the tools through in-process MCP; Claude Code's own tools stay off. The earlier Anthropic 400 came from the wrong provider configuration, not a reason to disguise prompts or identity headers. Only `POST /v1/messages`, with no query or exactly `?beta=true`, reaches this route. The proxy replaces authorization with the host-only bearer and forwards the other captured headers, original body text and successful stream bytes unchanged. It does not add the Responses client header. Messages uses Node HTTP rather than Fetch, and disables outbound trace propagation, so the transport does not add Fetch metadata or trace headers. It forwards upstream status, content type, content encoding, unchanged content length, request-id and anthropic-ratelimit diagnostics with the raw bytes. Hop-by-hop headers are dropped. Sol keeps its existing Fetch transport. The two routes share admission, retries and error bounds.
+Opus uses **Anthropic Messages** through `claude-bridge`, the fleet's standard Pi provider backed by Claude Code's Agent SDK. Pi supplies the tools through in-process MCP; Claude Code's own tools stay off. The earlier Anthropic 400 came from the wrong provider configuration, not a reason to disguise prompts or identity headers. Only `POST /v1/messages`, with no query or exactly `?beta=true`, reaches this route. The proxy replaces authorization with the host-only bearer and forwards the other captured headers and successful stream bytes unchanged. On both routes it sends the JSON it checked, not the text it received, so a repeated key cannot carry an unchecked value. For the pinned Pi and Claude Code the two are the same bytes. It does not add the Responses client header. Messages uses Node HTTP rather than Fetch, and disables outbound trace propagation, so the transport does not add Fetch metadata or trace headers. On success it forwards upstream status, content type, content encoding, unchanged content length, request-id and anthropic-ratelimit diagnostics with the raw bytes. [Provider errors](#provider-errors) get the proxy's own body. Hop-by-hop headers are dropped. Sol keeps its existing Fetch transport. The two routes share admission, retries and error bounds.
 
-Eight proxy calls may remain open at once. A ninth receives 503. Before returning bytes, the proxy retries 429, 529, 503 and `overloaded_error` responses after 2, 4 and 8 seconds, then returns the fourth response. It bounds buffered error bodies to 64 KiB. After a successful stream starts, errors pass through without replaying the request.
+Eight proxy calls may remain open at once. A ninth receives 503. Before returning bytes, the proxy retries 429, 529, 503 and `overloaded_error` responses after 2, 4 and 8 seconds, then answers with the fourth response's status. It bounds buffered error bodies to 64 KiB. After a successful stream starts, errors pass through without replaying the request.
 
 ## Host configuration
 
@@ -160,13 +160,47 @@ Headers are closed to HTTP transport headers, bearer, Node fetch transport metad
 
 `test/responses-provider.test.ts` drives the repository's real vendored pi-ai provider through the HTTP proxy and fake upstream for every applied thinking level, using the baked model configuration. The repository provider differs from stock Pi. Repeat the capture with each built image.
 
+### Inline content only
+
+A sealed checkout sends its content in the request. On both routes the proxy refuses anything the provider would have to fetch or look up, before it takes a slot, books spend or contacts the provider: addresses, file IDs, `source.type` `url` or `file`, an `image_url` that is not a data URL, and an image or document without inline data. The check covers `input`, `messages` and `system` at any depth, tool results included. The answer is a 403 that names the field and repeats no content. A field name the proxy does not know appears as `*`. A body nested deeper than 256 levels gets a 403 too.
+
+Tools come only from the top-level `tools`. A `tools`, `mcp_servers` or `tool_choice` field, or an object of type `tool_definition`, `tool_addition` or `tool_removal`, is refused anywhere in `input`, `messages` or `system`.
+
+Tool arguments are not content. The proxy does not look inside `input` of a `tool_use` block that sits directly in an assistant message. The same key anywhere else is checked. Responses `arguments` is a string.
+
+Both routes close the block types to those the pinned clients send. On Messages these are text, image, document, thinking, redacted_thinking, tool_use and tool_result, in `system`, in every turn and in tool results.
+
+A Messages turn has only `role` (user, assistant or system) and `content`. A system turn may also set `output_config.effort`, which is all the `per-turn-control` beta adds. `context_management` takes only the edit `clear_thinking_20251015` with `keep: all`. `thinking` takes only `type` (adaptive or disabled) and `display`.
+
+The `mid-conversation-tool-changes` beta is in the client's header, but the proxy refuses its blocks. Claude Code 2.1.358 sent neither `tool_addition` nor `tool_removal` in any recorded run with the bridge's five tools, including runs where the tool list came late, grew or shrank. Check this again at every Claude Code upgrade.
+
+### Provider errors
+
+The provider's own error text stays on the host. The checkout gets the provider's status, the error type if it is on the list in `src/provider-errors.ts`, and a fixed text. On Messages it also gets the `anthropic-ratelimit-*` headers; no other provider header passes. The service journal gets one `peon_provider_error` event with the model, status and listed type, or `unlisted`.
+
+The clients act on the wording of some errors. For those the proxy sends a sentence of its own that the client still recognises. It reads only the parsed `error.type`, which must be `invalid_request_error` (or `request_too_large` for an overflow), and `error.message`, and only under the status shown.
+
+| Route | Provider error | Status | What the client does |
+| --- | --- | --- | --- |
+| Responses | input over the context window | 400, 413 | Pi reports a context overflow |
+| Messages | `prompt is too long` | 400, 413 | Claude Code stops without a retry; Pi reports a context overflow |
+| Messages | input plus `max_tokens` over the limit | 400 | Claude Code retries with a smaller `max_tokens` |
+| Messages | image too large, over the pixel limit, wrong media type or unreadable | 400 | Claude Code drops the image and retries |
+| Messages | thinking signature or redacted data invalid, missing or changed | 400 | Claude Code drops the thinking blocks and retries |
+
+Only the `max_tokens` row carries anything from the provider: its three numbers, digits only, at most nine each. Otherwise the fixed text applies. Every image wording gets the same sentence. The 100-image limit gets the fixed text, because Claude Code does not drop images for it.
+
+A compressed error that is empty, cut off or larger than 64 KiB counts as one without a type or text: the status decides about the retry and the checkout gets the fixed text.
+
+The Messages rows were recorded with Claude Code 2.1.358 and Pi 1.11.0, both run against this proxy and a stand-in provider. `test/claude-code-recoveries.json` holds each provider text, the sentence sent and the recorded reaction. Its `failures` hold the text each client reports for a 429, 503, 529 and `usage_limit_reached`, and the status the workspace bridge reads from it. The test fails when an image pin moves away from those versions. Record the reactions again before changing the file. Errors inside a stream that started with 200 pass through as they came.
+
 ### Closed Claude Messages route
 
 The original capture used bridge commit `743aaba5b85a3a788258fd1d1998b6dacc6e790c`, Claude Code 2.1.321 and SDK 0.3.321. The 2.1.358 workspace captures retained the same tool shapes. `src/skills.ts` at that bridge revision defines MCP server `custom-tools`. The Claude Code binary defines `DeferredToolPlaceholder` with description `Reserved placeholder that keeps deferred tool loading active; never call this tool.`, `input_schema: {"type":"object","properties":{}}` and `defer_loading: true`. The proxy accepts that exact placeholder or the five `mcp__custom-tools__{read,grep,find,ls,bash}` definitions, with exactly name, description and input_schema. Every typed tool, unknown tool, extra tool key and connector is refused.
 
 Header names and the exact beta string are closed to the captured Claude Code request. `anthropic-version` must be `2023-06-01`. Body keys are context_management, max_tokens, messages, metadata, model, output_config, stream, system, thinking and tools. The pinned Claude Code request builder can also send tool_choice and temperature: choice is auto/any/none or a named approved MCP tool, with optional disable_parallel_tool_use; temperature is finite and between 0 and 1. Metadata allows only user_id. Output config allows only effort (low/medium/high/xhigh/max). Speed and other feature switches are refused.
 
-`test/messages.test.ts` feeds an independently authored capture-shaped fixture through the real HTTP router and proxy into a fake upstream. It checks exact headers, original body bytes, compressed and uncompressed stream bytes, SDK-like gzip decoding, both admitted targets, and extra beta/header/body/tool refusals. A separate loopback-upstream test uses the production Node HTTP transport and proves it adds neither Fetch metadata nor trace headers. It uses Web HTTP requests so the test client's Node Fetch metadata cannot silently widen the captured header set. Real Claude traffic still needs the desk's post-build capture.
+`test/messages.test.ts` feeds an independently authored capture-shaped fixture through the real HTTP router and proxy into a fake upstream. It checks exact headers, the client's own body bytes, compressed and uncompressed stream bytes, SDK-like gzip decoding, both admitted targets, and extra beta/header/body/tool refusals. A separate loopback-upstream test uses the production Node HTTP transport and proves it adds neither Fetch metadata nor trace headers. It uses Web HTTP requests so the test client's Node Fetch metadata cannot silently widen the captured header set. Real Claude traffic still needs the desk's post-build capture.
 
 ## Image and rollout
 

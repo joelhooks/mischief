@@ -64,7 +64,7 @@ it.effect(
         HttpClient.HttpClient
       );
 
-      const rawBody = JSON.stringify(capturedBody, null, 2);
+      const wire = JSON.stringify(capturedBody);
 
       const headers = {
         ...capturedHeaders,
@@ -82,7 +82,6 @@ it.effect(
         forward({
           body: capturedBody,
           headers,
-          rawBody,
           target: "/v1/messages?beta=true",
         })
       ).pipe(
@@ -104,13 +103,11 @@ it.effect(
           ...capturedHeaders,
           authorization: "Bearer host-only-key",
           connection: "close",
-          "content-length": String(
-            new TextEncoder().encode(rawBody).byteLength
-          ),
+          "content-length": String(new TextEncoder().encode(wire).byteLength),
           host: new URL(endpoint.url).host,
         },
       ]);
-      expect(yield* Ref.get(bodies)).toEqual([rawBody]);
+      expect(yield* Ref.get(bodies)).toEqual([wire]);
     }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest))
 );
 

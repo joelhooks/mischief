@@ -28,7 +28,7 @@ it.effect.prop(
               request,
               new Response(
                 compressed
-                  ? gzipSync("x".repeat(64 * 1024 + 1))
+                  ? gzipSync("x".repeat(64 * 1024 + 1), { level: 0 })
                   : "x".repeat(64 * 1024 + 1),
                 {
                   headers: {

@@ -86,7 +86,7 @@ it.effect.prop(
           Effect.map((response) => HttpServerResponse.toWeb(response))
         );
 
-      const rawBody = JSON.stringify(capturedBody, null, 2);
+      const rawBody = JSON.stringify(capturedBody);
 
       const headers = {
         ...capturedHeaders,

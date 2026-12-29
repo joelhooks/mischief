@@ -1,5 +1,3 @@
-import { gunzipSync, inflateSync } from "node:zlib";
-
 import { defineContract } from "@mischief/capability/contract";
 import { implement } from "@mischief/capability/implement";
 import { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
@@ -8,6 +6,7 @@ import {
   Effect,
   Layer,
   Option,
+  Predicate,
   Redacted,
   Ref,
   Schema,
@@ -23,6 +22,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 
+import { inlineContentRefusal } from "./browser-tools.js";
 import { readBody } from "./http.js";
 import { MESSAGE_HOP_HEADERS, validateMessages } from "./messages.js";
 import {
@@ -49,6 +49,11 @@ import {
   routeForModel,
 } from "./protocol.js";
 import type { ProxyHealth } from "./protocol.js";
+import {
+  clientError,
+  providerErrorOf,
+  retryableProvider,
+} from "./provider-errors.js";
 import { proxyHealthRoute } from "./proxy-health.js";
 import { isRedirect, withoutRedirects } from "./redirects.js";
 import { collectBytes } from "./runner.js";
@@ -241,16 +246,78 @@ const ProxyInput = Schema.Struct({
   body: MessageBody,
   headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   peer: Schema.optionalKey(Schema.String),
-  rawBody: Schema.optionalKey(Schema.String),
   target: Schema.optionalKey(
     Schema.Literals(["/v1/responses", "/v1/messages", "/v1/messages?beta=true"])
   ),
 });
 
-const requestWire = (request: typeof ProxyInput.Type, messages: boolean) =>
-  messages && request.rawBody !== undefined
-    ? request.rawBody
-    : JSON.stringify(request.body);
+const CONTENT_FIELDS = new Set([
+  "content",
+  "file_id",
+  "file_url",
+  "image_url",
+  "input",
+  "mcp_servers",
+  "messages",
+  "output",
+  "source",
+  "system",
+  "tool",
+  "tool_choice",
+  "tools",
+  "type",
+  "url",
+]);
+
+const contentField = (path: string) =>
+  path
+    .slice(0, 256)
+    .replaceAll(/[^.[\]]+/gu, (part) =>
+      CONTENT_FIELDS.has(part) || /^\d{1,7}$/u.test(part) ? part : "*"
+    );
+
+const requireInlineContent = Effect.fn("PeonProxy.requireInlineContent")(
+  function* requireInlineContent(body: ProxyBody, messages: boolean) {
+    const rejected = inlineContentRefusal(body, messages);
+
+    if (rejected !== null) {
+      return yield* refusal(
+        `Refused ${contentField(rejected.field)}: a sealed checkout sends text, images, documents, thinking, and its own tool calls and results, all inline. Put an image or PDF there as base64 data, without an address or file ID, name tools only in the top-level tools field, and retry.`,
+        403
+      );
+    }
+
+    return yield* Effect.void;
+  }
+);
+
+const MAX_BODY_DEPTH = 256;
+
+const nestedDeeply = (body: ProxyBody) => {
+  let level: unknown[] = [body];
+
+  for (let depth = 0; depth < MAX_BODY_DEPTH; depth += 1) {
+    level = level.flatMap((value) =>
+      Predicate.isObjectOrArray(value) ? Object.values(value) : []
+    );
+
+    if (level.length === 0) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+const checkedWire = (body: ProxyBody) =>
+  nestedDeeply(body)
+    ? Effect.fail(
+        refusal(
+          `The request nests JSON deeper than ${MAX_BODY_DEPTH} levels. Flatten the tool arguments or content and retry.`,
+          403
+        )
+      )
+    : Effect.succeed(JSON.stringify(body));
 
 const upstreamRequest = (
   upstream: string,
@@ -269,7 +336,7 @@ const upstreamRequest = (
           Object.entries(request.headers ?? {}).filter(
             ([header]) =>
               !MESSAGE_HOP_HEADERS.has(header) &&
-              !["authorization", "x-api-key"].includes(header)
+              !["authorization", "content-type", "x-api-key"].includes(header)
           )
         )
       ),
@@ -328,30 +395,6 @@ const withMessagesHeaders = (
         ),
       }
     : output;
-
-const ProviderError = Schema.Struct({
-  error: Schema.Struct({ type: Schema.String }),
-});
-
-const providerErrorOf = (bytes: Uint8Array, encoding: string | undefined) => {
-  const decompress = encoding === "gzip" ? gunzipSync : inflateSync;
-
-  const decoded =
-    encoding === "gzip" || encoding === "deflate"
-      ? decompress(bytes, { maxOutputLength: 64 * 1024 })
-      : bytes;
-
-  return Schema.decodeUnknownOption(Schema.fromJsonString(ProviderError))(
-    new TextDecoder().decode(decoded)
-  );
-};
-
-const retryableProvider = (
-  status: number,
-  error: Option.Option<typeof ProviderError.Type>
-) =>
-  [429, 503, 529].includes(status) ||
-  (Option.isSome(error) && error.value.error.type === "overloaded_error");
 
 const TransportCause = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
@@ -479,6 +522,10 @@ export class Proxy extends Context.Service<
             ? yield* validateMessages(request.body, request.headers ?? {})
             : yield* validateResponses(request).pipe(Effect.as(null));
 
+          yield* requireInlineContent(request.body, messages);
+
+          const wire = yield* checkedWire(request.body);
+
           yield* Effect.acquireRelease(
             Effect.gen(function* admit() {
               const admitted = yield* Ref.modify(count, (running) => [
@@ -497,8 +544,6 @@ export class Proxy extends Context.Service<
             }),
             () => Ref.update(count, (running) => running - 1)
           );
-
-          const wire = requestWire(request, messages);
 
           const outputKey = outputKeyFor(messages);
 
@@ -622,25 +667,10 @@ export class Proxy extends Context.Service<
               )
             );
 
-            const error = yield* Effect.try({
-              catch: () =>
-                refusal(
-                  `The ${provider} upstream returned an unreadable compressed error or exceeded the decoded 64 KiB error cap (status ${response.status}). Check the upstream and retry.`,
-                  503
-                ),
-              try: () => providerErrorOf(bytes, encoding),
-            });
+            const error = providerErrorOf(bytes, encoding);
 
             if (!retryableProvider(response.status, error) || delay === 8000) {
-              return withMessagesHeaders(
-                {
-                  body: Stream.make(bytes),
-                  contentType,
-                  status: response.status,
-                },
-                response.headers,
-                messages
-              );
+              return yield* clientError(provider, response, error, messages);
             }
           }
 
@@ -684,11 +714,9 @@ export const proxyRoute = Effect.gen(function* proxyResponse() {
     );
   }
 
-  const text = yield* readBody;
-
   const body = yield* Schema.decodeUnknownEffect(
     Schema.fromJsonString(MessageBody)
-  )(text).pipe(
+  )(yield* readBody).pipe(
     Effect.mapError(() =>
       refusal(
         "Invalid Responses JSON object. Send model gpt-6.1-sol, input and Pi function tools to POST /v1/responses."
@@ -700,7 +728,6 @@ export const proxyRoute = Effect.gen(function* proxyResponse() {
     body,
     headers: modelHeaders(incoming.headers),
     peer: socketPeer(incoming.peerAddress),
-    rawBody: text,
     target: incoming.url,
   });
 

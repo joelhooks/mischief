@@ -6,7 +6,6 @@ import {
   Effect,
   Layer,
   Option,
-  Predicate,
   Redacted,
   Ref,
   Schema,
@@ -22,6 +21,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 
+import { depthRefusal } from "./body-depth.js";
 import { inlineContentRefusal } from "./browser-tools.js";
 import { readBody } from "./http.js";
 import { MESSAGE_HOP_HEADERS, validateMessages } from "./messages.js";
@@ -263,33 +263,13 @@ const requireInlineContent = Effect.fn("PeonProxy.requireInlineContent")(
   }
 );
 
-const MAX_BODY_DEPTH = 256;
+const checkedWire = (body: ProxyBody) => {
+  const refused = depthRefusal(body);
 
-const nestedDeeply = (body: ProxyBody) => {
-  let level: unknown[] = [body];
-
-  for (let depth = 0; depth < MAX_BODY_DEPTH; depth += 1) {
-    level = level.flatMap((value) =>
-      Predicate.isObjectOrArray(value) ? Object.values(value) : []
-    );
-
-    if (level.length === 0) {
-      return false;
-    }
-  }
-
-  return true;
+  return refused === null
+    ? Effect.succeed(JSON.stringify(body))
+    : Effect.fail(refused);
 };
-
-const checkedWire = (body: ProxyBody) =>
-  nestedDeeply(body)
-    ? Effect.fail(
-        refusal(
-          `Refused the request body as a whole: it nests JSON deeper than ${MAX_BODY_DEPTH} levels. Flatten the tool arguments or content and retry.`,
-          403
-        )
-      )
-    : Effect.succeed(JSON.stringify(body));
 
 const upstreamRequest = (
   upstream: string,

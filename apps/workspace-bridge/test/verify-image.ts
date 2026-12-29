@@ -212,6 +212,7 @@ const verify = async (model: string) => {
     ANTHROPIC_AUTH_TOKEN: "proxy",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     DISABLE_AUTOUPDATER: "1",
+    CLAUDE_CODE_NO_MODEL_FALLBACK: "1",
     DISABLE_TELEMETRY: "1",
   };
 

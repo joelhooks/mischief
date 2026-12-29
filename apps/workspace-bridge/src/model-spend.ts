@@ -33,10 +33,13 @@ export interface ModelMeter {
   ) => Effect.Effect<void, BridgeFailure>;
 }
 
+type OnBox = (peonId: string) => Effect.Effect<void>;
+
 export type ModelSpend = (
   peer: string,
   requestBytes: number,
-  outputTokens?: number
+  outputTokens?: number,
+  onBox?: OnBox
 ) => Effect.Effect<
   (ModelMeter & { readonly outputTokens: number }) | undefined,
   BridgeFailure
@@ -59,7 +62,8 @@ export const admitModel = Effect.fnUntraced(function* admitRequest(
   peer: string | undefined,
   bytes: number,
   body: ModelBody,
-  outputKey: OutputKey
+  outputKey: OutputKey,
+  onBox?: OnBox
 ) {
   if (spend === undefined) {
     return yield* Effect.undefined;
@@ -73,7 +77,7 @@ export const admitModel = Effect.fnUntraced(function* admitRequest(
     );
   }
 
-  return yield* spend(peer ?? "", bytes, requested);
+  return yield* spend(peer ?? "", bytes, requested, onBox);
 });
 
 export const outputKeyFor = (messages: boolean) =>
@@ -274,7 +278,8 @@ export const modelSpend = (
   return Effect.fn("ModelSpend.admit")(function* admit(
     peer: string,
     requestBytes: number,
-    outputTokens?: number
+    outputTokens?: number,
+    onBox?: OnBox
   ) {
     if (restricted && legacyWorkspacePeer(peer)) {
       return yield* Effect.undefined;
@@ -308,6 +313,10 @@ export const modelSpend = (
         orElse: () => Effect.fail(managerUnavailable()),
       })
     );
+
+    if (permit.peonId !== undefined && onBox !== undefined) {
+      yield* onBox(permit.peonId);
+    }
 
     if (permit.status === "denied") {
       return yield* refusal(spendMessage(permit.reason), 429);

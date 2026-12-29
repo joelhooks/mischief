@@ -42,6 +42,7 @@ import { FullProxy, fullProxyRoutes } from "../src/full-proxy.js";
 import { managerKey, meterResponse, modelSpend } from "../src/model-spend.js";
 import { refusal } from "../src/protocol.js";
 import { Proxy, proxyRoutes } from "../src/proxy.js";
+import { replaceLog } from "./log-fixture.js";
 
 const frame = (body: Schema.Json) => `data: ${JSON.stringify(body)}\r\n\r\n`;
 
@@ -225,11 +226,29 @@ for (const surface of ["full", "restricted"] as const) {
             },
           });
 
+        const lines: string[] = [];
+        yield* replaceLog((line) => {
+          lines.push(line);
+        });
+
         const first = yield* post();
         expect(first.status).toBe(200);
         expect(yield* first.text).toBe(completed);
         const capped = yield* post();
         expect(capped.status).toBe(429);
+
+        expect(lines).toEqual(
+          surface === "full"
+            ? [
+                expect.stringMatching(
+                  /"outcome":"forwarded","reason":null,"peonId":"real","peer":"127\.0\.0\.1"/u
+                ),
+                expect.stringMatching(
+                  /"outcome":"refused","reason":"spend","peonId":"real","peer":"127\.0\.0\.1"/u
+                ),
+              ]
+            : []
+        );
 
         const error = yield* capped.json.pipe(
           Effect.flatMap(

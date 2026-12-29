@@ -18,6 +18,7 @@ const End = Schema.Struct({
       ])
     ),
     errorMessage: Schema.optionalKey(Schema.String),
+    responseModel: Schema.optionalKey(Schema.String),
     role: Schema.Literal("assistant"),
     stopReason: Schema.Literals(["stop", "length", "error", "aborted"]),
     usage: CompletionSchema.fields.usage,
@@ -36,6 +37,55 @@ const malformed = () =>
       "Pi returned an incomplete or unsupported JSON event stream. Check the bridge's pinned Pi and claude-bridge versions before resuming the run.",
     status: 502,
   });
+
+const DECLINED =
+  /^API Error: (?!\d{3}\b)[^\n]*(?:safeguards flagged|can['’]t help with this)/u;
+
+const REWORD =
+  "Reword the request or name another approved model, then submit it as new work.";
+
+export const declinedFailure = (diagnostic: string, advice = REWORD) =>
+  DECLINED.test(diagnostic)
+    ? new BridgeFailure({
+        message: `The model declined this request. The provider is healthy and the same text gets the same answer, so do not repeat it unchanged. ${advice}`,
+        status: 400,
+      })
+    : null;
+
+const DATED = /^-(?:\d{8}|\d{4}-\d{2}-\d{2})$/u;
+
+const servedAs = (served: string, requested: string) =>
+  served === requested ||
+  (served.startsWith(requested) && DATED.test(served.slice(requested.length)));
+
+const MODEL_NAME = /^[\w.:-]{1,64}$/u;
+
+export const servedModelFailure = (served: string, requested: string) =>
+  servedAs(served, requested)
+    ? null
+    : new BridgeFailure({
+        message: `${MODEL_NAME.test(served) ? served : "Another model"} answered a request for ${requested}, so the answer was discarded. Check the provider's model routing, then submit the request as new work.`,
+        status: 400,
+      });
+
+const unreportedModel = (requested: string) =>
+  new BridgeFailure({
+    message: `Pi did not report which model answered, so an answer from a model other than ${requested} would go unnoticed. Point MISCHIEF_OPUS_EXTENSION at pi-claude-bridge fb26fe8 or later, then resume the run.`,
+    status: 503,
+  });
+
+const identityFailure = (
+  served: string | undefined,
+  requested: string | undefined
+) => {
+  if (requested === undefined) {
+    return null;
+  }
+
+  return served === undefined
+    ? unreportedModel(requested)
+    : servedModelFailure(served, requested);
+};
 
 export const failureOf = (
   exitCode: number,
@@ -97,7 +147,12 @@ const outputLimit =
   /^API Error: Claude's response exceeded the \d+ output token maximum\. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable\.$/u;
 
 export const completionOf = Effect.fn("Bridge.completionOf")(
-  function* completionOf(stdout: string, exitCode: number, stderr: string) {
+  function* completionOf(
+    stdout: string,
+    exitCode: number,
+    stderr: string,
+    requested?: string
+  ) {
     let completion: Completion | undefined;
 
     for (const line of stdout.split("\n")) {
@@ -140,7 +195,17 @@ export const completionOf = Effect.fn("Bridge.completionOf")(
       const stopReason = truncated ? "length" : message.stopReason;
 
       if (stopReason === "error" || stopReason === "aborted") {
-        return yield* failureOf(exitCode, message.errorMessage ?? stderr);
+        const diagnostic = message.errorMessage ?? stderr;
+
+        return yield* (
+          declinedFailure(diagnostic) ?? failureOf(exitCode, diagnostic)
+        );
+      }
+
+      const misattributed = identityFailure(message.responseModel, requested);
+
+      if (misattributed !== null) {
+        return yield* misattributed;
       }
 
       if (completion !== undefined) {

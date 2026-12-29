@@ -47,14 +47,18 @@ export const SpendAdmission = Schema.Struct({
   outputTokens: Schema.optionalKey(Positive),
 });
 
+const Admitted = { peonId: Schema.optionalKey(PeonId) };
+
 export const SpendPermit = Schema.Union([
-  Schema.Struct({ status: Schema.Literal("uncapped") }),
+  Schema.Struct({ ...Admitted, status: Schema.Literal("uncapped") }),
   Schema.Struct({
+    ...Admitted,
     status: Schema.Literal("metered"),
     receipt: Receipt,
     outputTokens: Positive,
   }),
   Schema.Struct({
+    ...Admitted,
     status: Schema.Literal("denied"),
     reason: Schema.Literals(["rate", "daily"]),
   }),

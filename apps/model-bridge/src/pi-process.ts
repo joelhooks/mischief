@@ -81,6 +81,7 @@ export const childEnvironment = (
 ) => ({
   CLAUDE_BRIDGE_DEBUG: "0",
   CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxTokens),
+  CLAUDE_CODE_NO_MODEL_FALLBACK: "1",
   HOME: home,
   LANG: "C.UTF-8",
   PATH: process.env.PATH,
@@ -318,7 +319,12 @@ export class PiProcess extends Context.Service<
 
             yield* refuseCustom(request.model, stderr);
 
-            return yield* completionOf(stdout, Number(exit), stderr);
+            return yield* completionOf(
+              stdout,
+              Number(exit),
+              stderr,
+              request.model
+            );
           },
           Effect.scoped,
           Effect.catchTag("PlatformError", () =>

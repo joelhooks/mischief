@@ -42,7 +42,7 @@ Rebuild any derived browser image against the new full digest and repeat `verify
 
 ## Provider error signals
 
-Pi and Claude Code recognise some provider errors by their wording, and both model proxies send their own sentences for those. Check them again at every Pi or Claude Code upgrade: run the new binaries through the proxy against a stand-in provider, with the texts in `test/claude-code-recoveries.json`, and compare the reactions. Do it for both proxies, the full one with the settings from `image/full`, where Pi compacts and retries. Compare Pi's `isRetryableAssistantError` on the provider's text and on ours for every kind of 429. Check too that a run at every thinking level and one with a long history get no 403 from the proxy. Update the file only with what you recorded. See [Provider errors](../README.md#provider-errors).
+Pi and Claude Code recognise some provider errors by their wording, and both model proxies send their own sentences for those. Check them again at every Pi or Claude Code upgrade: run the new binaries through the proxy against a stand-in provider, with the texts in `test/claude-code-recoveries.json`, and compare the reactions. Do it for both proxies, the full one with the settings from `image/full`, where Pi compacts and retries. Compare Pi's `isRetryableAssistantError` on the provider's text and on ours for every kind of 429. Check too that a run at every thinking level and one with a long history get no 403 from the proxy. Record the texts for a declined request too, in `apps/model-bridge/test/claude-code-declines.json`, and check that no request to another model follows. Update the files only with what you recorded. See [Provider errors](../README.md#provider-errors).
 
 ## Proxy model alarms
 
@@ -60,6 +60,8 @@ On the box host, poll unauthenticated `GET /healthz` on both proxy listeners: re
 Watch each proxy's startup error log for `peon_proxy_models_degraded`. One event names the `setting`, zero-based `positions` of discarded entries, `missing` baseline models (Sol or 5.5), and served `models`. The proxy discards unknowns, non-strings and later duplicates without printing their values. It serves the remaining IDs, reports `degraded` and a `dropped` count, and returns 403 for unserved IDs. Invalid JSON, a non-array or no usable ID stops startup. Restore the affected list, restart that proxy and verify health and the expected IDs again. Health checks never book spend or contact the provider.
 
 ## Switch order and recovery
+
+`CLAUDE_CODE_NO_MODEL_FALLBACK=1` is part of the images: checkouts get it from `entrypoint.sh`, so only from a rebuilt checkout image. The box service also passes it to every full box container it creates; an existing container keeps the environment it was created with. Until then a declined request ends in the proxy's 403 for `claude-opus-4-8`.
 
 **Do not merge either Worker change (packet B or the `spawnPeon` Worker half) until step 3 is complete. For `spawnPeon`, also upgrade the box service first.** The box decoder can merge early: it accepts the five exact IDs without changing how stored aliases resolve. Any Worker release from main, even an unrelated one, would otherwise send new `opus` jobs to 5.6 too soon. The old box service rejects exact model IDs with HTTP 400 before creating a box. The Worker records a terminal `BoxSpawnRejected` and leaves the peon suspended. After fixing the service, use a fresh peon ID.
 

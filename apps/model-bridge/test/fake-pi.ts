@@ -87,6 +87,7 @@ const text = JSON.stringify({
   inheritedOwner: process.env.MUSTER_OWNER_NAME ?? null,
   input,
   maxTokens: process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS,
+  noModelFallback: process.env.CLAUDE_CODE_NO_MODEL_FALLBACK ?? null,
   ratking: process.env.RATKING_NAME,
   settings: Schema.decodeSync(Schema.fromJsonString(Schema.Json))(
     readFileSync(path.join(agentDir, "settings.json"), "utf-8")
@@ -101,10 +102,22 @@ if (process.argv.includes("/race.ts")) {
 
 process.stderr.write(`diagnostic must not be logged: ${input}`);
 
+const requested = process.argv[process.argv.indexOf("--model") + 1]?.replace(
+  "claude-bridge/",
+  ""
+);
+
+const responseModel = process.argv.includes("/switched.ts")
+  ? "claude-opus-4-8"
+  : requested;
+
+const unreported = process.argv.includes("/unreported.ts");
+
 process.stdout.write(
   `${JSON.stringify({
     message: {
       content: [{ text, type: "text" }],
+      responseModel: unreported ? undefined : responseModel,
       role: "assistant",
       stopReason: "stop",
       usage: { cacheRead: 3, cacheWrite: 4, input: 1, output: 2 },

@@ -1,4 +1,8 @@
-import { completionOf } from "@mischief/model-bridge/pi-output";
+import {
+  completionOf,
+  declinedFailure,
+  servedModelFailure,
+} from "@mischief/model-bridge/pi-output";
 import { CompletionSchema } from "@mischief/model-bridge/protocol";
 import { Effect, Option, Schema } from "effect";
 
@@ -14,6 +18,7 @@ const Assistant = Schema.Struct({
   message: Schema.Struct({
     content: Schema.Array(Schema.Unknown),
     errorMessage: Schema.optionalKey(Schema.String),
+    responseModel: Schema.optionalKey(Schema.String),
     role: Schema.Literal("assistant"),
     stopReason: Schema.Literals([
       "stop",
@@ -25,6 +30,20 @@ const Assistant = Schema.Struct({
     usage: CompletionSchema.fields.usage,
   }),
 });
+
+const answeredByOther = (
+  { responseModel, stopReason }: typeof Assistant.Type.message,
+  provider: string | undefined
+) =>
+  provider === undefined ||
+  responseModel === undefined ||
+  stopReason === "error" ||
+  stopReason === "aborted"
+    ? null
+    : servedModelFailure(
+        responseModel,
+        provider.slice(provider.indexOf("/") + 1)
+      );
 
 const CompletionStatus = Schema.Literals([
   400, 401, 403, 404, 413, 429, 500, 502, 503, 504,
@@ -59,7 +78,13 @@ export const providerFailure = (
   );
 };
 
-export const workspaceCompletionReader = (provider?: string) => {
+export const NEW_BOX =
+  "The declined text stays in this box's history, so further prompts in this box will probably be declined as well. Save the work, start a new box and reword the request there.";
+
+export const workspaceCompletionReader = (
+  provider?: string,
+  declineAdvice?: string
+) => {
   let final: typeof Assistant.Type.message | undefined;
 
   const usage = {
@@ -117,6 +142,12 @@ export const workspaceCompletionReader = (provider?: string) => {
       )
     );
 
+    const misattributed = answeredByOther(assistant.message, provider);
+
+    if (misattributed !== null) {
+      return yield* misattributed;
+    }
+
     for (const key of ["cacheRead", "cacheWrite", "input", "output"] as const) {
       usage[key] += assistant.message.usage[key];
     }
@@ -137,9 +168,11 @@ export const workspaceCompletionReader = (provider?: string) => {
     }
 
     if (final.stopReason === "error" || final.stopReason === "aborted") {
-      return yield* providerFailure(
-        final.errorMessage ?? "",
-        provider ?? "peon/gpt-6.1-sol"
+      const diagnostic = final.errorMessage ?? "";
+
+      return yield* (
+        declinedFailure(diagnostic, declineAdvice) ??
+          providerFailure(diagnostic, provider ?? "peon/gpt-6.1-sol")
       );
     }
 

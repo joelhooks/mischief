@@ -3,6 +3,7 @@ import { expect, it } from "@effect/vitest";
 import { Effect, FileSystem, Path, Result, Schema, Stream } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 
+import declines from "../../model-bridge/test/claude-code-declines.json" with { type: "json" };
 import { promptEvents } from "../src/box/prompt-events.js";
 import { workspaceCompletion } from "../src/pi-output.js";
 import recordings from "./pi-retry-recordings.json" with { type: "json" };
@@ -24,13 +25,18 @@ const chunksOf = (bytes: Uint8Array, size: number) => {
   return chunks;
 };
 
-const readBox = (stdout: string, exit: number, size: number) =>
+const readBox = (
+  stdout: string,
+  exit: number,
+  size: number,
+  provider: string
+) =>
   Effect.gen(function* readStream() {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const dir = yield* fs.makeTempDirectoryScoped();
     const file = yield* fs.open(path.join(dir, "events.jsonl"), { flag: "w" });
-    const events = promptEvents(file, model);
+    const events = promptEvents(file, provider);
 
     yield* events.consume(
       Stream.fromIterable(chunksOf(new TextEncoder().encode(stdout), size))
@@ -42,10 +48,14 @@ const readBox = (stdout: string, exit: number, size: number) =>
 const readBoth = Effect.fnUntraced(function* readBoth(
   stdout: string,
   exit: number,
-  size: number
+  size: number,
+  provider: string = model
 ) {
-  const box = yield* readBox(stdout, exit, size);
-  const plan = yield* Effect.result(workspaceCompletion(stdout, exit, model));
+  const box = yield* readBox(stdout, exit, size, provider);
+
+  const plan = yield* Effect.result(
+    workspaceCompletion(stdout, exit, provider)
+  );
 
   expect(box.pipe(Result.map(({ completion }) => completion))).toEqual(plan);
 
@@ -61,6 +71,104 @@ const Recorded = Schema.Struct({
   ),
   type: Schema.String,
 });
+
+const assistantEnd = (message: Readonly<Record<string, Schema.Json>>) => ({
+  message: {
+    content: [{ text: "answer", type: "text" }],
+    role: "assistant",
+    stopReason: "stop",
+    usage: { cacheRead: 0, cacheWrite: 0, input: 1, output: 1 },
+    ...message,
+  },
+  type: "message_end",
+});
+
+const opus = "claude-bridge/claude-opus-5-6";
+
+const readOpus = (events: readonly unknown[]) =>
+  readBoth(linesOf(events).join(""), 0, CHUNK, opus).pipe(
+    Effect.flatMap(Effect.fromResult)
+  );
+
+it.effect(
+  "a declined turn ends as a final 400 in fixed words, at the start and after a tool; a box is told to start a new one, a checkout is not",
+  () =>
+    Effect.gen(function* declinedTurn() {
+      for (const before of [[], [assistantEnd({ stopReason: "toolUse" })]]) {
+        for (const { client: errorMessage } of [
+          ...declines.recorded,
+          ...declines.live,
+        ]) {
+          const stdout = linesOf([
+            ...before,
+            assistantEnd({ errorMessage, stopReason: "error" }),
+          ]).join("");
+
+          const box = yield* readBox(stdout, 0, CHUNK, opus).pipe(
+            Effect.flatMap(Effect.fromResult),
+            Effect.flip
+          );
+
+          const checkout = yield* Effect.flip(
+            workspaceCompletion(stdout, 0, opus)
+          );
+
+          for (const failure of [box, checkout]) {
+            expect(failure.status).toBe(400);
+            expect(failure.message).toMatch(
+              /^The model declined this request\./u
+            );
+            expect(failure.message).not.toMatch(/safeguard|cyber|anthropic/iu);
+          }
+
+          expect(box.message).toContain("Save the work, start a new box");
+          expect(box.message).not.toContain("submit it as new work");
+          expect(checkout.message).toContain("submit it as new work");
+          expect(checkout.message).not.toContain("box");
+        }
+      }
+    }).pipe(Effect.provide(NodeServices.layer))
+);
+
+it.effect(
+  "every named answering model in a box or checkout must be the requested one; a failed turn keeps its own error",
+  () =>
+    Effect.gen(function* servedModels() {
+      const own = { responseModel: "claude-opus-5-6" };
+      const other = { responseModel: "claude-opus-4-8" };
+
+      for (const events of [
+        [assistantEnd(own)],
+        [assistantEnd({})],
+        [assistantEnd({ responseModel: "claude-opus-5-6-20261201" })],
+      ]) {
+        expect((yield* readOpus(events)).completion.text).toBe("answer");
+      }
+
+      for (const events of [
+        [assistantEnd(other)],
+        [assistantEnd({ ...other, stopReason: "toolUse" }), assistantEnd(own)],
+      ]) {
+        const failure = yield* Effect.flip(readOpus(events));
+        expect(failure.status).toBe(400);
+        expect(failure.message).toContain(
+          "claude-opus-4-8 answered a request for claude-opus-5-6"
+        );
+      }
+
+      const failed = yield* Effect.flip(
+        readOpus([
+          assistantEnd({
+            errorMessage: "API Error: 503 busy",
+            responseModel: "<synthetic>",
+            stopReason: "error",
+          }),
+        ])
+      );
+
+      expect(failed.status).toBe(503);
+    }).pipe(Effect.provide(NodeServices.layer))
+);
 
 it.effect("a turn Pi recovered by itself is done, as recorded from Pi", () =>
   Effect.gen(function* recovered() {

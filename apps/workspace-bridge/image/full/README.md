@@ -70,7 +70,23 @@ MISCHIEF_PEON_FULL_MODELS=["gpt-6.1-sol","claude-opus-5-5"]
 MISCHIEF_BOX_SPEND_KEY=<same spend bearer as peon-boxes.env>
 ```
 
-The full proxy listens only on `172.30.212.1:28013`. It forwards POST `/v1/responses` and `/v1/messages`, with optional `?beta=true`. It replaces both credential headers, passes through request fields, feature headers and tools (except that it lowers an Opus effort of `max` to `xhigh` and refuses `fallbacks`, which could name a model outside `MISCHIEF_PEON_FULL_MODELS`), holds at most eight streams, and reads at most 64 KiB of an upstream error. Metered boxes cannot start deferred Responses work (`background: true`) because the proxy would not see its usage. Returned errors carry the status, a listed error type and the proxy's own text. They omit the upstream body so a provider cannot echo the host key. See [Provider errors](../../README.md#provider-errors).
+The full proxy listens only on `172.30.212.1:28013`. It forwards POST `/v1/responses` and `/v1/messages`, with optional `?beta=true`. It replaces both credential headers, passes through request fields, feature headers and tools (except that it lowers an Opus effort of `max` to `xhigh` and refuses any second model that is not in `MISCHIEF_PEON_FULL_MODELS`), holds at most eight streams, and reads at most 64 KiB of an upstream error. Metered boxes cannot start deferred Responses work (`background: true`) because the proxy would not see its usage. Returned errors carry the status, a listed error type and the proxy's own text. They omit the upstream body so a provider cannot echo the host key. See [Provider errors](../../README.md#provider-errors).
+
+A request can name more models than its own: in `fallbacks`, in a provider tool such as an advisor or image tool, in tools added through the history, or in a field the proxy does not know. The proxy refuses `fallbacks` altogether. Everywhere else it searches the whole request for `model`, `models` and names ending in `_model` or `_models`, and answers 403 before a slot or any spend unless every name is on the list. It skips what belongs to the caller: tool schemas and examples, tool arguments, `metadata`, `env` and prompt variables. The refusal names the top-level field and position, or `*` for an unknown field.
+
+Provider tools without a model of their own pass. The spend ledger counts the tokens in the top-level `usage` only. It does not see fees per search, file search or container, image tokens, or an advisor's tokens, which Anthropic reports in `usage.iterations`.
+
+A body that nests JSON deeper than 256 levels gets a 403 before a slot or any spend, as on the sealed proxy.
+
+Every request gets one `peon_model_request` JSON line on stdout, once it is admitted or refused. The one exception is a box that disconnects while its request waits for admission: nothing is forwarded and no line is written, though the manager may already have booked the estimate. The line holds:
+
+- `outcome` (`forwarded` or `refused`) and, for a refusal, `reason`: `background`, `body`, `box unknown`, `browser tools`, `busy`, `fallbacks`, `manager`, `model`, `nesting`, `output limit`, `path`, `route`, `second model` or `spend`;
+- `peonId`, which the box manager returns at admission, and `peer`, the socket address. A request refused before admission, or one on a proxy without spend metering, has only `peer`;
+- `route` without its query, and `model`, which is null unless it is on the list;
+- `otherModels`: the approved models that tools or other fields name;
+- `tools`: a count per tool type, including tools added through the history. Dated versions count under the plain name, a tool without a type as `untyped`, and any type outside the list in `src/request-log.ts` as `other`.
+
+Nothing else the box writes reaches the line: no tool names, descriptions, arguments or text. It describes the request as the box sent it, not what a later hop adds. If the line cannot be written, the request goes on. To list the requests that used a paid tool, filter on `tools`.
 
 Upstream transport failures and HTTP 5xx responses emit one `peon_upstream_transport_error` JSON line on stderr. The line contains the model, route without its query, elapsed milliseconds, status or error class, and the proxy-generated ID sent upstream as `x-mischief-request-id`. It excludes headers, bodies, keys and raw exception text. A 503 from the proxy's own stream limit is not an upstream failure.
 

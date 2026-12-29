@@ -4,39 +4,61 @@ import { Effect, FileSystem, Layer, Schema } from "effect";
 
 import { Runner } from "../src/runner.js";
 import { dockerArguments } from "../src/sandbox.js";
+import { BRIDGE_REVISION } from "./bridge-revision.js";
 import { image, name, sha } from "./fixtures.js";
 
-it.effect(
-  "the full image links and checks the native Claude binary for each supported architecture and names a missing binary",
-  () =>
+const namelessRevision = "54432754ca2054159f5f464892c596415dedbe6a";
+
+const bridgeCheck = Effect.fnUntraced(function* bridgeCheck(
+  file: string,
+  start: string
+) {
+  const fs = yield* FileSystem.FileSystem;
+
+  const line = (yield* fs.readFileString(file))
+    .split("\n")
+    .find((instruction) => instruction.startsWith(`RUN ${start}`));
+
+  return line?.slice(4) ?? `echo 'No bridge check in ${file}'; exit 1`;
+});
+
+const shell = (bin: string, command: string, cwd = "/") =>
+  Runner.use(({ run }) =>
+    run({
+      executable: "/usr/bin/env",
+      args: [
+        `PATH=${bin}:/usr/bin:/bin`,
+        "/bin/sh",
+        "-c",
+        `exec 2>&1; cd '${cwd}'; ${command}`,
+      ],
+    })
+  );
+
+const scratch = FileSystem.FileSystem.use((fs) =>
+  fs.makeTempDirectoryScoped({
+    directory: process.cwd(),
+    prefix: ".native-claude-test-",
+  })
+);
+
+it.effect.each(["Dockerfile", "image/full/Dockerfile"])(
+  "%s accepts only the pinned bridge, links the native Claude binary for each supported architecture and names a missing binary",
+  (file) =>
     Effect.gen(function* nativeClaude() {
       const fs = yield* FileSystem.FileSystem;
-      const runner = yield* Runner;
-      const recipe = yield* fs.readFileString("image/full/Dockerfile");
 
-      const instruction = recipe
-        .split("\n")
-        .find((line) =>
-          line.startsWith("RUN set -eu; test -s /opt/claude-bridge/COMMIT")
-        );
-
-      expect(instruction).toBeDefined();
-      expect(recipe).toMatch(/^ENV .*\bCLAUDE_CODE_NO_MODEL_FALLBACK=1$/mu);
-
-      if (instruction === undefined) {
-        return;
-      }
+      const check = yield* bridgeCheck(
+        file,
+        "set -eu; test -s /opt/claude-bridge/COMMIT"
+      );
 
       for (const [machine, arch] of [
         ["x86_64", "x64"],
         ["aarch64", "arm64"],
         ["arm64", "arm64"],
       ]) {
-        const root = yield* fs.makeTempDirectoryScoped({
-          directory: process.cwd(),
-          prefix: ".native-claude-test-",
-        });
-
+        const root = yield* scratch;
         const bridge = `${root}/bridge`;
         const bin = `${root}/bin`;
         const cli = `${bridge}/native/linux-${arch}/claude`;
@@ -44,10 +66,6 @@ it.effect(
           recursive: true,
         });
         yield* fs.makeDirectory(bin);
-        yield* fs.writeFileString(
-          `${bridge}/COMMIT`,
-          "54432754ca2054159f5f464892c596415dedbe6a\n"
-        );
         yield* fs.writeFileString(
           `${bin}/uname`,
           `#!/bin/sh\nprintf '%s\\n' '${machine}'\n`,
@@ -59,23 +77,19 @@ it.effect(
           { mode: 0o700 }
         );
 
-        const command = instruction
-          .slice(4)
-          .replaceAll("/opt/claude-bridge", bridge)
-          .replaceAll("/usr/local/bin", bin);
+        const execute = shell(
+          bin,
+          check
+            .replaceAll("/opt/claude-bridge", bridge)
+            .replaceAll("/usr/local/bin", bin)
+        );
 
-        const execute = runner.run({
-          executable: "/usr/bin/env",
-          args: [
-            `PATH=${bin}:/usr/bin:/bin`,
-            "/bin/sh",
-            "-c",
-            `exec 2>&1; ${command}`,
-          ],
-        });
+        yield* fs.writeFileString(`${bridge}/COMMIT`, `${namelessRevision}\n`);
+        expect(yield* execute).toMatchObject({ exit: 1, stdout: "" });
+        expect(yield* fs.exists(`${bin}/claude`)).toBe(false);
 
-        const built = yield* execute;
-        expect(built).toMatchObject({
+        yield* fs.writeFileString(`${bridge}/COMMIT`, `${BRIDGE_REVISION}\n`);
+        expect(yield* execute).toMatchObject({
           exit: 0,
           stdout: "native-cli-proof\n",
           stderr: "",
@@ -88,6 +102,48 @@ it.effect(
           `Missing executable Claude Code binary: ${cli}`
         );
       }
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Runner.layer.pipe(Layer.provideMerge(NodeServices.layer)))
+    )
+);
+
+it.effect(
+  "the bridge stage installs only the pinned revision, and the rollout steps build that revision",
+  () =>
+    Effect.gen(function* bridgeStage() {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* scratch;
+
+      const check = yield* bridgeCheck(
+        "image/bridge.Dockerfile",
+        'set -eu; test "$(cat COMMIT)"'
+      );
+
+      yield* fs.writeFileString(
+        `${root}/npm`,
+        "#!/bin/sh\nprintf 'installed\\n'\n",
+        { mode: 0o700 }
+      );
+      yield* fs.writeFileString(
+        `${root}/node`,
+        "#!/bin/sh\nprintf '0.3.321\\n'\n",
+        { mode: 0o700 }
+      );
+
+      for (const [commit, expected] of [
+        [namelessRevision, { exit: 1, stdout: "" }],
+        [BRIDGE_REVISION, { exit: 0, stdout: "installed\n" }],
+      ] as const) {
+        yield* fs.writeFileString(`${root}/COMMIT`, `${commit}\n`);
+        expect(yield* shell(root, check, root)).toMatchObject(expected);
+      }
+
+      const rollout = yield* fs.readFileString("image/rollout.md");
+      expect(rollout).toContain(`\nrev=${BRIDGE_REVISION}\n`);
+      expect(rollout).toContain(
+        ` mischief-claude-bridge:${BRIDGE_REVISION.slice(0, 7)}-358 `
+      );
     }).pipe(
       Effect.scoped,
       Effect.provide(Runner.layer.pipe(Layer.provideMerge(NodeServices.layer)))
@@ -131,6 +187,10 @@ it.effect(
     Effect.gen(function* imageContract() {
       const fs = yield* FileSystem.FileSystem;
       const recipe = yield* fs.readFileString("Dockerfile");
+
+      expect(yield* fs.readFileString("image/full/Dockerfile")).toMatch(
+        /^ENV .*\bCLAUDE_CODE_NO_MODEL_FALLBACK=1$/mu
+      );
 
       const copies = recipe
         .split("\n")

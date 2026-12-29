@@ -5,7 +5,7 @@ RUN digest="${NODE_IMAGE##*@sha256:}"; test "${#digest}" = 64 && case "$digest" 
 WORKDIR /opt/claude-bridge
 COPY COMMIT package.json package-lock.json ./
 COPY src/ ./src/
-RUN set -eu; test "$(cat COMMIT)" = 54432754ca2054159f5f464892c596415dedbe6a; npm ci --ignore-scripts --omit=dev; test "$(node -p 'require("./node_modules/@anthropic-ai/claude-agent-sdk/package.json").version')" = 0.3.321
+RUN set -eu; test "$(cat COMMIT)" = fb26fe84b4f466ab1f1fa01717584d88cbc7cb89; npm ci --ignore-scripts --omit=dev; test "$(node -p 'require("./node_modules/@anthropic-ai/claude-agent-sdk/package.json").version')" = 0.3.321
 RUN set -eu; case "$(uname -m)" in \
     x86_64) arch=x64; hash=b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5;; \
     aarch64|arm64) arch=arm64; hash=8e28298e689f84b8fbe66f09ecf9acade601a50383a2bf4631bb33dd1c21c401;; \

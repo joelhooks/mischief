@@ -7,11 +7,11 @@ Run from the repository root on the image builder. Supply `NODE_IMAGE` (Debian g
 ```bash
 set -euo pipefail
 w=apps/workspace-bridge
-rev=54432754ca2054159f5f464892c596415dedbe6a
+rev=fb26fe84b4f466ab1f1fa01717584d88cbc7cb89
 mkdir "$STAGE" "$PROOF"
 git -C "$BRIDGE_REPO" archive "$rev" package.json package-lock.json src | tar -x -C "$STAGE"
 printf '%s\n' "$rev" > "$STAGE/COMMIT"
-docker build -f "$w/image/bridge.Dockerfile" --build-arg NODE_IMAGE="$NODE_IMAGE" -t mischief-claude-bridge:5443275-358 "$STAGE"
+docker build -f "$w/image/bridge.Dockerfile" --build-arg NODE_IMAGE="$NODE_IMAGE" -t mischief-claude-bridge:fb26fe8-358 "$STAGE"
 ```
 
 Record the resulting digest through the approved image workflow. Set `CLAUDE_BRIDGE_IMAGE` to that immutable reference. The stage uses the extension’s own lockfile, SDK 0.3.321 and the separately checksummed native `@anthropic-ai/claude-code-linux-{x64,arm64}@2.1.358`. The SDK’s bundled executable is not the selected CLI. Both final images check the executable hash and SDK version again.
@@ -30,7 +30,7 @@ verify mischief-peon:pi111 readonly
 verify mischief-peon-full:pi111 full
 ```
 
-Rebuild any derived browser image against the new full digest and repeat `verify` in full mode. Record all digests. The script uses a loopback stand-in, temporary copies of baked settings and fresh homes. It checks Sol 6.1, then Sol 6.2 and Astra in full mode only, then both exact Opus IDs, catalogue limits, wire effort, tool exposure and JSON completion. It does not run the real entrypoint or restore existing sessions. Prove those separately with the real manager and confinement checks, including read-only checkout, shell and browser tools, full-box writes, clone/restore, cleanup, memory and tmpfs headroom. A failure here means keep the previous image.
+Rebuild any derived browser image against the new full digest and repeat `verify` in full mode. Record all digests. The script uses a loopback stand-in, temporary copies of baked settings and fresh homes. It checks Sol 6.1, then Sol 6.2 and Astra in full mode only, then both exact Opus IDs, catalogue limits, wire effort, tool exposure, the answering model Pi reports for Opus, and JSON completion. It does not run the real entrypoint or restore existing sessions. Prove those separately with the real manager and confinement checks, including read-only checkout, shell and browser tools, full-box writes, clone/restore, cleanup, memory and tmpfs headroom. A failure here means keep the previous image.
 
 ## Evidence and differences
 
@@ -61,7 +61,7 @@ Watch each proxy's startup error log for `peon_proxy_models_degraded`. One event
 
 ## Switch order and recovery
 
-`CLAUDE_CODE_NO_MODEL_FALLBACK=1` is part of the images: checkouts get it from `entrypoint.sh`, so only from a rebuilt checkout image. The box service also passes it to every full box container it creates; an existing container keeps the environment it was created with. Until then a declined request ends in the proxy's 403 for `claude-opus-4-8`.
+`CLAUDE_CODE_NO_MODEL_FALLBACK=1` is part of the images: checkouts get it from `entrypoint.sh`, so only from a rebuilt checkout image. The box service also passes it to every full box container it creates; an existing container keeps the environment it was created with. Until then a declined request ends in the proxy's 403 for `claude-opus-4-8`. The check of the answering model depends on the images in the same way: it needs the extension they carry, and an existing container keeps the extension of its image.
 
 **Do not merge either Worker change (packet B or the `spawnPeon` Worker half) until step 3 is complete. For `spawnPeon`, also upgrade the box service first.** The box decoder can merge early: it accepts the five exact IDs without changing how stored aliases resolve. Any Worker release from main, even an unrelated one, would otherwise send new `opus` jobs to 5.6 too soon. The old box service rejects exact model IDs with HTTP 400 before creating a box. The Worker records a terminal `BoxSpawnRejected` and leaves the peon suspended. After fixing the service, use a fresh peon ID.
 

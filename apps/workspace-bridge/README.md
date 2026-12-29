@@ -206,7 +206,9 @@ A checkout and a full box start Claude Code with `CLAUDE_CODE_NO_MODEL_FALLBACK=
 
 `src/pi-output.ts` turns a decline into a final 400 with a fixed text. For a checkout the text says to submit reworded work anew. A full box keeps its session, and with it the declined text, so harmless prompts that follow will probably be declined too. The text for a box therefore says to save the work and start a new box. A clone does not help, because it takes the session along.
 
-`src/pi-output.ts` also refuses an answer when Pi names another model than the requested one. The pinned extension `5443275` does not report the answering model; `fb26fe8` and later do. Until an image carries that, the closed model lists of the proxies are the check for boxes and checkouts, and they cover the requested model only.
+`src/pi-output.ts` also refuses an answer when Pi names another model than the requested one. The images pin extension `fb26fe8`, the first that reports the answering model for Opus. Pi names none for the Responses models. A container from an older image does not report it either, and then only the closed model lists of the proxies apply, which cover the requested model.
+
+A box can change its own Pi and Claude Code settings, and a repository can bring a `.pi/claude-bridge.json` into its checkout. Either can turn the switch back on. The proxies still refuse the other model, so the request ends in their 403. In a box the answering model is what its own Pi reports: the check catches a wrong route at the provider, not a box that lies about itself.
 
 ### Effort on Opus
 

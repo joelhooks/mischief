@@ -1,4 +1,4 @@
-import { Predicate, Schema } from "effect";
+import { Option, Predicate, Schema } from "effect";
 
 export class BrowserToolRefused extends Schema.TaggedError<
   BrowserToolRefused,
@@ -123,6 +123,26 @@ const toolChangeRefusal = (path: string, value: typeof ObjectValue.Type) =>
     ? refuseType(`${path}.type`, value.type)
     : toolFieldRefusal(path, value);
 
+const CacheControl = Schema.Struct({
+  ttl: Schema.optionalKey(Schema.Literals(["5m", "1h"])),
+  type: Schema.Literal("ephemeral"),
+});
+
+const decodeCacheControl = Schema.decodeUnknownOption(CacheControl, {
+  onExcessProperty: "error",
+});
+
+const closedKeyRefusal = (path: string, value: typeof ObjectValue.Type) => {
+  if (Object.hasOwn(value, "__proto__")) {
+    return refuse(`${path}.__proto__`, "object");
+  }
+
+  return Object.hasOwn(value, "cache_control") &&
+    Option.isNone(decodeCacheControl(value.cache_control))
+    ? refuse(`${path}.cache_control`, fieldKind(value.cache_control))
+    : null;
+};
+
 const inlineAssetRefusal = (path: string, block: typeof ObjectValue.Type) => {
   const { image_url: imageUrl, source, type } = block;
 
@@ -207,8 +227,9 @@ const assetReferenceRefusal = (
       }
     } else if (isObject(value)) {
       const sourceRefusal =
-        (sealed && value !== body ? toolChangeRefusal(path, value) : null) ??
-        sourceReferenceRefusal(path, value.source);
+        (sealed && value !== body
+          ? (closedKeyRefusal(path, value) ?? toolChangeRefusal(path, value))
+          : null) ?? sourceReferenceRefusal(path, value.source);
 
       if (sourceRefusal !== null) {
         return sourceRefusal;

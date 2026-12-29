@@ -581,6 +581,148 @@ for (const { body, name, route } of accepted) {
   );
 }
 
+const cached = (control: Json) => ({
+  cache_control: control,
+  text: "x",
+  type: "text",
+});
+
+const cachedPlaces = {
+  "messages[0].content[0].cache_control": (control: Json) =>
+    userTurn(cached(control)),
+  "messages[0].content[0].content[0].cache_control": (control: Json) =>
+    userTurn(toolResult(cached(control))),
+  "system[0].cache_control": (control: Json) => ({
+    ...capturedBody,
+    system: [cached(control)],
+  }),
+};
+
+it.effect("cache_control holds only the type and ttl the client sends", () =>
+  Effect.gen(function* cacheControl() {
+    const { booked, post, sent } = yield* sealedProxy();
+    const wires: string[] = [];
+
+    for (const [field, bodyWith] of Object.entries(cachedPlaces)) {
+      for (const control of [
+        { type: "ephemeral" },
+        { ttl: "5m", type: "ephemeral" },
+        { ttl: "1h", type: "ephemeral" },
+      ]) {
+        const wire = JSON.stringify(bodyWith(control));
+        const reply = yield* Effect.scoped(post(messages, wire));
+        expect(reply.status, reply.text).toBe(200);
+        wires.push(wire);
+      }
+
+      for (const control of [
+        null,
+        "ephemeral",
+        [],
+        {},
+        { type: "later" },
+        { ttl: "2h", type: "ephemeral" },
+        { scope: "global", type: "ephemeral" },
+        { type: "ephemeral", x: { detail: [{}] } },
+      ]) {
+        const reply = yield* post(messages, JSON.stringify(bodyWith(control)));
+        expect(reply.status, JSON.stringify(control)).toBe(403);
+        expect(reply.text).toContain(`Refused ${field}:`);
+      }
+    }
+
+    expect(yield* Ref.get(sent)).toEqual(wires);
+    expect(yield* Ref.get(booked)).toBe(wires.length);
+  }).pipe(Effect.scoped)
+);
+
+const named = (body: Json) =>
+  JSON.stringify(body).replaceAll('"PROTO"', '"__proto__"');
+
+it.effect("a __proto__ key is refused anywhere but in tool arguments", () =>
+  Effect.gen(function* protoKey() {
+    const { booked, post, sent } = yield* sealedProxy();
+
+    for (const value of [{}, { a: 1 }, { tools: [] }, "x"]) {
+      const text = { PROTO: value, text: "x", type: "text" };
+
+      for (const [route, body, field] of [
+        [messages, { ...capturedBody, PROTO: value }, "__proto__"],
+        [
+          messages,
+          turns({ PROTO: value, content: "x", role: "user" }),
+          "messages turn",
+        ],
+        [messages, userTurn(text), "messages[0].content[0].__proto__"],
+        [responses, { ...responsesBody, PROTO: value }, "Responses field"],
+        [
+          responses,
+          input({ PROTO: value, content: [], role: "user" }),
+          "input[0].__proto__",
+        ],
+        [
+          responses,
+          userInput({ ...text, type: "input_text" }),
+          "input[0].content[0].__proto__",
+        ],
+      ] as const) {
+        const reply = yield* post(route, named(body));
+        expect(reply.status, field).toBe(
+          field === "Responses field" ? 400 : 403
+        );
+        expect(reply.text.toLowerCase()).toContain(field.toLowerCase());
+      }
+    }
+
+    expect(yield* Ref.get(sent)).toEqual([]);
+    expect(yield* Ref.get(booked)).toBe(0);
+
+    const call = named(
+      turns({ content: [readCall({ PROTO: {} })], role: "assistant" })
+    );
+
+    expect((yield* post(messages, call)).status).toBe(200);
+    expect(yield* Ref.get(sent)).toEqual([call]);
+  }).pipe(Effect.scoped)
+);
+
+it.effect.prop(
+  "the refusal of unknown top-level fields names the known ones and never repeats another",
+  {
+    known: Arbitrary.schema(
+      Schema.Array(
+        Schema.Literals([
+          "container",
+          "fallbacks",
+          "mcp_servers",
+          "service_tier",
+        ])
+      )
+    ),
+    unknown: Arbitrary.schema(Schema.NonEmptyArray(Schema.String)),
+  },
+  ({ known, unknown }) =>
+    Effect.gen(function* unknownFields() {
+      const { post, sent } = yield* sealedProxy();
+      const names = [...known, ...unknown.map((name) => `acct-fixture${name}`)];
+
+      const reply = yield* post(
+        messages,
+        JSON.stringify({
+          ...capturedBody,
+          ...Object.fromEntries(names.map((name) => [name, 1])),
+        })
+      );
+
+      expect(reply.status).toBe(403);
+      expect(reply.text).toContain(
+        `fields: ${[...new Set([...known, "*"])].join(", ")}; headers: none.`
+      );
+      expect(reply.text).not.toContain("acct-fixture");
+      expect(yield* Ref.get(sent)).toEqual([]);
+    }).pipe(Effect.scoped)
+);
+
 it.effect(
   "a duplicate key cannot carry a value to the provider that was not checked",
   () =>
@@ -680,6 +822,7 @@ it.effect(
         for (const levels of [256, 5000, 200_000]) {
           const reply = yield* post(route, nested(body, levels));
           expect(reply.status, String(levels)).toBe(403);
+          expect(reply.text).toContain("the request body as a whole");
           expect(reply.text).toContain("deeper than 256 levels");
         }
       }

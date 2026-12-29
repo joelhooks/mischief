@@ -48,6 +48,7 @@ import {
   routeForModel,
 } from "./protocol.js";
 import type { ProxyHealth } from "./protocol.js";
+import { clientError, providerErrorOf } from "./provider-errors.js";
 import { proxyHealthRoute } from "./proxy-health.js";
 import { isRedirect, withoutRedirects } from "./redirects.js";
 import { collectBytes } from "./runner.js";
@@ -70,6 +71,7 @@ const Output = Schema.Struct({
       Stream.isStream(value)
   ),
   contentType: Schema.String,
+  headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   status: Schema.Int,
 });
 
@@ -314,7 +316,7 @@ export class FullProxy extends Context.Service<
           }
 
           if (response.status >= 400) {
-            yield* collectBytes(accounted, 64 * 1024).pipe(
+            const bytes = yield* collectBytes(accounted, 64 * 1024).pipe(
               Effect.mapError(
                 preserveSpendCap(
                   refusal(
@@ -325,19 +327,15 @@ export class FullProxy extends Context.Service<
               )
             );
 
-            return {
-              body: Stream.make(
-                new TextEncoder().encode(
-                  JSON.stringify({
-                    error: {
-                      message: `Provider returned HTTP ${response.status}. Inspect provider health and retry the peon prompt.`,
-                    },
-                  })
-                )
-              ),
-              contentType: "application/json",
-              status: response.status,
-            };
+            return yield* clientError(
+              {
+                provider: `${messages ? "claude-bridge" : "peon"}/${model}`,
+                retry: "retry the peon prompt",
+              },
+              response,
+              providerErrorOf(bytes, undefined),
+              messages
+            );
           }
 
           return {
@@ -409,6 +407,7 @@ const route = Effect.gen(function* fullProxyRoute() {
 
   return HttpServerResponse.stream(result.body, {
     contentType: result.contentType,
+    headers: result.headers,
     status: result.status,
   });
 }).pipe(

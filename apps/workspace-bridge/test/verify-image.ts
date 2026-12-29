@@ -18,6 +18,8 @@ import { text as consume } from "node:stream/consumers";
 
 import { Schema } from "effect";
 
+import { BRIDGE_REVISION } from "./bridge-revision.js";
+
 const mode = process.argv.at(2);
 
 assert.ok(mode === "full" || mode === "readonly", "Pass full or readonly");
@@ -49,10 +51,7 @@ assert.equal(
   expected[process.arch]
 );
 
-assert.equal(
-  readFileSync(`${bridge}/COMMIT`, "utf-8").trim(),
-  "54432754ca2054159f5f464892c596415dedbe6a"
-);
+assert.equal(readFileSync(`${bridge}/COMMIT`, "utf-8").trim(), BRIDGE_REVISION);
 
 assert.equal(
   Schema.decodeSync(
@@ -89,6 +88,7 @@ const Event = Schema.Struct({
 });
 
 const Answer = Schema.Struct({
+  responseModel: Schema.optionalKey(Schema.String),
   role: Schema.Literal("assistant"),
   stopReason: Schema.Literal("stop"),
   content: Schema.Array(
@@ -349,8 +349,10 @@ const verify = async (model: string) => {
       (e) =>
         e.type === "message_end" &&
         Schema.is(Answer)(e.message) &&
+        (!opus || e.message.responseModel === model) &&
         e.message.content.some((part) => part.text === "OK")
-    )
+    ),
+    `No answer that names ${model}; check the bridge pin`
   );
   assert.equal(requests.length, 1);
   const [request] = requests;

@@ -21,6 +21,8 @@ const ModelName = Schema.Literals([
   "gpt-6-luna",
   "gpt-6.1-sol",
   "gpt-6.2-sol",
+  "gpt-6.3-astra",
+  "astra",
   "luna",
   "sol",
 ] satisfies (keyof typeof GATEWAY_MODELS)[]);
@@ -195,9 +197,30 @@ const single = (model: GatewayName, thinking: ThinkingLevel) =>
     think: { model, thinking },
   });
 
-it.effect("luna at max and sol at medium pass", () =>
+it.effect("Astra and Sol 6.2 refuse off and minimal before dispatch", () =>
+  Effect.gen(function* unsupported() {
+    for (const model of [
+      "astra",
+      "gpt-6.3-astra",
+      "sol",
+      "gpt-6.2-sol",
+    ] as const) {
+      for (const level of ["off", "minimal"] as const) {
+        const refusal = yield* Effect.flip(validated(single(model, level)));
+
+        expect(refusal.message).toContain(
+          `asks model "${model}" for thinking "${level}"`
+        );
+      }
+    }
+  })
+);
+
+it.effect("declared Astra, Luna and Sol levels pass", () =>
   Effect.gen(function* passing() {
     for (const [model, thinking] of [
+      ["astra", "max"],
+      ["gpt-6.3-astra", "xhigh"],
       ["luna", "max"],
       ["gpt-6-luna", "xhigh"],
       ["sol", "medium"],
@@ -220,7 +243,7 @@ it.effect(
       );
 
       expect(refused.errors).toStrictEqual([
-        'work: this think asks model "gpt-6.1-sol" for thinking "xhigh", which "gpt-6.1-sol" does not declare, so the provider would silently get a lower level. "gpt-6.1-sol" declares: off, minimal, low, medium, high. Fix: set its agent.thinking to one of those, or set its agent.model to a model that declares "xhigh" (gpt-6-luna, gpt-6.2-sol, luna, sol)',
+        'work: this think asks model "gpt-6.1-sol" for thinking "xhigh", which "gpt-6.1-sol" does not declare, so the provider would silently get a lower level. "gpt-6.1-sol" declares: off, minimal, low, medium, high. Fix: set its agent.thinking to one of those, or set its agent.model to a model that declares "xhigh" (gpt-6-luna, gpt-6.2-sol, gpt-6.3-astra, astra, luna, sol)',
       ]);
     })
 );

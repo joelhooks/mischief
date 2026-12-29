@@ -21,6 +21,8 @@ export const GATEWAY_MODELS = {
   "gpt-6-luna": "gpt-6-luna",
   "gpt-6.1-sol": "gpt-6.1-sol",
   "gpt-6.2-sol": "gpt-6.2-sol",
+  "gpt-6.3-astra": "gpt-6.3-astra",
+  astra: "gpt-6.3-astra",
   luna: "gpt-6-luna",
   sol: "gpt-6.2-sol",
 } as const;
@@ -47,6 +49,17 @@ const LIMITS: Readonly<Record<GatewayModelId, ModelLimits>> = {
     maxTokens: 128_000,
     thinkingLevelMap: { max: "max", minimal: null, off: null, xhigh: "xhigh" },
   },
+  "gpt-6.3-astra": {
+    contextWindow: 272_000,
+    maxTokens: 128_000,
+    // SAFETY: pi-ai 1.11.0 maps minimal to low, so only low through max pass through unchanged.
+    thinkingLevelMap: {
+      max: "max",
+      minimal: null,
+      off: null,
+      xhigh: "xhigh",
+    } as const,
+  },
 };
 
 export const THINK_DEFAULT: ThinkDefaults = {
@@ -58,22 +71,12 @@ export const THINK_DEFAULT_REVIEW = "2027-01-11";
 
 const PROVIDER = "cliproxy-codex";
 
-const SOL_IDS: ReadonlySet<string> = new Set([
-  GATEWAY_MODELS["gpt-6.1-sol"],
-  GATEWAY_MODELS["gpt-6.2-sol"],
-]);
-
 const bridgeSolRef = (agent: { readonly model?: string }, ref: ModelRef) =>
   ref.provider === PROVIDER &&
   ref.modelId === GATEWAY_MODELS.sol &&
   (agent.model === undefined || agent.model === "sol")
     ? { modelId: WORKSPACE_BRIDGE_SOL, provider: PROVIDER }
     : ref;
-
-const bridgeRefuses = (ref: ModelRef) =>
-  ref.provider === PROVIDER &&
-  SOL_IDS.has(ref.modelId) &&
-  ref.modelId !== WORKSPACE_BRIDGE_SOL;
 
 const DEEPSEEK_PROVIDER = "opencode-go";
 
@@ -183,6 +186,11 @@ const currentOpus = "claude-opus-5-6";
 const legacyOpus = "claude-opus-5-5";
 
 const opusIds = [legacyOpus, currentOpus] as const;
+
+const bridgeServes = (ref: ModelRef) =>
+  (ref.provider === PROVIDER && ref.modelId === WORKSPACE_BRIDGE_SOL) ||
+  (ref.provider === "claude-bridge" &&
+    opusIds.some((id) => id === ref.modelId));
 
 const opusProvider = ({ apiKey, baseUrl, fetch }: GatewayEndpoint) =>
   createProvider({
@@ -460,20 +468,16 @@ export const gatewayThinkerOptions = (
       workspaceBridge === undefined
         ? undefined
         : (agent, ref) => {
-            if (ref.provider === DEEPSEEK_PROVIDER) {
-              return Option.none();
-            }
-
             const bridged = bridgeSolRef(agent, ref);
 
             const source = models.getModel(bridged.provider, bridged.modelId);
             const { workspace } = agent;
 
-            if (bridgeRefuses(bridged)) {
-              return Option.none();
-            }
-
-            if (source === undefined || workspace === undefined) {
+            if (
+              !bridgeServes(bridged) ||
+              source === undefined ||
+              workspace === undefined
+            ) {
               return Option.none();
             }
 

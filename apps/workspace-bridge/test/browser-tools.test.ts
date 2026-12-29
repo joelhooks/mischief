@@ -264,6 +264,12 @@ const cases = [
     "string"
   ),
   refused(
+    messages,
+    messageBlock({ type: "tool_use", input: { url: assetUrl } }),
+    "messages[0].content[0].input.url",
+    "string"
+  ),
+  refused(
     responses,
     responseBlock({ type: "input_text", extra: { url: assetUrl } }),
     "input[0].content[0].extra.url",
@@ -527,6 +533,25 @@ it.effect(
               data: "eA==",
             },
           }),
+        },
+        {
+          route: messages,
+          body: {
+            messages: [
+              {
+                content: [
+                  {
+                    type: "tool_use",
+                    id: "fixture",
+                    name: "visit",
+                    input: { url: assetUrl },
+                  },
+                ],
+                role: "assistant",
+              },
+            ],
+            tools: [{ name: "visit" }],
+          },
         },
         {
           route: responses,

@@ -23,6 +23,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 
+import { inlineContentRefusal } from "./browser-tools.js";
 import { readBody } from "./http.js";
 import { MESSAGE_HOP_HEADERS, validateMessages } from "./messages.js";
 import {
@@ -241,16 +242,44 @@ const ProxyInput = Schema.Struct({
   body: MessageBody,
   headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   peer: Schema.optionalKey(Schema.String),
-  rawBody: Schema.optionalKey(Schema.String),
   target: Schema.optionalKey(
     Schema.Literals(["/v1/responses", "/v1/messages", "/v1/messages?beta=true"])
   ),
 });
 
-const requestWire = (request: typeof ProxyInput.Type, messages: boolean) =>
-  messages && request.rawBody !== undefined
-    ? request.rawBody
-    : JSON.stringify(request.body);
+const CONTENT_FIELDS = new Set([
+  "content",
+  "file_id",
+  "file_url",
+  "image_url",
+  "input",
+  "messages",
+  "output",
+  "source",
+  "system",
+  "type",
+  "url",
+]);
+
+const contentField = (path: string) =>
+  path.replaceAll(/[^.[\]]+/gu, (part) =>
+    CONTENT_FIELDS.has(part) || /^\d{1,7}$/u.test(part) ? part : "*"
+  );
+
+const requireInlineContent = Effect.fn("PeonProxy.requireInlineContent")(
+  function* requireInlineContent(body: ProxyBody, messages: boolean) {
+    const rejected = inlineContentRefusal(body, messages);
+
+    if (rejected !== null) {
+      return yield* refusal(
+        `Refused ${contentField(rejected.field)}: a sealed checkout sends its content inline. Put an image or PDF there as base64 data and everything else as text, without an address or file ID, and retry.`,
+        403
+      );
+    }
+
+    return yield* Effect.void;
+  }
+);
 
 const upstreamRequest = (
   upstream: string,
@@ -479,6 +508,8 @@ export class Proxy extends Context.Service<
             ? yield* validateMessages(request.body, request.headers ?? {})
             : yield* validateResponses(request).pipe(Effect.as(null));
 
+          yield* requireInlineContent(request.body, messages);
+
           yield* Effect.acquireRelease(
             Effect.gen(function* admit() {
               const admitted = yield* Ref.modify(count, (running) => [
@@ -498,7 +529,7 @@ export class Proxy extends Context.Service<
             () => Ref.update(count, (running) => running - 1)
           );
 
-          const wire = requestWire(request, messages);
+          const wire = JSON.stringify(request.body);
 
           const outputKey = outputKeyFor(messages);
 
@@ -684,11 +715,9 @@ export const proxyRoute = Effect.gen(function* proxyResponse() {
     );
   }
 
-  const text = yield* readBody;
-
   const body = yield* Schema.decodeUnknownEffect(
     Schema.fromJsonString(MessageBody)
-  )(text).pipe(
+  )(yield* readBody).pipe(
     Effect.mapError(() =>
       refusal(
         "Invalid Responses JSON object. Send model gpt-6.1-sol, input and Pi function tools to POST /v1/responses."
@@ -700,7 +729,6 @@ export const proxyRoute = Effect.gen(function* proxyResponse() {
     body,
     headers: modelHeaders(incoming.headers),
     peer: socketPeer(incoming.peerAddress),
-    rawBody: text,
     target: incoming.url,
   });
 

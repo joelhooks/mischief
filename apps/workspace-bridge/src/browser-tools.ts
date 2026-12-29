@@ -85,6 +85,7 @@ const responsesTranscript = new Set([
   "output_text",
   "refusal",
   "reasoning",
+  "reasoning_text",
   "function_call",
   "function_call_output",
   "custom_tool_call",
@@ -101,11 +102,64 @@ const messagesTranscript = new Set([
   "tool_result",
 ]);
 
+const inlineAssetRefusal = (path: string, block: typeof ObjectValue.Type) => {
+  const { image_url: imageUrl, source, type } = block;
+
+  if (type === "input_image" && !isDataUrl(imageUrl)) {
+    return refuse(`${path}.image_url`, fieldKind(imageUrl));
+  }
+
+  if (type === "image" || type === "document") {
+    if (!isObject(source)) {
+      return refuse(`${path}.source`, fieldKind(source));
+    }
+
+    if (
+      source.type !== "base64" &&
+      !(type === "document" && source.type === "text")
+    ) {
+      return refuseType(`${path}.source.type`, source.type);
+    }
+  }
+
+  return null;
+};
+
+const sourceReferenceRefusal = (path: string, source: BodyValue) =>
+  isObject(source) && (source.type === "url" || source.type === "file")
+    ? refuseType(
+        path === "" ? "source.type" : `${path}.source.type`,
+        source.type
+      )
+    : null;
+
+const assistantToolCalls = (body: typeof ObjectValue.Type) => {
+  const calls = new Set<BodyValue>();
+
+  for (const message of isArray(body.messages) ? body.messages : []) {
+    if (
+      isObject(message) &&
+      message.role === "assistant" &&
+      isArray(message.content)
+    ) {
+      for (const block of message.content) {
+        if (isObject(block) && block.type === "tool_use") {
+          calls.add(block);
+        }
+      }
+    }
+  }
+
+  return calls;
+};
+
 const assetReferenceRefusal = (
   body: typeof ObjectValue.Type,
-  tools: typeof ArrayValue.Type
+  tools: typeof ArrayValue.Type,
+  messages: boolean
 ) => {
   const declaredTools = new Set(tools);
+  const toolCalls = messages ? assistantToolCalls(body) : new Set<BodyValue>();
 
   const stack: { readonly path: string; readonly value: BodyValue }[] = [
     { path: "", value: body },
@@ -125,16 +179,10 @@ const assetReferenceRefusal = (
         stack.push({ path: `${path}[${index}]`, value: value[index] });
       }
     } else if (isObject(value)) {
-      const { source } = value;
+      const sourceRefusal = sourceReferenceRefusal(path, value.source);
 
-      if (
-        isObject(source) &&
-        (source.type === "url" || source.type === "file")
-      ) {
-        return refuseType(
-          path === "" ? "source.type" : `${path}.source.type`,
-          source.type
-        );
+      if (sourceRefusal !== null) {
+        return sourceRefusal;
       }
 
       for (const [key, child] of Object.entries(value)) {
@@ -147,36 +195,22 @@ const assetReferenceRefusal = (
           return refuse(field, fieldKind(child));
         }
 
-        if (
-          !declaredTools.has(value) ||
-          (key !== "parameters" && key !== "input_schema")
-        ) {
+        const toolSchema =
+          declaredTools.has(value) &&
+          (key === "parameters" || key === "input_schema");
+
+        const toolArguments = toolCalls.has(value) && key === "input";
+
+        if (!toolSchema && !toolArguments) {
           stack.push({ path: field, value: child });
         }
       }
-    }
-  }
 
-  return null;
-};
+      const assetRefusal = inlineAssetRefusal(path, value);
 
-const inlineAssetRefusal = (path: string, block: typeof ObjectValue.Type) => {
-  const { image_url: imageUrl, source, type } = block;
-
-  if (type === "input_image" && !isDataUrl(imageUrl)) {
-    return refuse(`${path}.image_url`, fieldKind(imageUrl));
-  }
-
-  if (type === "image" || type === "document") {
-    if (!isObject(source)) {
-      return refuse(`${path}.source`, fieldKind(source));
-    }
-
-    if (
-      source.type !== "base64" &&
-      !(type === "document" && source.type === "text")
-    ) {
-      return refuseType(`${path}.source.type`, source.type);
+      if (assetRefusal !== null) {
+        return assetRefusal;
+      }
     }
   }
 
@@ -217,12 +251,6 @@ const transcriptRefusal = (
           : !Predicate.isString(value.type) || !types.has(value.type)
       ) {
         return refuseType(`${path}.type`, value.type);
-      }
-
-      const assetRefusal = inlineAssetRefusal(path, value);
-
-      if (assetRefusal !== null) {
-        return assetRefusal;
       }
 
       for (const key of ["output", "content"]) {
@@ -347,7 +375,17 @@ export const browserToolRefusal = (
 
   return (
     choiceRefusal(body, tools, messages) ??
-    assetReferenceRefusal(body, tools) ??
+    assetReferenceRefusal(body, tools, messages) ??
     transcriptRefusal(body, messages)
   );
 };
+
+export const inlineContentRefusal = (
+  body: typeof ObjectValue.Type,
+  messages: boolean
+) =>
+  assetReferenceRefusal(
+    body,
+    isArray(body.tools) ? body.tools : [],
+    messages
+  ) ?? (messages ? null : transcriptRefusal(body, messages));

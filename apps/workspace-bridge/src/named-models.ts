@@ -30,10 +30,11 @@ const TOOL_CALLS = new Set<BodyValue>([
 
 export const isList = Schema.is(Schema.Array(Schema.Unknown));
 
-const approves = (approved: readonly string[], named: BodyValue): boolean =>
-  named === null ||
-  (Predicate.isString(named) && approved.includes(named)) ||
-  (isList(named) && named.every((entry) => approves(approved, entry)));
+const approves = (approved: readonly string[], named: BodyValue) =>
+  (isList(named) ? named : [named]).every(
+    (entry) =>
+      entry === null || (Predicate.isString(entry) && approved.includes(entry))
+  );
 
 const isCallerData = (holder: ModelBody, key: string) =>
   CALLER_DATA.has(key) || (key === "input" && TOOL_CALLS.has(holder.type));

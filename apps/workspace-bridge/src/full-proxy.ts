@@ -24,6 +24,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 
+import { depthRefusal } from "./body-depth.js";
 import { BROWSER_BOX_NETWORK, boxNetworkForPeer } from "./box/live-owner.js";
 import { BrowserToolRefused, browserToolRefusal } from "./browser-tools.js";
 import { readBody } from "./http.js";
@@ -98,6 +99,12 @@ const admissible = (
   models: readonly string[],
   metered: boolean
 ) => {
+  const nesting = depthRefusal(body);
+
+  if (nesting !== null) {
+    return refused("nesting", nesting);
+  }
+
   const { model } = body;
 
   if (!Schema.is(ProxyModel)(model)) {

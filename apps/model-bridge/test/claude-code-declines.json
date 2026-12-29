@@ -26,5 +26,11 @@
       "category": "reasoning_extraction",
       "client": "API Error: Opus 5.6's safeguards flagged this message (https://www.anthropic.com/legal/aup).\n\nIt looked like a request for Claude's internal reasoning. Asking for its thinking, a context dump or a session transcript can trigger this.\n\nStart a new session, or later messages can be flagged too. Then:\n- To hand off work, ask for a summary of what was done and what's left.\n- If a new session is flagged too, check CLAUDE.md and skills for an instruction like this.\n\nLearn more: https://code.claude.com/docs/en/errors#safeguards-flagged-a-request-for-claudes-reasoning\n\nDetails: `[reasoning_extraction]`\n\nMessage ID: msg_001"
     }
+  ],
+  "live": [
+    {
+      "source": "live, from a real provider, 2026-12-28",
+      "client": "API Error: claude-opus-5-6[1m]'s safeguards flagged this message (https://www.anthropic.com/legal/aup). Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate coding and cybersecurity tasks. Claude Code can't respond to this message with claude-opus-5-6[1m].\n\nTry rephrasing the request in a new session or change your model.\n\nLearn more: https://support.claude.com/en/articles/8106465\n\nDetails: `[cyber]`\n\nMessage ID: msg_001"
+    }
   ]
 }

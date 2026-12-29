@@ -61,6 +61,8 @@ Watch each proxy's startup error log for `peon_proxy_models_degraded`. One event
 
 ## Switch order and recovery
 
+`CLAUDE_CODE_NO_MODEL_FALLBACK=1` is part of the images: checkouts get it from `entrypoint.sh`, so only from a rebuilt checkout image. The box service also passes it to every full box container it creates; an existing container keeps the environment it was created with. Until then a declined request ends in the proxy's 403 for `claude-opus-4-8`.
+
 **Do not merge either Worker change (packet B or the `spawnPeon` Worker half) until step 3 is complete. For `spawnPeon`, also upgrade the box service first.** The box decoder can merge early: it accepts the five exact IDs without changing how stored aliases resolve. Any Worker release from main, even an unrelated one, would otherwise send new `opus` jobs to 5.6 too soon. The old box service rejects exact model IDs with HTTP 400 before creating a box. The Worker records a terminal `BoxSpawnRejected` and leaves the peon suspended. After fixing the service, use a fresh peon ID.
 
 1. Save both proxy environments and current image references. Install both new proxies with the legacy model sets. Check Sol and exact 5.5 from old images. If either fails, restore the old proxy before changing env or images.

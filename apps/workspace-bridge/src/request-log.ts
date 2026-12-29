@@ -49,6 +49,7 @@ export type RefusalReason =
   | "fallbacks"
   | "manager"
   | "model"
+  | "nesting"
   | "output limit"
   | "path"
   | "route"
@@ -91,7 +92,12 @@ const toolsIn = (
 };
 
 const surveyOf = (
-  { model: _model, tool_choice: _choice, ...body }: typeof ModelBodySchema.Type,
+  {
+    model: _model,
+    tool_choice: _choice,
+    type: _type,
+    ...body
+  }: typeof ModelBodySchema.Type,
   approved: readonly string[]
 ) => {
   const tools = new Map<string, number>();

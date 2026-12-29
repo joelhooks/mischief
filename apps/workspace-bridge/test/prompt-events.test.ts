@@ -91,26 +91,40 @@ const readOpus = (events: readonly unknown[]) =>
   );
 
 it.effect(
-  "a declined turn in a box or checkout ends as a final 400 in fixed words, at the start and after a tool",
+  "a declined turn ends as a final 400 in fixed words, at the start and after a tool; a box is told to start a new one, a checkout is not",
   () =>
     Effect.gen(function* declinedTurn() {
       for (const before of [[], [assistantEnd({ stopReason: "toolUse" })]]) {
-        for (const { client: errorMessage } of declines.recorded) {
-          const failure = yield* readBoth(
-            linesOf([
-              ...before,
-              assistantEnd({ errorMessage, stopReason: "error" }),
-            ]).join(""),
-            0,
-            CHUNK,
-            opus
-          ).pipe(Effect.flatMap(Effect.fromResult), Effect.flip);
+        for (const { client: errorMessage } of [
+          ...declines.recorded,
+          ...declines.live,
+        ]) {
+          const stdout = linesOf([
+            ...before,
+            assistantEnd({ errorMessage, stopReason: "error" }),
+          ]).join("");
 
-          expect(failure.status).toBe(400);
-          expect(failure.message).toMatch(
-            /^The model declined this request\./u
+          const box = yield* readBox(stdout, 0, CHUNK, opus).pipe(
+            Effect.flatMap(Effect.fromResult),
+            Effect.flip
           );
-          expect(failure.message).not.toMatch(/safeguard|cyber|anthropic/iu);
+
+          const checkout = yield* Effect.flip(
+            workspaceCompletion(stdout, 0, opus)
+          );
+
+          for (const failure of [box, checkout]) {
+            expect(failure.status).toBe(400);
+            expect(failure.message).toMatch(
+              /^The model declined this request\./u
+            );
+            expect(failure.message).not.toMatch(/safeguard|cyber|anthropic/iu);
+          }
+
+          expect(box.message).toContain("Save the work, start a new box");
+          expect(box.message).not.toContain("submit it as new work");
+          expect(checkout.message).toContain("submit it as new work");
+          expect(checkout.message).not.toContain("box");
         }
       }
     }).pipe(Effect.provide(NodeServices.layer))

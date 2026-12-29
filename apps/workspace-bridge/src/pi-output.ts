@@ -78,7 +78,13 @@ export const providerFailure = (
   );
 };
 
-export const workspaceCompletionReader = (provider?: string) => {
+export const NEW_BOX =
+  "The declined text stays in this box's history, so further prompts in this box will probably be declined as well. Save the work, start a new box and reword the request there.";
+
+export const workspaceCompletionReader = (
+  provider?: string,
+  declineAdvice?: string
+) => {
   let final: typeof Assistant.Type.message | undefined;
 
   const usage = {
@@ -165,7 +171,7 @@ export const workspaceCompletionReader = (provider?: string) => {
       const diagnostic = final.errorMessage ?? "";
 
       return yield* (
-        declinedFailure(diagnostic) ??
+        declinedFailure(diagnostic, declineAdvice) ??
           providerFailure(diagnostic, provider ?? "peon/gpt-6.1-sol")
       );
     }

@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { Effect, Layer, Redacted, Result, Schema } from "effect";
+import { Effect, Layer, Redacted, Ref, Result, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
@@ -92,8 +92,17 @@ it.effect.prop(
   {
     added: Arbitrary.schema(Schema.Array(Added).check(Schema.isMaxLength(12))),
     route: Arbitrary.schema(Schema.Literals([messages, responses])),
+    type: Arbitrary.schema(
+      Schema.Literals([
+        "tool_use",
+        "mcp_tool_use",
+        "server_tool_use",
+        "tool_definition",
+        SECRET,
+      ])
+    ),
   },
-  ({ added, route }) =>
+  ({ added, route, type }) =>
     Effect.gen(function* census() {
       const model = route === messages ? "claude-opus-5-5" : "gpt-6.1-sol";
 
@@ -125,6 +134,7 @@ it.effect.prop(
           ...toolsAt(added, "top"),
           { name: SECRET, tools: toolsAt(added, "nested"), type: "namespace" },
         ],
+        type,
       };
 
       const { entries, lines, result } = yield* recorded(
@@ -211,7 +221,22 @@ const capped =
       Effect.andThen(Effect.fail(refusal(SECRET, status)))
     );
 
+const deep = (levels: number) => "[".repeat(levels) + "]".repeat(levels);
+
 const refusals = [
+  {
+    input: {
+      body: {
+        ...sol.body,
+        input: Schema.decodeSync(Schema.fromJsonString(Schema.Unknown))(
+          deep(5000)
+        ),
+        tools: [{ type: "web_search" }],
+      },
+    },
+    reason: "nesting",
+    tools: { web_search: 1 },
+  },
   { input: { body: { ...sol.body, model: SECRET } }, reason: "model" },
   { input: { body: { ...sol.body, model: "gpt-6.2-sol" } }, reason: "model" },
   { input: { target: "/v1/messages" }, reason: "route" },
@@ -288,6 +313,40 @@ it.effect(
         { reason: "path", route: null },
       ]);
       expect(lines.join("")).not.toContain(SECRET);
+    }).pipe(Effect.scoped)
+);
+
+it.effect(
+  "a full request nested past the limit is refused before a slot, spend or the provider, with a line",
+  () =>
+    Effect.gen(function* nesting() {
+      const { booked, post, sent } = yield* modelProxy("full");
+
+      const { entries } = yield* recorded(
+        Effect.gen(function* nestedPosts() {
+          for (const field of ["input", "model_list", "models", "metadata"]) {
+            for (const levels of [256, 5000, 200_000]) {
+              const reply = yield* post(
+                responses,
+                `{"model":"gpt-6.1-sol","${field}":${deep(levels)}}`
+              );
+
+              expect(reply.status, `${field} ${levels}`).toBe(403);
+              expect(reply.text).toContain("deeper than 256 levels");
+            }
+          }
+        })
+      );
+
+      expect(entries.map(({ reason }) => reason)).toEqual(
+        Array.from({ length: 12 }, () => "nesting")
+      );
+      expect(yield* Ref.get(sent)).toEqual([]);
+      expect(yield* Ref.get(booked)).toBe(0);
+
+      const shallow = `{"model":"gpt-6.1-sol","input":${deep(250)}}`;
+      expect((yield* post(responses, shallow)).status).toBe(200);
+      expect(yield* Ref.get(sent)).toEqual([shallow]);
     }).pipe(Effect.scoped)
 );
 

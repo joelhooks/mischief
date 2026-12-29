@@ -148,29 +148,39 @@ it.effect.prop(
     })
 );
 
-it.effect(
-  "Claude Code's output ceiling error preserves partial text as length, not a completed verdict",
-  () =>
-    Effect.gen(function* truncated() {
-      const errorMessage =
-        "API Error: Claude's response exceeded the 128000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.";
+const ended = (message: Readonly<Record<string, Schema.Json>>) =>
+  JSON.stringify({
+    message: {
+      content: [{ text: "verdict", type: "text" }],
+      role: "assistant",
+      stopReason: "stop",
+      usage: { cacheRead: 0, cacheWrite: 0, input: 5, output: 1 },
+      ...message,
+    },
+    type: "message_end",
+  });
 
+const ceiling =
+  "API Error: Claude's response exceeded the 2000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.";
+
+const cutOff = (texts: readonly string[]) => ({
+  content: [...texts, ceiling].map((text) => ({ text, type: "text" })),
+  errorMessage: ceiling,
+  stopReason: "error",
+});
+
+it.effect.each([
+  { texts: ["partial"], turn: "one turn" },
+  { texts: ["part", "ial", ""], turn: "two continuations" },
+])(
+  "an answer cut off at the output ceiling after $turn keeps its text as length, not a completed verdict",
+  ({ texts }) =>
+    Effect.gen(function* truncated() {
       const result = yield* completionOf(
-        JSON.stringify({
-          type: "message_end",
-          message: {
-            role: "assistant",
-            stopReason: "error",
-            errorMessage,
-            content: [
-              { type: "text", text: "partial" },
-              { type: "text", text: errorMessage },
-            ],
-            usage: { input: 5, output: 1, cacheRead: 0, cacheWrite: 0 },
-          },
-        }),
+        ended({ ...cutOff(texts), responseModel: "claude-opus-5-6" }),
         0,
-        ""
+        "",
+        "claude-opus-5-6"
       );
 
       expect(result).toMatchObject({ stopReason: "length", text: "partial" });
@@ -184,18 +194,6 @@ it.effect(
     })
 );
 
-const ended = (message: Readonly<Record<string, Schema.Json>>) =>
-  JSON.stringify({
-    message: {
-      content: [{ text: "verdict", type: "text" }],
-      role: "assistant",
-      stopReason: "stop",
-      usage: { cacheRead: 0, cacheWrite: 0, input: 5, output: 1 },
-      ...message,
-    },
-    type: "message_end",
-  });
-
 it.effect.prop(
   "an answer counts only when the model that gave it is the requested one, with or without a date",
   {
@@ -207,8 +205,10 @@ it.effect.prop(
       Schema.Literals([
         "same",
         "dated",
+        "dated with dashes",
         "other",
         "short date",
+        "short dashed date",
         "suffix",
         "prefix",
         "synthetic",
@@ -219,12 +219,15 @@ it.effect.prop(
   ({ date, requested, naming, truncated }) =>
     Effect.gen(function* identity() {
       const day = String(date).repeat(8);
+      const dashed = `${day.slice(4)}-${day.slice(6)}-${day.slice(6)}`;
 
       const responseModel = {
         same: requested,
         dated: `${requested}-${day}`,
+        "dated with dashes": `${requested}-${dashed}`,
         other: "claude-opus-4-8",
         "short date": `${requested}-${day.slice(1)}`,
+        "short dashed date": `${requested}-${dashed.slice(1)}`,
         suffix: `${requested}-mini`,
         prefix: requested.slice(0, -2),
         synthetic: "<synthetic>",
@@ -232,17 +235,18 @@ it.effect.prop(
 
       const answered = yield* Effect.result(
         completionOf(
-          ended({
-            responseModel,
-            stopReason: truncated ? "length" : "stop",
-          }),
+          ended(
+            truncated
+              ? { ...cutOff(["verdict"]), responseModel }
+              : { responseModel }
+          ),
           0,
           "",
           requested
         )
       );
 
-      if (naming === "same" || naming === "dated") {
+      if (["same", "dated", "dated with dashes"].includes(naming)) {
         expect(Result.getOrThrow(answered).text).toBe("verdict");
 
         return;
@@ -270,7 +274,7 @@ it.effect("an answer without the name of its model is held, not returned", () =>
 );
 
 it.effect.each([
-  ...declines.recorded.map(({ client }) => client),
+  ...[...declines.recorded, ...declines.live].map(({ client }) => client),
   "API Error: Opus 5.6 can't help with this. Start a new session to continue.",
 ])(
   "a declined request ends as a final 400 in fixed words: %s",

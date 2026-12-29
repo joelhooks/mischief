@@ -41,16 +41,18 @@ const malformed = () =>
 const DECLINED =
   /^API Error: (?!\d{3}\b)[^\n]*(?:safeguards flagged|can['’]t help with this)/u;
 
-export const declinedFailure = (diagnostic: string) =>
+const REWORD =
+  "Reword the request or name another approved model, then submit it as new work.";
+
+export const declinedFailure = (diagnostic: string, advice = REWORD) =>
   DECLINED.test(diagnostic)
     ? new BridgeFailure({
-        message:
-          "The model declined this request. The provider is healthy and the same text gets the same answer, so do not resume it unchanged. Reword the request or name another approved model, then submit it as new work.",
+        message: `The model declined this request. The provider is healthy and the same text gets the same answer, so do not repeat it unchanged. ${advice}`,
         status: 400,
       })
     : null;
 
-const DATED = /^-\d{8}$/u;
+const DATED = /^-(?:\d{8}|\d{4}-\d{2}-\d{2})$/u;
 
 const servedAs = (served: string, requested: string) =>
   served === requested ||

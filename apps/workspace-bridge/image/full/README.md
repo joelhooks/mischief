@@ -76,9 +76,11 @@ A request can name more models than its own: in `fallbacks`, in a provider tool 
 
 Provider tools without a model of their own pass. The spend ledger counts the tokens in the top-level `usage` only. It does not see fees per search, file search or container, image tokens, or an advisor's tokens, which Anthropic reports in `usage.iterations`.
 
-Every request gets one `peon_model_request` JSON line on stdout, once it is admitted or refused. The line holds:
+A body that nests JSON deeper than 256 levels gets a 403 before a slot or any spend, as on the sealed proxy.
 
-- `outcome` (`forwarded` or `refused`) and, for a refusal, `reason`: `background`, `body`, `box unknown`, `browser tools`, `busy`, `fallbacks`, `manager`, `model`, `output limit`, `path`, `route`, `second model` or `spend`;
+Every request gets one `peon_model_request` JSON line on stdout, once it is admitted or refused. The one exception is a box that disconnects while its request waits for admission: nothing is forwarded and no line is written, though the manager may already have booked the estimate. The line holds:
+
+- `outcome` (`forwarded` or `refused`) and, for a refusal, `reason`: `background`, `body`, `box unknown`, `browser tools`, `busy`, `fallbacks`, `manager`, `model`, `nesting`, `output limit`, `path`, `route`, `second model` or `spend`;
 - `peonId`, which the box manager returns at admission, and `peer`, the socket address. A request refused before admission, or one on a proxy without spend metering, has only `peer`;
 - `route` without its query, and `model`, which is null unless it is on the list;
 - `otherModels`: the approved models that tools or other fields name;

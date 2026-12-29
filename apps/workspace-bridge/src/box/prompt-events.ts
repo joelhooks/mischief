@@ -2,7 +2,7 @@ import type { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
 import { Effect, Result, Schema, Stream } from "effect";
 import type { FileSystem, PlatformError } from "effect";
 
-import { workspaceCompletionReader } from "../pi-output.js";
+import { NEW_BOX, workspaceCompletionReader } from "../pi-output.js";
 import { refusal } from "../protocol.js";
 import { OUTPUT_LIMIT } from "../runner.js";
 
@@ -102,7 +102,7 @@ class EventFrames {
 
 export const promptEvents = (file: FileSystem.File, model: string) => {
   const frames = new EventFrames();
-  const reader = workspaceCompletionReader(model);
+  const reader = workspaceCompletionReader(model, NEW_BOX);
   const toolCalls: string[] = [];
   let storedBytes = 0;
   let toolBytes = 0;

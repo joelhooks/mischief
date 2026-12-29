@@ -83,6 +83,34 @@ const OutputConfig = Schema.Struct({
   effort: Schema.Literals(["low", "medium", "high", "xhigh", "max"]),
 });
 
+const Turns = Schema.Array(
+  Schema.Union([
+    Schema.Struct({
+      content: Schema.Unknown,
+      role: Schema.Literals(["user", "assistant"]),
+    }),
+    Schema.Struct({
+      content: Schema.Unknown,
+      output_config: Schema.optionalKey(OutputConfig),
+      role: Schema.Literal("system"),
+    }),
+  ])
+);
+
+const ContextManagement = Schema.Struct({
+  edits: Schema.Array(
+    Schema.Struct({
+      keep: Schema.Literal("all"),
+      type: Schema.Literal("clear_thinking_20251015"),
+    })
+  ),
+});
+
+const Thinking = Schema.Struct({
+  display: Schema.optionalKey(Schema.Literals(["summarized", "omitted"])),
+  type: Schema.Literals(["adaptive", "disabled"]),
+});
+
 const ToolChoice = Schema.Union([
   Schema.Struct({
     disable_parallel_tool_use: Schema.optionalKey(Schema.Boolean),
@@ -161,6 +189,41 @@ export const validateMessages = Effect.fn("PeonProxy.validateMessages")(
       Effect.mapError(() =>
         refusal(
           "Unsupported Claude Messages tool keys. Only name, description, input_schema and the placeholder's defer_loading=true are permitted. Remove typed server tools and connectors and retry.",
+          403
+        )
+      )
+    );
+
+    yield* Schema.decodeUnknownEffect(Turns)(body.messages, {
+      onExcessProperty: "error",
+    }).pipe(
+      Effect.mapError(() =>
+        refusal(
+          "Unsupported Claude Messages turn. Send only role user, assistant or system with content; a system turn may also set output_config.effort. Remove every other key from messages and retry.",
+          403
+        )
+      )
+    );
+
+    yield* Schema.decodeUnknownEffect(Schema.UndefinedOr(ContextManagement))(
+      body.context_management,
+      { onExcessProperty: "error" }
+    ).pipe(
+      Effect.mapError(() =>
+        refusal(
+          "Unsupported Claude Messages context_management. Send only edits of type clear_thinking_20251015 with keep=all, or no edits, and retry.",
+          403
+        )
+      )
+    );
+
+    yield* Schema.decodeUnknownEffect(Schema.UndefinedOr(Thinking))(
+      body.thinking,
+      { onExcessProperty: "error" }
+    ).pipe(
+      Effect.mapError(() =>
+        refusal(
+          "Unsupported Claude Messages thinking. Send type adaptive or disabled, with optional display summarized or omitted, and retry.",
           403
         )
       )

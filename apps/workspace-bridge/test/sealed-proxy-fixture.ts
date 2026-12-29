@@ -21,6 +21,7 @@ export const sealedProxy = Effect.fnUntraced(function* sealedProxy(
     })
 ) {
   const sent = yield* Ref.make<string[]>([]);
+  const contentTypes = yield* Ref.make<(string | undefined)[]>([]);
   const booked = yield* Ref.make(0);
 
   const provider = HttpClient.make((request) => {
@@ -31,6 +32,12 @@ export const sealedProxy = Effect.fnUntraced(function* sealedProxy(
     const wire = new TextDecoder().decode(request.body.body);
 
     return Ref.update(sent, (all) => [...all, wire]).pipe(
+      Effect.andThen(
+        Ref.update(contentTypes, (all) => [
+          ...all,
+          request.headers["content-type"],
+        ])
+      ),
       Effect.as(HttpClientResponse.fromWeb(request, reply()))
     );
   });
@@ -47,7 +54,17 @@ export const sealedProxy = Effect.fnUntraced(function* sealedProxy(
 
   const handler = yield* HttpRouter.toHttpEffect(proxyRoutes);
 
-  const post = Effect.fnUntraced(function* post(route: string, body: string) {
+  const post = Effect.fnUntraced(function* post(
+    route: string,
+    body: string,
+    contentType?: string
+  ) {
+    const headers = new Headers(
+      route === messages ? capturedHeaders : undefined
+    );
+
+    headers.set("content-type", contentType ?? "application/json");
+
     const response = yield* handler.pipe(
       Effect.provide(services),
       Effect.provideService(
@@ -55,10 +72,7 @@ export const sealedProxy = Effect.fnUntraced(function* sealedProxy(
         HttpServerRequest.fromWeb(
           new Request(`http://proxy.test${route}`, {
             body,
-            headers:
-              route === messages
-                ? capturedHeaders
-                : { "content-type": "application/json" },
+            headers,
             method: "POST",
           })
         )
@@ -73,5 +87,5 @@ export const sealedProxy = Effect.fnUntraced(function* sealedProxy(
     };
   });
 
-  return { booked, post, sent };
+  return { booked, contentTypes, post, sent };
 });

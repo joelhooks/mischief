@@ -6,6 +6,7 @@ import {
   Effect,
   Layer,
   Option,
+  Predicate,
   Redacted,
   Ref,
   Schema,
@@ -256,18 +257,24 @@ const CONTENT_FIELDS = new Set([
   "file_url",
   "image_url",
   "input",
+  "mcp_servers",
   "messages",
   "output",
   "source",
   "system",
+  "tool",
+  "tool_choice",
+  "tools",
   "type",
   "url",
 ]);
 
 const contentField = (path: string) =>
-  path.replaceAll(/[^.[\]]+/gu, (part) =>
-    CONTENT_FIELDS.has(part) || /^\d{1,7}$/u.test(part) ? part : "*"
-  );
+  path
+    .slice(0, 256)
+    .replaceAll(/[^.[\]]+/gu, (part) =>
+      CONTENT_FIELDS.has(part) || /^\d{1,7}$/u.test(part) ? part : "*"
+    );
 
 const requireInlineContent = Effect.fn("PeonProxy.requireInlineContent")(
   function* requireInlineContent(body: ProxyBody, messages: boolean) {
@@ -275,7 +282,7 @@ const requireInlineContent = Effect.fn("PeonProxy.requireInlineContent")(
 
     if (rejected !== null) {
       return yield* refusal(
-        `Refused ${contentField(rejected.field)}: a sealed checkout sends its content inline. Put an image or PDF there as base64 data and everything else as text, without an address or file ID, and retry.`,
+        `Refused ${contentField(rejected.field)}: a sealed checkout sends text, images, documents, thinking, and its own tool calls and results, all inline. Put an image or PDF there as base64 data, without an address or file ID, name tools only in the top-level tools field, and retry.`,
         403
       );
     }
@@ -283,6 +290,34 @@ const requireInlineContent = Effect.fn("PeonProxy.requireInlineContent")(
     return yield* Effect.void;
   }
 );
+
+const MAX_BODY_DEPTH = 256;
+
+const nestedDeeply = (body: ProxyBody) => {
+  let level: unknown[] = [body];
+
+  for (let depth = 0; depth < MAX_BODY_DEPTH; depth += 1) {
+    level = level.flatMap((value) =>
+      Predicate.isObjectOrArray(value) ? Object.values(value) : []
+    );
+
+    if (level.length === 0) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+const checkedWire = (body: ProxyBody) =>
+  nestedDeeply(body)
+    ? Effect.fail(
+        refusal(
+          `The request nests JSON deeper than ${MAX_BODY_DEPTH} levels. Flatten the tool arguments or content and retry.`,
+          403
+        )
+      )
+    : Effect.succeed(JSON.stringify(body));
 
 const upstreamRequest = (
   upstream: string,
@@ -301,7 +336,7 @@ const upstreamRequest = (
           Object.entries(request.headers ?? {}).filter(
             ([header]) =>
               !MESSAGE_HOP_HEADERS.has(header) &&
-              !["authorization", "x-api-key"].includes(header)
+              !["authorization", "content-type", "x-api-key"].includes(header)
           )
         )
       ),
@@ -489,6 +524,8 @@ export class Proxy extends Context.Service<
 
           yield* requireInlineContent(request.body, messages);
 
+          const wire = yield* checkedWire(request.body);
+
           yield* Effect.acquireRelease(
             Effect.gen(function* admit() {
               const admitted = yield* Ref.modify(count, (running) => [
@@ -507,8 +544,6 @@ export class Proxy extends Context.Service<
             }),
             () => Ref.update(count, (running) => running - 1)
           );
-
-          const wire = JSON.stringify(request.body);
 
           const outputKey = outputKeyFor(messages);
 
@@ -632,14 +667,7 @@ export class Proxy extends Context.Service<
               )
             );
 
-            const error = yield* Effect.try({
-              catch: () =>
-                refusal(
-                  `The ${provider} upstream returned an unreadable compressed error or exceeded the decoded 64 KiB error cap (status ${response.status}). Check the upstream and retry.`,
-                  503
-                ),
-              try: () => providerErrorOf(bytes, encoding),
-            });
+            const error = providerErrorOf(bytes, encoding);
 
             if (!retryableProvider(response.status, error) || delay === 8000) {
               return yield* clientError(provider, response, error, messages);

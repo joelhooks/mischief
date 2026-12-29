@@ -43,12 +43,15 @@ const decompressed = (bytes: Uint8Array, encoding: string | undefined) => {
   }
 };
 
+const readable = Option.liftThrowable(decompressed);
+
 export const providerErrorOf = (
   bytes: Uint8Array,
   encoding: string | undefined
 ) =>
-  Schema.decodeOption(Schema.fromJsonString(ProviderError))(
-    new TextDecoder().decode(decompressed(bytes, encoding))
+  readable(bytes, encoding).pipe(
+    Option.map((decoded) => new TextDecoder().decode(decoded)),
+    Option.flatMap(Schema.decodeOption(Schema.fromJsonString(ProviderError)))
   );
 
 export const retryableProvider = (status: number, error: DecodedError) =>
@@ -83,8 +86,13 @@ const errorTypeOf = (error: DecodedError) =>
 interface Recovery {
   readonly sentence: (numbers: readonly number[]) => string;
   readonly statuses: readonly number[];
+  readonly types: readonly string[];
   readonly wording: RegExp;
 }
+
+const invalid = ["invalid_request_error"];
+
+const oversized = [...invalid, "request_too_large"];
 
 const tooLong = "prompt is too long. Shorten the history and retry.";
 
@@ -92,6 +100,7 @@ const piRecoveries: readonly Recovery[] = [
   {
     sentence: () => tooLong,
     statuses: [400, 413],
+    types: oversized,
     wording:
       /exceeds the context window|maximum context length is \d+ tokens/iu,
   },
@@ -101,12 +110,14 @@ const claudeCodeRecoveries: readonly Recovery[] = [
   {
     sentence: () => tooLong,
     statuses: [400, 413],
+    types: oversized,
     wording: /prompt is too long/iu,
   },
   {
     sentence: ([input, output, limit]) =>
       `input length and \`max_tokens\` exceed context limit: ${input} + ${output} > ${limit}. Lower max_tokens and retry.`,
     statuses: [400],
+    types: invalid,
     wording:
       /input length and `max_tokens` exceed context limit: (?<input>\d{1,9}) \+ (?<output>\d{1,9}) > (?<limit>\d{1,9})(?!\d)/u,
   },
@@ -114,6 +125,7 @@ const claudeCodeRecoveries: readonly Recovery[] = [
     sentence: () =>
       "Could not process image: the provider refused its size or format. Remove or shrink it and retry.",
     statuses: [400],
+    types: invalid,
     wording:
       /image exceeds|image dimensions exceed|image was specified using|could not process image/iu,
   },
@@ -121,6 +133,7 @@ const claudeCodeRecoveries: readonly Recovery[] = [
     sentence: () =>
       "Invalid `signature` in `thinking` block. Remove the thinking blocks and retry.",
     statuses: [400],
+    types: invalid,
     wording:
       /invalid `signature` in `thinking` block|invalid `data` in `redacted_thinking` block|thinking` blocks .{0,60}cannot be modified|thinking\.signature: field required/iu,
   },
@@ -137,14 +150,17 @@ const recoverySentence = (
 
   const { message, type } = error.value.error;
 
-  if (type !== "invalid_request_error" || !Schema.is(Schema.String)(message)) {
+  if (!Schema.is(Schema.String)(message)) {
     return null;
   }
 
-  for (const { sentence, statuses, wording } of messages
+  for (const { sentence, statuses, types, wording } of messages
     ? claudeCodeRecoveries
     : piRecoveries) {
-    const match = statuses.includes(status) ? wording.exec(message) : null;
+    const match =
+      statuses.includes(status) && types.includes(type)
+        ? wording.exec(message)
+        : null;
 
     if (match !== null) {
       return sentence(match.slice(1).map(Number));

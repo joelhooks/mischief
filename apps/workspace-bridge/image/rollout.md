@@ -42,7 +42,7 @@ Rebuild any derived browser image against the new full digest and repeat `verify
 
 ## Provider error signals
 
-Pi and Claude Code recognise some provider errors by their wording, and the read-only proxy sends its own sentences for those. Check them again at every Pi or Claude Code upgrade: run the new binaries through the proxy against a stand-in provider, with the texts in `test/claude-code-recoveries.json`, and compare the reactions. Update the file only with what you recorded. See [Provider errors](../README.md#provider-errors).
+Pi and Claude Code recognise some provider errors by their wording, and the read-only proxy sends its own sentences for those. Check them again at every Pi or Claude Code upgrade: run the new binaries through the proxy against a stand-in provider, with the texts in `test/claude-code-recoveries.json`, and compare the reactions. Check too that a run at every thinking level and one with a long history get no 403 from the proxy. Update the file only with what you recorded. See [Provider errors](../README.md#provider-errors).
 
 ## Proxy model alarms
 

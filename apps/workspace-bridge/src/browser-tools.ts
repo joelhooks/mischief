@@ -102,6 +102,27 @@ const messagesTranscript = new Set([
   "tool_result",
 ]);
 
+const toolChangeTypes = new Set<BodyValue>([
+  "tool_definition",
+  "tool_addition",
+  "tool_removal",
+]);
+
+const toolFieldRefusal = (path: string, value: typeof ObjectValue.Type) => {
+  for (const key of ["tools", "mcp_servers", "tool_choice"]) {
+    if (Object.hasOwn(value, key)) {
+      return refuse(`${path}.${key}`, fieldKind(value[key]));
+    }
+  }
+
+  return null;
+};
+
+const toolChangeRefusal = (path: string, value: typeof ObjectValue.Type) =>
+  toolChangeTypes.has(value.type)
+    ? refuseType(`${path}.type`, value.type)
+    : toolFieldRefusal(path, value);
+
 const inlineAssetRefusal = (path: string, block: typeof ObjectValue.Type) => {
   const { image_url: imageUrl, source, type } = block;
 
@@ -156,10 +177,16 @@ const assistantToolCalls = (body: typeof ObjectValue.Type) => {
 const assetReferenceRefusal = (
   body: typeof ObjectValue.Type,
   tools: typeof ArrayValue.Type,
-  messages: boolean
+  messages: boolean,
+  sealed: boolean
 ) => {
   const declaredTools = new Set(tools);
   const toolCalls = messages ? assistantToolCalls(body) : new Set<BodyValue>();
+
+  const isToolOwned = (owner: BodyValue, key: string) =>
+    declaredTools.has(owner)
+      ? key === "parameters" || key === "input_schema"
+      : toolCalls.has(owner) && key === "input";
 
   const stack: { readonly path: string; readonly value: BodyValue }[] = [
     { path: "", value: body },
@@ -179,7 +206,9 @@ const assetReferenceRefusal = (
         stack.push({ path: `${path}[${index}]`, value: value[index] });
       }
     } else if (isObject(value)) {
-      const sourceRefusal = sourceReferenceRefusal(path, value.source);
+      const sourceRefusal =
+        (sealed && value !== body ? toolChangeRefusal(path, value) : null) ??
+        sourceReferenceRefusal(path, value.source);
 
       if (sourceRefusal !== null) {
         return sourceRefusal;
@@ -195,13 +224,7 @@ const assetReferenceRefusal = (
           return refuse(field, fieldKind(child));
         }
 
-        const toolSchema =
-          declaredTools.has(value) &&
-          (key === "parameters" || key === "input_schema");
-
-        const toolArguments = toolCalls.has(value) && key === "input";
-
-        if (!toolSchema && !toolArguments) {
+        if (!isToolOwned(value, key)) {
           stack.push({ path: field, value: child });
         }
       }
@@ -239,10 +262,10 @@ const transcriptRefusal = (
         stack.push({ path: `${path}[${index}]`, value: value[index] });
       }
     } else if (isObject(value)) {
-      for (const key of ["tools", "mcp_servers", "tool_choice"]) {
-        if (Object.hasOwn(value, key)) {
-          return refuse(`${path}.${key}`, fieldKind(value[key]));
-        }
+      const toolRefusal = toolFieldRefusal(path, value);
+
+      if (toolRefusal !== null) {
+        return toolRefusal;
       }
 
       if (
@@ -257,6 +280,57 @@ const transcriptRefusal = (
         if (Object.hasOwn(value, key)) {
           stack.push({ path: `${path}.${key}`, value: value[key] });
         }
+      }
+    }
+  }
+
+  return null;
+};
+
+const messageBlockRefusal = (body: typeof ObjectValue.Type) => {
+  const turns = isArray(body.messages) ? body.messages : [];
+
+  const stack: { readonly path: string; readonly value: BodyValue }[] = [
+    { path: "system", value: body.system },
+    ...turns.map((turn, index) => ({
+      path: `messages[${index}].content`,
+      value: isObject(turn) ? turn.content : turn,
+    })),
+  ].toReversed();
+
+  while (stack.length > 0) {
+    const entry = stack.pop();
+
+    if (entry === undefined) {
+      break;
+    }
+
+    const { path, value } = entry;
+
+    if (!isArray(value)) {
+      if (value === undefined || Predicate.isString(value)) {
+        continue;
+      }
+
+      return refuse(path, fieldKind(value));
+    }
+
+    for (const [index, block] of value.entries()) {
+      const field = `${path}[${index}]`;
+
+      if (!isObject(block)) {
+        return refuse(field, fieldKind(block));
+      }
+
+      if (
+        !Predicate.isString(block.type) ||
+        !messagesTranscript.has(block.type)
+      ) {
+        return refuseType(`${field}.type`, block.type);
+      }
+
+      if (block.type === "tool_result") {
+        stack.push({ path: `${field}.content`, value: block.content });
       }
     }
   }
@@ -375,7 +449,7 @@ export const browserToolRefusal = (
 
   return (
     choiceRefusal(body, tools, messages) ??
-    assetReferenceRefusal(body, tools, messages) ??
+    assetReferenceRefusal(body, tools, messages, false) ??
     transcriptRefusal(body, messages)
   );
 };
@@ -387,5 +461,7 @@ export const inlineContentRefusal = (
   assetReferenceRefusal(
     body,
     isArray(body.tools) ? body.tools : [],
-    messages
-  ) ?? (messages ? null : transcriptRefusal(body, messages));
+    messages,
+    true
+  ) ??
+  (messages ? messageBlockRefusal(body) : transcriptRefusal(body, messages));

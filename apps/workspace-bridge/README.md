@@ -162,17 +162,23 @@ Headers are closed to HTTP transport headers, bearer, Node fetch transport metad
 
 ### Inline content only
 
-A sealed checkout sends its content in the request. On both routes the proxy refuses anything the provider would have to fetch or look up, before it takes a slot, books spend or contacts the provider: addresses, file IDs, `source.type` `url` or `file`, an `image_url` that is not a data URL, and an image or document without inline data. The check covers `input`, `messages` and `system` at any depth, tool results included. The answer is a 403 that names the field and repeats no content. A field name the proxy does not know appears as `*`.
+A sealed checkout sends its content in the request. On both routes the proxy refuses anything the provider would have to fetch or look up, before it takes a slot, books spend or contacts the provider: addresses, file IDs, `source.type` `url` or `file`, an `image_url` that is not a data URL, and an image or document without inline data. The check covers `input`, `messages` and `system` at any depth, tool results included. The answer is a 403 that names the field and repeats no content. A field name the proxy does not know appears as `*`. A body nested deeper than 256 levels gets a 403 too.
+
+Tools come only from the top-level `tools`. A `tools`, `mcp_servers` or `tool_choice` field, or an object of type `tool_definition`, `tool_addition` or `tool_removal`, is refused anywhere in `input`, `messages` or `system`.
 
 Tool arguments are not content. The proxy does not look inside `input` of a `tool_use` block that sits directly in an assistant message. The same key anywhere else is checked. Responses `arguments` is a string.
 
-Responses also closes the block types to those the pinned Pi sends. Messages does not: Claude Code 2.1.358 stayed within text, image, thinking, redacted_thinking, tool_use and tool_result in a captured tool loop, but it can also send `tool_addition` under the admitted `mid-conversation-tool-changes` beta. An unknown block type passes if it holds no reference.
+Both routes close the block types to those the pinned clients send. On Messages these are text, image, document, thinking, redacted_thinking, tool_use and tool_result, in `system`, in every turn and in tool results.
+
+A Messages turn has only `role` (user, assistant or system) and `content`. A system turn may also set `output_config.effort`, which is all the `per-turn-control` beta adds. `context_management` takes only the edit `clear_thinking_20251015` with `keep: all`. `thinking` takes only `type` (adaptive or disabled) and `display`.
+
+The `mid-conversation-tool-changes` beta is in the client's header, but the proxy refuses its blocks. Claude Code 2.1.358 sent neither `tool_addition` nor `tool_removal` in any recorded run with the bridge's five tools, including runs where the tool list came late, grew or shrank. Check this again at every Claude Code upgrade.
 
 ### Provider errors
 
 The provider's own error text stays on the host. The checkout gets the provider's status, the error type if it is on the list in `src/provider-errors.ts`, and a fixed text. On Messages it also gets the `anthropic-ratelimit-*` headers; no other provider header passes. The service journal gets one `peon_provider_error` event with the model, status and listed type, or `unlisted`.
 
-The clients act on the wording of some errors. For those the proxy sends a sentence of its own that the client still recognises. It reads only the parsed `error.type`, which must be `invalid_request_error`, and `error.message`, and only under the status shown.
+The clients act on the wording of some errors. For those the proxy sends a sentence of its own that the client still recognises. It reads only the parsed `error.type`, which must be `invalid_request_error` (or `request_too_large` for an overflow), and `error.message`, and only under the status shown.
 
 | Route | Provider error | Status | What the client does |
 | --- | --- | --- | --- |
@@ -184,7 +190,9 @@ The clients act on the wording of some errors. For those the proxy sends a sente
 
 Only the `max_tokens` row carries anything from the provider: its three numbers, digits only, at most nine each. Otherwise the fixed text applies. Every image wording gets the same sentence. The 100-image limit gets the fixed text, because Claude Code does not drop images for it.
 
-The Messages rows were recorded with Claude Code 2.1.358 and Pi 1.11.0, both run against this proxy and a stand-in provider. `test/claude-code-recoveries.json` holds each provider text, the sentence sent and the recorded reaction. The test fails when an image pin moves away from those versions. Record the reactions again before changing the file. Errors inside a stream that started with 200 pass through as they came.
+A compressed error that is empty, cut off or larger than 64 KiB counts as one without a type or text: the status decides about the retry and the checkout gets the fixed text.
+
+The Messages rows were recorded with Claude Code 2.1.358 and Pi 1.11.0, both run against this proxy and a stand-in provider. `test/claude-code-recoveries.json` holds each provider text, the sentence sent and the recorded reaction. Its `failures` hold the text each client reports for a 429, 503, 529 and `usage_limit_reached`, and the status the workspace bridge reads from it. The test fails when an image pin moves away from those versions. Record the reactions again before changing the file. Errors inside a stream that started with 200 pass through as they came.
 
 ### Closed Claude Messages route
 

@@ -8,9 +8,11 @@ import {
 import { isContextOverflow } from "@earendil-works/pi-ai";
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import { Effect, FileSystem, Logger, Ref, Schema } from "effect";
+import { Effect, Fiber, FileSystem, Logger, Ref, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
+import { TestClock } from "effect/testing";
 
+import { workspaceCompletion } from "../src/pi-output.js";
 import recordings from "./claude-code-recoveries.json" with { type: "json" };
 import { capturedBody } from "./messages-fixture.js";
 import { messages, responses, sealedProxy } from "./sealed-proxy-fixture.js";
@@ -78,9 +80,9 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer))
 );
 
-for (const { provider, sent, status, then } of recordings.recoveries) {
+for (const { provider, sent, status, then, type } of recordings.recoveries) {
   it.effect(
-    `Claude Code gets the sentence it was recorded acting on (${then}) for: ${provider.slice(0, 60)}`,
+    `Claude Code gets the sentence it was recorded acting on (${then}) for ${status} ${type}: ${provider.slice(0, 60)}`,
     () =>
       Effect.gen(function* recovery() {
         for (const text of [
@@ -88,12 +90,71 @@ for (const { provider, sent, status, then } of recordings.recoveries) {
           `acct-fixture at internal.invalid: ${provider} (acct-fixture at internal.invalid)`,
         ]) {
           const { error, status: answered } = yield* answer(messages, () =>
-            providerError(status, text)
+            providerError(status, text, type)
           );
 
           expect(answered).toBe(status);
-          expect(error).toEqual({ message: sent, type: invalid });
+          expect(error).toEqual({ message: sent, type });
         }
+      })
+  );
+}
+
+const retried = Effect.fnUntraced(function* retried(
+  route: typeof messages | typeof responses,
+  reply: () => Response
+) {
+  const { post, sent } = yield* sealedProxy(reply);
+  const fiber = yield* Effect.forkChild(post(route, wires[route]));
+  yield* TestClock.adjust("14 seconds");
+  const response = yield* Fiber.join(fiber);
+  expect(yield* Ref.get(sent)).toHaveLength(4);
+
+  return {
+    ...response,
+    ...(yield* Schema.decodeEffect(ErrorJson)(response.text)),
+  };
+}, Effect.scoped);
+
+for (const {
+  bridge,
+  client,
+  message,
+  provider,
+  status,
+  type,
+} of recordings.failures) {
+  it.effect(
+    `a ${status} ${type} from ${provider} reaches the workspace bridge as ${bridge}`,
+    () =>
+      Effect.gen(function* failure() {
+        const { error, status: answered } = yield* retried(
+          provider.startsWith("peon/") ? responses : messages,
+          () => providerError(status, message, type)
+        );
+
+        expect(answered).toBe(status);
+        expect(error.type).toBe(type);
+        expect(client).toContain(error.message);
+
+        const failed = yield* Effect.flip(
+          workspaceCompletion(
+            JSON.stringify({
+              message: {
+                content: [],
+                errorMessage: client,
+                role: "assistant",
+                stopReason: "error",
+                usage: { cacheRead: 0, cacheWrite: 0, input: 0, output: 0 },
+              },
+              type: "message_end",
+            }),
+            0,
+            provider
+          )
+        );
+
+        expect(failed.status).toBe(bridge);
       })
   );
 }
@@ -164,6 +225,13 @@ for (const { message, name, route, status, type } of [
     route: messages,
     status: 400,
     type: "permission_error",
+  },
+  {
+    message: overLimit("188240", "128000", "200000"),
+    name: "a max_tokens overrun as request_too_large",
+    route: messages,
+    status: 400,
+    type: "request_too_large",
   },
   {
     message: overLimit("188240", "128000", "200000"),
@@ -335,4 +403,60 @@ for (const [encoding, compress] of [
         expect(headers).not.toHaveProperty("content-encoding");
       })
   );
+}
+
+const encoded = (
+  bytes: Uint8Array<ArrayBuffer>,
+  encoding: string,
+  status: number
+) => new Response(bytes, { headers: { "content-encoding": encoding }, status });
+
+const unreadable = {
+  "cut off": (compress: (text: string) => Uint8Array) => {
+    const whole = compress('{"error":{"type":"overloaded_error"}}');
+
+    return whole.subarray(0, Math.floor(whole.length / 2));
+  },
+  empty: () => new Uint8Array(),
+  "too large": (compress: (text: string) => Uint8Array) =>
+    compress(
+      JSON.stringify({
+        error: { message: "x".repeat(128 * 1024), type: "overloaded_error" },
+      })
+    ),
+} satisfies Record<
+  string,
+  (compress: (text: string) => Uint8Array) => Uint8Array
+>;
+
+for (const [encoding, compress] of [
+  ["br", brotliCompressSync],
+  ["deflate", deflateSync],
+  ["gzip", gzipSync],
+  ["zstd", zstdCompressSync],
+] as const) {
+  for (const [name, bodyOf] of Object.entries(unreadable)) {
+    it.effect(
+      `a ${encoding} provider error that is ${name} is retried by status and gets the fixed text`,
+      () =>
+        Effect.gen(function* unreadableError() {
+          const bytes = Uint8Array.from(bodyOf((text) => compress(text)));
+
+          const busy = yield* retried(messages, () =>
+            encoded(bytes, encoding, 429)
+          );
+
+          expect(busy.status).toBe(429);
+          expect(busy.error.type).toBeUndefined();
+          expect(busy.error.message).toContain("answered HTTP 429;");
+
+          const once = yield* answer(messages, () =>
+            encoded(bytes, encoding, 400)
+          );
+
+          expect(once.status).toBe(400);
+          expect(once.error.message).toContain("answered HTTP 400;");
+        })
+    );
+  }
 }

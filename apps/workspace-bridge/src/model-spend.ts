@@ -95,24 +95,17 @@ const cappedEffort = (holder: ModelBody) =>
     ? { ...holder, output_config: { ...holder.output_config, effort: "xhigh" } }
     : holder;
 
-const cappedEntries = (held: ModelBody[string]) =>
-  isList(held)
-    ? held.map((entry) => (isBody(entry) ? cappedEffort(entry) : entry))
-    : held;
-
 const opusBody = (body: ModelBody) => {
-  const { fallbacks, messages } = body;
-
-  const entries = [fallbacks, messages].flatMap((held) =>
-    isList(held) ? held : []
-  );
+  const { messages } = body;
+  const turns = isList(messages) ? messages : [];
 
   return carriesMax(body) ||
-    entries.some((entry) => isBody(entry) && carriesMax(entry))
+    turns.some((turn) => isBody(turn) && carriesMax(turn))
     ? {
         ...cappedEffort(body),
-        fallbacks: cappedEntries(fallbacks),
-        messages: cappedEntries(messages),
+        messages: isList(messages)
+          ? turns.map((turn) => (isBody(turn) ? cappedEffort(turn) : turn))
+          : messages,
       }
     : body;
 };

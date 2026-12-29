@@ -63,14 +63,6 @@ const fullWire = Effect.fnUntraced(function* fullWire(
 }, Effect.scoped);
 
 const bodyWith = (effort: string) => ({
-  fallbacks: [
-    { model: "claude-opus-5" },
-    {
-      max_tokens: 16,
-      model: "claude-opus-5-6",
-      output_config: { effort, format: null },
-    },
-  ],
   messages: [
     { content: "x", role: "user" },
     { content: [], output_config: { effort }, role: "system" },
@@ -80,7 +72,7 @@ const bodyWith = (effort: string) => ({
 });
 
 it.effect(
-  "the full proxy caps a fallback's effort and the spellings the provider reads as max",
+  "the full proxy caps the spellings the provider reads as max and keeps the other settings",
   () =>
     Effect.gen(function* carriers() {
       for (const effort of ["max", "MAX", " Max\n"]) {

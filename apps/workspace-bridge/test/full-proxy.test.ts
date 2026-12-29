@@ -22,6 +22,44 @@ import {
 } from "effect/http";
 
 import { FullProxy, fullProxyRoutes } from "../src/full-proxy.js";
+import { messages, modelProxy, responses } from "./sealed-proxy-fixture.js";
+
+it.effect(
+  "fallbacks is refused on both routes before a slot, spend or the provider",
+  () =>
+    Effect.gen(function* fallbacksRefused() {
+      const { booked, post, sent } = yield* modelProxy("full");
+
+      for (const [route, body] of [
+        [messages, { messages: [], model: "claude-opus-5-5" }],
+        [responses, { input: [], model: "gpt-6.1-sol" }],
+      ] as const) {
+        for (const fallbacks of [
+          [{ model: "model-fixture" }],
+          [{ model: body.model }],
+          [],
+          "default",
+          null,
+        ]) {
+          const reply = yield* post(
+            route,
+            JSON.stringify({ ...body, fallbacks })
+          );
+
+          expect(reply.status, JSON.stringify(fallbacks)).toBe(403);
+          expect(reply.text).toContain("Refused fallbacks:");
+          expect(reply.text).not.toContain("model-fixture");
+        }
+      }
+
+      expect(yield* Ref.get(sent)).toEqual([]);
+      expect(yield* Ref.get(booked)).toBe(0);
+
+      const wire = JSON.stringify({ messages: [], model: "claude-opus-5-5" });
+      expect((yield* post(messages, wire)).status).toBe(200);
+      expect(yield* Ref.get(sent)).toEqual([wire]);
+    }).pipe(Effect.scoped)
+);
 
 it.effect(
   "full model HTTP routes swap both keys and preserve beta headers, arbitrary fields, full tools and streaming bytes",

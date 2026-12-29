@@ -161,6 +161,13 @@ export class FullProxy extends Context.Service<
             );
           }
 
+          if (Object.hasOwn(input.body, "fallbacks")) {
+            return yield* refusal(
+              "Refused fallbacks: it lets a request run on models outside MISCHIEF_PEON_FULL_MODELS. Remove the field and retry; to use another approved model, send it as model.",
+              403
+            );
+          }
+
           const messages = route === "/v1/messages";
 
           if (boxNetworkForPeer(input.peer ?? "") === BROWSER_BOX_NETWORK) {

@@ -202,7 +202,7 @@ The Messages rows were recorded with Claude Code 2.1.358 and Pi 1.11.0, both run
 
 ### Effort on Opus
 
-Both proxies send Opus at most `xhigh`. They lower `max` in every place the Messages API takes an effort: the top-level `output_config`, `output_config` on a turn in `messages`, and, in the full proxy, `output_config` on an entry in `fallbacks`. The provider ignores case and surrounding spaces, so the proxies do too. A body without `max` goes out byte for byte. Sol and Astra keep the effort they ask for.
+Both proxies send Opus at most `xhigh`. They lower `max` in the top-level `output_config` and in `output_config` on a turn in `messages`. The only other place the Messages API takes an effort is an entry in `fallbacks`, and both proxies refuse that field. The provider ignores case and surrounding spaces, so the proxies do too. A body without `max` goes out byte for byte. Sol and Astra keep the effort they ask for.
 
 ### Closed Claude Messages route
 

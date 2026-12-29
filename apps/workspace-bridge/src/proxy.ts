@@ -1,5 +1,3 @@
-import { gunzipSync, inflateSync } from "node:zlib";
-
 import { defineContract } from "@mischief/capability/contract";
 import { implement } from "@mischief/capability/implement";
 import { BridgeFailure } from "@mischief/model-bridge/bridge-failure";
@@ -50,6 +48,11 @@ import {
   routeForModel,
 } from "./protocol.js";
 import type { ProxyHealth } from "./protocol.js";
+import {
+  clientError,
+  providerErrorOf,
+  retryableProvider,
+} from "./provider-errors.js";
 import { proxyHealthRoute } from "./proxy-health.js";
 import { isRedirect, withoutRedirects } from "./redirects.js";
 import { collectBytes } from "./runner.js";
@@ -358,30 +361,6 @@ const withMessagesHeaders = (
       }
     : output;
 
-const ProviderError = Schema.Struct({
-  error: Schema.Struct({ type: Schema.String }),
-});
-
-const providerErrorOf = (bytes: Uint8Array, encoding: string | undefined) => {
-  const decompress = encoding === "gzip" ? gunzipSync : inflateSync;
-
-  const decoded =
-    encoding === "gzip" || encoding === "deflate"
-      ? decompress(bytes, { maxOutputLength: 64 * 1024 })
-      : bytes;
-
-  return Schema.decodeUnknownOption(Schema.fromJsonString(ProviderError))(
-    new TextDecoder().decode(decoded)
-  );
-};
-
-const retryableProvider = (
-  status: number,
-  error: Option.Option<typeof ProviderError.Type>
-) =>
-  [429, 503, 529].includes(status) ||
-  (Option.isSome(error) && error.value.error.type === "overloaded_error");
-
 const TransportCause = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
   message: Schema.String,
@@ -663,15 +642,7 @@ export class Proxy extends Context.Service<
             });
 
             if (!retryableProvider(response.status, error) || delay === 8000) {
-              return withMessagesHeaders(
-                {
-                  body: Stream.make(bytes),
-                  contentType,
-                  status: response.status,
-                },
-                response.headers,
-                messages
-              );
+              return yield* clientError(provider, response, error, messages);
             }
           }
 

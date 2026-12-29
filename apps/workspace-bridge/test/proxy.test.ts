@@ -1,4 +1,4 @@
-import { gzipSync, gunzipSync } from "node:zlib";
+import { gzipSync } from "node:zlib";
 
 import { NodeHttpServer } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
@@ -308,13 +308,9 @@ it.effect.prop(
       yield* TestClock.adjust(8000);
       const reply = yield* Fiber.join(fiber);
       expect(reply.status).toBe(status);
-      expect(
-        yield* text(
-          reply.body.pipe(
-            Stream.map((bytes) => (gzipped ? gunzipSync(bytes) : bytes))
-          )
-        )
-      ).toBe(error);
+      const body = yield* text(reply.body);
+      expect(body).toContain('"type":"overloaded_error"');
+      expect(body).toContain(`HTTP ${status}`);
       expect(yield* Ref.get(calls)).toBe(4);
     })
 );

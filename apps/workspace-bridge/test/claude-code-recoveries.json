@@ -1,0 +1,85 @@
+{
+  "claudeCode": "2.1.358",
+  "overflow": "Prompt is too long",
+  "pi": "1.11.0",
+  "recoveries": [
+    {
+      "provider": "messages.3.content.0.image.source.base64: image exceeds 5 MB maximum: 6000000 bytes > 5242880 bytes",
+      "sent": "Could not process image: the provider refused its size or format. Remove or shrink it and retry.",
+      "status": 400,
+      "then": "image 1->0"
+    },
+    {
+      "provider": "messages.3.content.0.image.source.base64.data: At least one of the image dimensions exceed max allowed size: 8000 pixels",
+      "sent": "Could not process image: the provider refused its size or format. Remove or shrink it and retry.",
+      "status": 400,
+      "then": "image 1->0"
+    },
+    {
+      "provider": "messages.3.content.0.image.source.base64.data: At least one of the image dimensions exceed max allowed size for many-image requests: 2000 pixels",
+      "sent": "Could not process image: the provider refused its size or format. Remove or shrink it and retry.",
+      "status": 400,
+      "then": "image 1->0"
+    },
+    {
+      "provider": "Could not process image",
+      "sent": "Could not process image: the provider refused its size or format. Remove or shrink it and retry.",
+      "status": 400,
+      "then": "image 1->0"
+    },
+    {
+      "provider": "messages.3.content.0.image.source.base64.data: The image was specified using the image/png media type, but the image appears to be a image/jpeg image",
+      "sent": "Could not process image: the provider refused its size or format. Remove or shrink it and retry.",
+      "status": 400,
+      "then": "image 1->0"
+    },
+    {
+      "provider": "messages.1.content.0: Invalid `signature` in `thinking` block",
+      "sent": "Invalid `signature` in `thinking` block. Remove the thinking blocks and retry.",
+      "status": 400,
+      "then": "thinking 1->0, redacted dropped"
+    },
+    {
+      "provider": "messages.1.content.0: Invalid `data` in `redacted_thinking` block",
+      "sent": "Invalid `signature` in `thinking` block. Remove the thinking blocks and retry.",
+      "status": 400,
+      "then": "thinking 1->0, redacted dropped"
+    },
+    {
+      "provider": "messages.3.content.0: `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified. These blocks must remain as they were in the original response.",
+      "sent": "Invalid `signature` in `thinking` block. Remove the thinking blocks and retry.",
+      "status": 400,
+      "then": "thinking 1->0, redacted dropped"
+    },
+    {
+      "provider": "messages.1.content.0.thinking.signature: Field required",
+      "sent": "Invalid `signature` in `thinking` block. Remove the thinking blocks and retry.",
+      "status": 400,
+      "then": "thinking 1->0, redacted dropped"
+    },
+    {
+      "provider": "input length and `max_tokens` exceed context limit: 188240 + 128000 > 200000",
+      "sent": "input length and `max_tokens` exceed context limit: 188240 + 128000 > 200000. Lower max_tokens and retry.",
+      "status": 400,
+      "then": "max_tokens 128000->10760"
+    },
+    {
+      "provider": "input length and `max_tokens` exceed context limit: 950000 + 128000 > 1000000, decrease input length or `max_tokens` and try again",
+      "sent": "input length and `max_tokens` exceed context limit: 950000 + 128000 > 1000000. Lower max_tokens and retry.",
+      "status": 400,
+      "then": "max_tokens 128000->49000"
+    },
+    {
+      "provider": "prompt is too long",
+      "sent": "prompt is too long. Shorten the history and retry.",
+      "status": 413,
+      "then": "Prompt is too long"
+    },
+    {
+      "provider": "prompt is too long: 213462 tokens > 200000 maximum",
+      "sent": "prompt is too long. Shorten the history and retry.",
+      "status": 400,
+      "then": "Prompt is too long"
+    }
+  ]
+}

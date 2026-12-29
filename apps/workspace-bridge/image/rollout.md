@@ -40,6 +40,10 @@ Rebuild any derived browser image against the new full digest and repeat `verify
 - Pi 1.11.0 `dist/main.js`, `utils/version-check.js`, `utils/tools-manager.js` and `core/package-manager.js` use offline mode. Keep version checks, auto-update and telemetry disabled. Local traces showed settings locks, auth and model storage, and a Node compile cache; no external connections were needed. Keep agent files, Claude state and temporary output off the checkout. Check actual image writes and egress during the confined proof; disabling telemetry is not a firewall.
 - Limits and per-million prices for both IDs: 1M context, 128K output, $4 input, $20 output, $0.20 cache read and $5 cache write, from `@earendil-works/pi-ai@1.11.0` `dist/providers/data/anthropic.json`. Use the provider response and proxy receipt for live identity and spend, not model prose.
 
+## Provider error signals
+
+Pi and Claude Code recognise some provider errors by their wording, and the read-only proxy sends its own sentences for those. Check them again at every Pi or Claude Code upgrade: run the new binaries through the proxy against a stand-in provider, with the texts in `test/claude-code-recoveries.json`, and compare the reactions. Update the file only with what you recorded. See [Provider errors](../README.md#provider-errors).
+
 ## Proxy model alarms
 
 On the box host, poll unauthenticated `GET /healthz` on both proxy listeners: read-only at `172.30.211.1:28012` (`MISCHIEF_PEON_MODELS`) and full at `172.30.212.1:28013` (`MISCHIEF_PEON_FULL_MODELS`). Both return HTTP 200 for a running proxy. Alarm on an unreachable listener, invalid response or `status` other than `ok`. Check the actual served list too: Opus 5.6, Sol 6.2 and Astra are optional until step 2. A healthy legacy response is:

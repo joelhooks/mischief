@@ -65006,6 +65006,8 @@ var GATEWAY_MODELS = {
   "gpt-6-luna": "gpt-6-luna",
   "gpt-6.1-sol": "gpt-6.1-sol",
   "gpt-6.2-sol": "gpt-6.2-sol",
+  "gpt-6.3-astra": "gpt-6.3-astra",
+  astra: "gpt-6.3-astra",
   luna: "gpt-6-luna",
   sol: "gpt-6.2-sol"
 };
@@ -65021,6 +65023,17 @@ var LIMITS = {
     contextWindow: 5e5,
     maxTokens: 128e3,
     thinkingLevelMap: { max: "max", minimal: null, off: null, xhigh: "xhigh" }
+  },
+  "gpt-6.3-astra": {
+    contextWindow: 272e3,
+    maxTokens: 128e3,
+    // SAFETY: pi-ai 1.11.0 maps minimal to low, so only low through max pass through unchanged.
+    thinkingLevelMap: {
+      max: "max",
+      minimal: null,
+      off: null,
+      xhigh: "xhigh"
+    }
   }
 };
 var THINK_DEFAULT = {
@@ -65029,12 +65042,7 @@ var THINK_DEFAULT = {
 };
 var THINK_DEFAULT_REVIEW = "2027-01-11";
 var PROVIDER = "cliproxy-codex";
-var SOL_IDS = /* @__PURE__ */ new Set([
-  GATEWAY_MODELS["gpt-6.1-sol"],
-  GATEWAY_MODELS["gpt-6.2-sol"]
-]);
 var bridgeSolRef = (agent, ref) => ref.provider === PROVIDER && ref.modelId === GATEWAY_MODELS.sol && (agent.model === void 0 || agent.model === "sol") ? { modelId: WORKSPACE_BRIDGE_SOL, provider: PROVIDER } : ref;
-var bridgeRefuses = (ref) => ref.provider === PROVIDER && SOL_IDS.has(ref.modelId) && ref.modelId !== WORKSPACE_BRIDGE_SOL;
 var DEEPSEEK_PROVIDER = "opencode-go";
 var DEEPSEEK_MODEL = "deepseek-v4.1-flash";
 var PROMPT_CACHE_KEY_MAX = 64;
@@ -65085,6 +65093,7 @@ var deepseekGoFrom = endpointFrom;
 var currentOpus = "claude-opus-5-6";
 var legacyOpus = "claude-opus-5-5";
 var opusIds = [legacyOpus, currentOpus];
+var bridgeServes = (ref) => ref.provider === PROVIDER && ref.modelId === WORKSPACE_BRIDGE_SOL || ref.provider === "claude-bridge" && opusIds.some((id) => id === ref.modelId);
 var opusProvider = ({ apiKey, baseUrl, fetch: fetch2 }) => createProvider({
   api: gatewayStreams(openAIResponsesApi(), fetch2),
   auth: {
@@ -65283,16 +65292,10 @@ var gatewayThinkerOptions = (storageFor, { apiKey, baseUrl, deepseekGo, fetch: f
       metadata: { [RUN_CACHE_KEY]: promptCacheKeyOf(runId2) }
     }),
     workspaceModelRef: workspaceBridge === void 0 ? void 0 : (agent, ref) => {
-      if (ref.provider === DEEPSEEK_PROVIDER) {
-        return Option22.none();
-      }
       const bridged = bridgeSolRef(agent, ref);
       const source = models.getModel(bridged.provider, bridged.modelId);
       const { workspace } = agent;
-      if (bridgeRefuses(bridged)) {
-        return Option22.none();
-      }
-      if (source === void 0 || workspace === void 0) {
+      if (!bridgeServes(bridged) || source === void 0 || workspace === void 0) {
         return Option22.none();
       }
       const tools = (agent.tools ?? []).filter((tool) => WORKSPACE_TOOLS.some((name) => name === tool));
@@ -66089,7 +66092,7 @@ var thinkerOf = (options2) => {
     return Option26.match(workspaceRef, {
       onNone: () => Effect39.fail(new StepFailed({
         key: call.key,
-        reason: `agent.workspace cannot route agent.model "${name}" (${ref.provider}/${ref.modelId}) through the workspace bridge because the model is not registered or the bridge does not support it. Register that model if supported, set agent.model to a workspace-supported model, or remove agent.workspace and its shell tools, then resume the run. The ordinary model gateway will not be used`
+        reason: `agent.workspace cannot route agent.model "${name}" (${ref.provider}/${ref.modelId}) through the workspace bridge because the model is not registered or the bridge does not support it. Register that model if supported, set agent.model to sol (gpt-6.1-sol) or, with the Opus bridge enabled, opus (claude-opus-5-6) or claude-opus-5-5, or remove agent.workspace and its shell tools, then resume the run. The ordinary model gateway will not be used`
       })),
       onSome: Effect39.succeed
     });

@@ -44,6 +44,7 @@ const SSE = [
   .join("");
 
 const BodySchema = Schema.Struct({
+  max_output_tokens: Schema.Finite,
   model: Schema.String,
   prompt_cache_key: Schema.optionalKey(Schema.String),
   reasoning: Schema.optionalKey(Schema.Struct({ effort: Schema.String })),
@@ -79,6 +80,8 @@ const ModelName = Schema.Literals([
   "gpt-6-luna",
   "gpt-6.1-sol",
   "gpt-6.2-sol",
+  "gpt-6.3-astra",
+  "astra",
   "luna",
   "sol",
 ] satisfies (keyof typeof GATEWAY_MODELS)[]);
@@ -113,6 +116,7 @@ const EFFORTS = {
   "gpt-6-luna": LUNA_EFFORTS,
   "gpt-6.1-sol": SOL_EFFORTS,
   "gpt-6.2-sol": SOL_62_EFFORTS,
+  "gpt-6.3-astra": SOL_62_EFFORTS,
 } satisfies Readonly<
   Record<(typeof GATEWAY_MODELS)[GatewayName], Readonly<Record<Level, string>>>
 >;
@@ -233,6 +237,7 @@ it.effect("a luna think at max sends effort max and records luna/max", () =>
 
     expect(bodies).toStrictEqual([
       {
+        max_output_tokens: 128_000,
         model: "gpt-6-luna",
         prompt_cache_key: "mischief-run-a",
         reasoning: { effort: "max" },
@@ -292,6 +297,63 @@ it.effect(
       });
     })
 );
+
+it.effect.each(["astra", "gpt-6.3-astra", "sol", "gpt-6.2-sol"] as const)(
+  "%s sends the exact model, effort and output limit and records the served model",
+  (model) =>
+    Effect.gen(function* wire() {
+      const id =
+        model === "astra" || model === "gpt-6.3-astra"
+          ? "gpt-6.3-astra"
+          : "gpt-6.2-sol";
+
+      for (const level of thinkingLevels) {
+        const { bodies, fetch } = proxy();
+
+        const thoughts = yield* thinkAll(
+          [{ level, model, run: "run-a" }],
+          fetch
+        );
+
+        expect(bodies).toMatchObject([
+          {
+            model: id,
+            reasoning: { effort: SOL_62_EFFORTS[level] },
+            max_output_tokens: 128_000,
+          },
+        ]);
+        expect(thoughts[0]?.receipt?.effective.model).toBe(id);
+      }
+    })
+);
+
+it("Astra uses the Codex context and output limits", () => {
+  const options = gatewayThinkerOptions(
+    () => Effect.succeed(new MemoryStorage()),
+    {
+      apiKey: Redacted.make("test-key"),
+      baseUrl: "https://model-proxy.test/v1",
+    }
+  );
+
+  const ref = options.modelRefs.astra;
+
+  if (ref === undefined) {
+    expect.fail("Missing Astra route");
+  }
+
+  expect(ref).toEqual(options.modelRefs["gpt-6.3-astra"]);
+  expect(ref.provider).toBe(options.modelRefs.sol?.provider);
+  expect(options.models.getModel(ref.provider, ref.modelId)).toMatchObject({
+    contextWindow: 272_000,
+    maxTokens: 128_000,
+    baseUrl: "https://model-proxy.test/v1",
+  });
+  expect(options.defaults).toEqual({
+    model: "gpt-6.2-sol",
+    thinking: "medium",
+  });
+});
 
 it("gpt-6.2-sol carries the cliproxy-codex catalog limits", () => {
   const model = gatewayThinkerOptions(
@@ -602,6 +664,59 @@ it.effect.each([400, 503])(
     })
 );
 
+it.effect.each([
+  "astra",
+  "gpt-6.3-astra",
+  "luna",
+  "gpt-6-luna",
+  "gpt-6.2-sol",
+  "deepseek",
+])(
+  "checkout %s fails permanently before any provider call and lists supported models",
+  (model) =>
+    Effect.gen(function* refused() {
+      const { bodies, fetch } = proxy();
+
+      const endpoint = {
+        apiKey: Redacted.make("test-key"),
+        baseUrl: "https://gateway.invalid/v1",
+        fetch,
+      };
+
+      const options = gatewayThinkerOptions(
+        () => Effect.succeed(new MemoryStorage()),
+        { ...endpoint, deepseekGo: endpoint, workspaceBridge: endpoint }
+      );
+
+      const failure = yield* Thinker.use(({ think }) =>
+        think({
+          agent: {
+            model,
+            workspace: { repo: "example/project", sha: "a".repeat(40) },
+          },
+          ceiling: "high",
+          epoch: 0,
+          key: "checkout",
+          prompt: "Read code",
+          runId: "checkout",
+          visit: 1,
+        })
+      ).pipe(Effect.flip, Effect.provide(piThinker(options)));
+
+      expect(bodies).toHaveLength(0);
+      expect(failure._tag).toBe("StepFailed");
+      expect(failure.message).toContain(`agent.model "${model}"`);
+
+      for (const supported of [
+        "gpt-6.1-sol",
+        "claude-opus-5-5",
+        "claude-opus-5-6",
+      ]) {
+        expect(failure.message).toContain(supported);
+      }
+    })
+);
+
 it("workspace aliases select Sol 6.1 and Opus 5.6; unsupported exact versions never downgrade", () => {
   const options = gatewayThinkerOptions(
     () => Effect.succeed(new MemoryStorage()),
@@ -646,7 +761,9 @@ it("workspace aliases select Sol 6.1 and Opus 5.6; unsupported exact versions ne
   expect(routed({ ...checkout, model: "sol" }, "sol")).toEqual(
     Option.some("gpt-6.1-sol")
   );
-  expect(routed(checkout, "gpt-6.2-sol")).toEqual(Option.some("gpt-6.1-sol"));
+  expect(routed(checkout, options.defaults?.model ?? "")).toEqual(
+    Option.some("gpt-6.1-sol")
+  );
   expect(routed({ ...checkout, model: "gpt-6.1-sol" }, "gpt-6.1-sol")).toEqual(
     Option.some("gpt-6.1-sol")
   );

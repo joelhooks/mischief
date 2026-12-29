@@ -3462,6 +3462,7 @@ it.effect(
             "PYTHONUSERBASE=/home/peon/.local",
             "COREPACK_HOME=/home/peon/.cache/corepack",
             "CLAUDE_CONFIG_DIR=/home/peon/.claude",
+            "CLAUDE_CODE_NO_MODEL_FALLBACK=1",
           ]) {
             expect(command).toContain(`--env ${value}`);
           }

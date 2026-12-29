@@ -200,6 +200,12 @@ In a full box Pi compacts the history after a context overflow and carries on, a
 
 The Messages rows were recorded with Claude Code 2.1.358 and Pi 1.11.0, both run against this proxy and a stand-in provider. `test/claude-code-recoveries.json` holds each provider text, the sentence sent and the recorded reaction. Its `failures` hold the text each client reports for a 429, 503, 529 and `usage_limit_reached`, and the status the workspace bridge reads from it. The test fails when an image pin moves away from those versions. Record the reactions again before changing the file. Errors inside a stream that started with 200 pass through as they came.
 
+### Declined requests and the answering model
+
+A checkout and a full box start Claude Code with `CLAUDE_CODE_NO_MODEL_FALLBACK=1`. Without it, Claude Code answers a decline by asking `claude-opus-4-8`. Both proxies refuse that model, so no other model answers, but the caller then sees a 403 about a beta header or the model list instead of the decline.
+
+`src/pi-output.ts` turns a decline into a final 400 with a fixed text. It also refuses an answer when Pi names another model than the requested one. The pinned extension `5443275` does not report the answering model; `fb26fe8` and later do. Until an image carries that, the closed model lists of the proxies are the check for boxes and checkouts, and they cover the requested model only.
+
 ### Effort on Opus
 
 Both proxies send Opus at most `xhigh`. They lower `max` in the top-level `output_config` and in `output_config` on a turn in `messages`. The only other place the Messages API takes an effort is an entry in `fallbacks`, and both proxies refuse that field. The provider ignores case and surrounding spaces, so the proxies do too. A body without `max` goes out byte for byte. Sol and Astra keep the effort they ask for.

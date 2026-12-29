@@ -2,11 +2,17 @@ import { normalizeContext } from "@earendil-works/pi-ai";
 import type { Model, StreamOptions } from "@earendil-works/pi-ai";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { expect, it } from "@effect/vitest";
-import { Effect, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 import * as Arbitrary from "effect/Arbitrary";
 
 import { completionOf } from "../src/pi-output.js";
-import { CompletionSchema, decodeRequest, sseOf } from "../src/protocol.js";
+import {
+  CompletionSchema,
+  decodeRequest,
+  OpusModel,
+  sseOf,
+} from "../src/protocol.js";
+import declines from "./claude-code-declines.json" with { type: "json" };
 
 const model: Model<"openai-responses"> = {
   api: "openai-responses",
@@ -102,7 +108,7 @@ it.effect.prop(
       );
 
       yield* Effect.promise(
-        // @effect-diagnostics-next-line asyncFunction:off -- The parser's continuation builds the actual assistant-message wire shape.
+        // @effect-diagnostics-next-line asyncFunction:off -- The parser's continuation builds the actual assistant-message wire naming.
         async () =>
           await openAIResponsesApi()
             .streamSimple(
@@ -176,6 +182,147 @@ it.effect(
       );
       expect(events).not.toContain("response.completed");
     })
+);
+
+const ended = (message: Readonly<Record<string, Schema.Json>>) =>
+  JSON.stringify({
+    message: {
+      content: [{ text: "verdict", type: "text" }],
+      role: "assistant",
+      stopReason: "stop",
+      usage: { cacheRead: 0, cacheWrite: 0, input: 5, output: 1 },
+      ...message,
+    },
+    type: "message_end",
+  });
+
+it.effect.prop(
+  "an answer counts only when the model that gave it is the requested one, with or without a date",
+  {
+    date: Arbitrary.schema(
+      Schema.Int.check(Schema.isBetween({ maximum: 9, minimum: 1 }))
+    ),
+    requested: Arbitrary.schema(OpusModel),
+    naming: Arbitrary.schema(
+      Schema.Literals([
+        "same",
+        "dated",
+        "other",
+        "short date",
+        "suffix",
+        "prefix",
+        "synthetic",
+      ])
+    ),
+    truncated: Arbitrary.schema(Schema.Boolean),
+  },
+  ({ date, requested, naming, truncated }) =>
+    Effect.gen(function* identity() {
+      const day = String(date).repeat(8);
+
+      const responseModel = {
+        same: requested,
+        dated: `${requested}-${day}`,
+        other: "claude-opus-4-8",
+        "short date": `${requested}-${day.slice(1)}`,
+        suffix: `${requested}-mini`,
+        prefix: requested.slice(0, -2),
+        synthetic: "<synthetic>",
+      }[naming];
+
+      const answered = yield* Effect.result(
+        completionOf(
+          ended({
+            responseModel,
+            stopReason: truncated ? "length" : "stop",
+          }),
+          0,
+          "",
+          requested
+        )
+      );
+
+      if (naming === "same" || naming === "dated") {
+        expect(Result.getOrThrow(answered).text).toBe("verdict");
+
+        return;
+      }
+
+      const failure = Result.getOrThrow(Result.flip(answered));
+      expect(failure.status).toBe(400);
+      expect(failure.message).toContain(
+        `answered a request for ${requested}, so the answer was discarded`
+      );
+      expect(failure.message).not.toContain("verdict");
+      expect(failure.message).not.toContain("<synthetic>");
+    })
+);
+
+it.effect("an answer without the name of its model is held, not returned", () =>
+  Effect.gen(function* unreported() {
+    const failure = yield* Effect.flip(
+      completionOf(ended({}), 0, "", "claude-opus-5-6")
+    );
+
+    expect(failure.status).toBe(503);
+    expect(failure.message).toContain("MISCHIEF_OPUS_EXTENSION");
+  })
+);
+
+it.effect.each([
+  ...declines.recorded.map(({ client }) => client),
+  "API Error: Opus 5.6 can't help with this. Start a new session to continue.",
+])(
+  "a declined request ends as a final 400 in fixed words: %s",
+  (errorMessage) =>
+    Effect.gen(function* declinedRequest() {
+      const failure = yield* Effect.flip(
+        completionOf(
+          ended({
+            content: [
+              { text: "partial", type: "text" },
+              { text: errorMessage, type: "text" },
+            ],
+            errorMessage,
+            responseModel: "claude-opus-5-6",
+            stopReason: "error",
+          }),
+          0,
+          "",
+          "claude-opus-5-6"
+        )
+      );
+
+      expect(failure.status).toBe(400);
+      expect(failure.retryAfter).toBeUndefined();
+      expect(failure.message).toMatch(/^The model declined this request\./u);
+      expect(failure.message).not.toMatch(
+        /safeguard|cyber|flagged|anthropic|partial/iu
+      );
+    })
+);
+
+it.effect("a provider error that quotes a decline keeps its own status", () =>
+  Effect.gen(function* quoted() {
+    for (const [status, expected] of [
+      [429, 429],
+      [529, 500],
+    ] as const) {
+      const failure = yield* Effect.flip(
+        completionOf(
+          ended({
+            errorMessage: `API Error: ${status} safeguards flagged this message`,
+            stopReason: "error",
+          }),
+          0,
+          "",
+          "claude-opus-5-6"
+        )
+      );
+
+      expect(failure.status).toBe(expected);
+    }
+  })
 );
 
 const Failure = Schema.Struct({

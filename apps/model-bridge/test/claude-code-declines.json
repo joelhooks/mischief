@@ -1,0 +1,30 @@
+{
+  "claudeCode": "2.1.358",
+  "pi": "1.11.0",
+  "recorded": [
+    {
+      "category": "cyber",
+      "client": "API Error: Opus 5.6's safeguards flagged this message (https://www.anthropic.com/legal/aup). Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate coding and cybersecurity tasks. Claude Code can't respond to this message with Opus 5.6.\n\nTry rephrasing the request in a new session or change your model.\n\nLearn more: https://support.claude.com/en/articles/8106465\n\nDetails: `[cyber]`\n\nMessage ID: msg_001"
+    },
+    {
+      "category": "bio",
+      "client": "API Error: Opus 5.6's safeguards flagged this message (https://www.anthropic.com/legal/aup). Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate biology tasks. Claude Code can't respond to this message with Opus 5.6.\n\nTry rephrasing the request in a new session or change your model.\n\nLearn more: https://support.claude.com/en/articles/8106465\n\nDetails: `[bio]`\n\nMessage ID: msg_001"
+    },
+    {
+      "category": "none",
+      "client": "API Error: Opus 5.6's safeguards flagged this message (https://www.anthropic.com/legal/aup). This sometimes happens with safe, normal conversations. Claude Code can't respond to this message with Opus 5.6.\n\nTry rephrasing the request in a new session or change your model.\n\nLearn more: https://support.claude.com/en/articles/8106465\n\nMessage ID: msg_001"
+    },
+    {
+      "category": "weapons",
+      "client": "API Error: Opus 5.6's safeguards flagged this message (https://www.anthropic.com/legal/aup). This sometimes happens with safe, normal conversations. Claude Code can't respond to this message with Opus 5.6.\n\nTry rephrasing the request in a new session or change your model.\n\nLearn more: https://support.claude.com/en/articles/8106465\n\nDetails: `[weapons]`\n\nMessage ID: msg_001"
+    },
+    {
+      "category": "frontier_llm",
+      "client": "API Error: Opus 5.6's safeguards flagged this session (https://www.anthropic.com/legal/aup). You may be seeing this for the first time on an Opus model: Opus 5.6 is more capable and has stronger safeguards as a result. We're improving these safeguards to reduce the amount of incorrectly flagged messages. Claude Code can't respond to your last message with Opus 5.6.\n\nTry rephrasing the request in a new session or change your model.\n\nLearn more: https://support.claude.com/en/articles/8106465\n\nDetails: `[frontier_llm]`\n\nMessage ID: msg_001"
+    },
+    {
+      "category": "reasoning_extraction",
+      "client": "API Error: Opus 5.6's safeguards flagged this message (https://www.anthropic.com/legal/aup).\n\nIt looked like a request for Claude's internal reasoning. Asking for its thinking, a context dump or a session transcript can trigger this.\n\nStart a new session, or later messages can be flagged too. Then:\n- To hand off work, ask for a summary of what was done and what's left.\n- If a new session is flagged too, check CLAUDE.md and skills for an instruction like this.\n\nLearn more: https://code.claude.com/docs/en/errors#safeguards-flagged-a-request-for-claudes-reasoning\n\nDetails: `[reasoning_extraction]`\n\nMessage ID: msg_001"
+    }
+  ]
+}

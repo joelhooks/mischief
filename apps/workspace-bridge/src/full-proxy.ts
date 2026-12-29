@@ -41,6 +41,7 @@ import {
   socketPeer,
 } from "./model-spend.js";
 import type { ModelSpend } from "./model-spend.js";
+import { unapprovedModelField } from "./named-models.js";
 import {
   configuredModels,
   ProxyModel,
@@ -83,6 +84,27 @@ export interface FullProxyConfig {
   readonly upstream: string;
   readonly spend?: ModelSpend;
 }
+
+const secondModelRefusal = (
+  body: typeof ModelBodySchema.Type,
+  models: readonly string[]
+) => {
+  if (Object.hasOwn(body, "fallbacks")) {
+    return refusal(
+      "Refused fallbacks: it lets a request run on models outside MISCHIEF_PEON_FULL_MODELS. Remove the field and retry; to use another approved model, send it as model.",
+      403
+    );
+  }
+
+  const field = unapprovedModelField(body, models);
+
+  return field === null
+    ? null
+    : refusal(
+        `Refused ${field}: it names a model outside MISCHIEF_PEON_FULL_MODELS. Leave that model out or name one of ${models.join(", ")}, then retry.`,
+        403
+      );
+};
 
 export class FullProxy extends Context.Service<
   FullProxy,
@@ -161,11 +183,10 @@ export class FullProxy extends Context.Service<
             );
           }
 
-          if (Object.hasOwn(input.body, "fallbacks")) {
-            return yield* refusal(
-              "Refused fallbacks: it lets a request run on models outside MISCHIEF_PEON_FULL_MODELS. Remove the field and retry; to use another approved model, send it as model.",
-              403
-            );
+          const secondModel = secondModelRefusal(input.body, models);
+
+          if (secondModel !== null) {
+            return yield* secondModel;
           }
 
           const messages = route === "/v1/messages";

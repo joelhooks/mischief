@@ -27,6 +27,7 @@ const ChildReceipt = Schema.Struct({
   inheritedOwner: Schema.NullOr(Schema.String),
   input: Schema.String,
   maxTokens: Schema.String,
+  noModelFallback: Schema.NullOr(Schema.String),
   ratking: Schema.String,
   settings: Schema.Struct({
     compaction: Schema.Struct({ enabled: Schema.Boolean }),
@@ -159,6 +160,36 @@ it.effect(
           PiProcess.layer({ ...config, extension: "/unloaded.ts" })
         )
       );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+);
+
+it.effect(
+  "Claude Code starts with its model switch off, and an answer from another or an unnamed model is refused",
+  () =>
+    Effect.gen(function* servedModel() {
+      const config = yield* fakeConfig;
+
+      const answered = (extension: string) =>
+        PiProcess.use(({ run }) =>
+          run({ ...request, model: "claude-opus-5-6" })
+        ).pipe(Effect.provide(PiProcess.layer({ ...config, extension })));
+
+      const { text } = yield* answered("/only/claude-bridge.ts");
+
+      const receipt = yield* Schema.decodeEffect(
+        Schema.fromJsonString(ChildReceipt)
+      )(text);
+
+      expect(receipt.noModelFallback).toBe("1");
+
+      const switched = yield* Effect.flip(answered("/switched.ts"));
+      expect(switched).toMatchObject({ status: 400 });
+      expect(switched.message).toContain(
+        "claude-opus-4-8 answered a request for claude-opus-5-6"
+      );
+      expect(yield* Effect.flip(answered("/unreported.ts"))).toMatchObject({
+        status: 503,
+      });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 );
 

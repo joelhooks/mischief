@@ -10,8 +10,9 @@ import type { HttpClientResponse } from "effect/http/HttpClientResponse";
 
 const ProviderError = Schema.Struct({
   error: Schema.Struct({
+    code: Schema.optionalKey(Schema.Unknown),
     message: Schema.optionalKey(Schema.Unknown),
-    type: Schema.String,
+    type: Schema.optionalKey(Schema.Unknown),
   }),
 });
 
@@ -54,9 +55,12 @@ export const providerErrorOf = (
     Option.flatMap(Schema.decodeOption(Schema.fromJsonString(ProviderError)))
   );
 
-export const retryableProvider = (status: number, error: DecodedError) =>
-  [429, 503, 529].includes(status) ||
+const overloaded = (status: number, error: DecodedError) =>
+  status === 529 ||
   (Option.isSome(error) && error.value.error.type === "overloaded_error");
+
+export const retryableProvider = (status: number, error: DecodedError) =>
+  [429, 503].includes(status) || overloaded(status, error);
 
 const ErrorType = Schema.Literals([
   "api_error",
@@ -86,7 +90,7 @@ const errorTypeOf = (error: DecodedError) =>
 interface Recovery {
   readonly sentence: (numbers: readonly number[]) => string;
   readonly statuses: readonly number[];
-  readonly types: readonly string[];
+  readonly types: readonly unknown[];
   readonly wording: RegExp;
 }
 
@@ -139,6 +143,18 @@ const claudeCodeRecoveries: readonly Recovery[] = [
   },
 ];
 
+const QUOTA_SPENT =
+  /insufficient_quota|quota exceeded|exceeded your current quota|out of budget|billing/iu;
+
+const quotaSpent = (
+  status: number,
+  { code, message, type }: typeof ProviderError.Type.error
+) =>
+  status === 429 &&
+  [code, message, type].some(
+    (value) => Schema.is(Schema.String)(value) && QUOTA_SPENT.test(value)
+  );
+
 const recoverySentence = (
   status: number,
   error: DecodedError,
@@ -149,6 +165,10 @@ const recoverySentence = (
   }
 
   const { message, type } = error.value.error;
+
+  if (quotaSpent(status, error.value.error)) {
+    return "The provider answered HTTP 429: quota exceeded. A retry will not help. Ask the host operator to check the provider's quota.";
+  }
 
   if (!Schema.is(Schema.String)(message)) {
     return null;
@@ -171,7 +191,7 @@ const recoverySentence = (
 };
 
 export const clientError = Effect.fnUntraced(function* clientError(
-  provider: string,
+  { provider, retry }: { readonly provider: string; readonly retry: string },
   { headers, status }: Pick<HttpClientResponse, "headers" | "status">,
   error: DecodedError,
   messages: boolean
@@ -187,7 +207,7 @@ export const clientError = Effect.fnUntraced(function* clientError(
 
   const message =
     recoverySentence(status, error, messages) ??
-    `The ${provider} provider answered HTTP ${status}; its own text stays on the host. Check the request, or ask the host operator to check the provider, then resume the think.`;
+    `The ${provider} provider answered HTTP ${status}${overloaded(status, error) ? " (overloaded)" : ""}; its own text stays on the host. Check the request, or ask the host operator to check the provider, then ${retry}.`;
 
   const detail = type === undefined ? { message } : { message, type };
 

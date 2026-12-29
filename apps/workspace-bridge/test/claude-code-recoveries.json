@@ -121,7 +121,7 @@
     },
     {
       "bridge": 502,
-      "client": "API Error: 529 The claude-bridge/claude-opus-5-5 provider answered HTTP 529; its own text stays on the host. Check the request, or ask the host operator to check the provider, then resume the think. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (192.0.2.1:28012).",
+      "client": "API Error: 529 The claude-bridge/claude-opus-5-5 provider answered HTTP 529 (overloaded); its own text stays on the host. Check the request, or ask the host operator to check the provider, then resume the think. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (192.0.2.1:28012).",
       "message": "Overloaded",
       "provider": "claude-bridge/claude-opus-5-5",
       "status": 529,
@@ -153,7 +153,7 @@
     },
     {
       "bridge": 502,
-      "client": "peon API error (529): {\"message\":\"The peon/gpt-6.1-sol provider answered HTTP 529; its own text stays on the host. Check the request, or ask the host operator to check the provider, then resume the think.\",\"type\":\"overloaded_error\"}",
+      "client": "peon API error (529): {\"message\":\"The peon/gpt-6.1-sol provider answered HTTP 529 (overloaded); its own text stays on the host. Check the request, or ask the host operator to check the provider, then resume the think.\",\"type\":\"overloaded_error\"}",
       "message": "Overloaded",
       "provider": "peon/gpt-6.1-sol",
       "status": 529,

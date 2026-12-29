@@ -5,7 +5,10 @@ import {
   zstdCompressSync,
 } from "node:zlib";
 
-import { isContextOverflow } from "@earendil-works/pi-ai";
+import {
+  isContextOverflow,
+  isRetryableAssistantError,
+} from "@earendil-works/pi-ai";
 import { NodeServices } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
 import { Effect, Fiber, FileSystem, Logger, Ref, Schema } from "effect";
@@ -15,7 +18,15 @@ import { TestClock } from "effect/testing";
 import { workspaceCompletion } from "../src/pi-output.js";
 import recordings from "./claude-code-recoveries.json" with { type: "json" };
 import { capturedBody } from "./messages-fixture.js";
-import { messages, responses, sealedProxy } from "./sealed-proxy-fixture.js";
+import { messages, modelProxy, responses } from "./sealed-proxy-fixture.js";
+import type { ProxyKind } from "./sealed-proxy-fixture.js";
+
+const proxies = ["sealed", "full"] as const;
+
+const advice = {
+  full: "then retry the peon prompt.",
+  sealed: "then resume the think.",
+};
 
 const invalid = "invalid_request_error";
 
@@ -51,9 +62,10 @@ const ErrorJson = Schema.fromJsonString(
 
 const answer = Effect.fnUntraced(function* answer(
   route: typeof messages | typeof responses,
-  reply: () => Response
+  reply: () => Response,
+  proxy: ProxyKind = "sealed"
 ) {
-  const { post, sent } = yield* sealedProxy(reply);
+  const { post, sent } = yield* modelProxy(proxy, reply);
   const response = yield* post(route, wires[route]);
   expect(yield* Ref.get(sent)).toHaveLength(1);
 
@@ -80,17 +92,21 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer))
 );
 
-for (const { provider, sent, status, then, type } of recordings.recoveries) {
+for (const { provider, proxy, sent, status, then, type } of proxies.flatMap(
+  (kind) => recordings.recoveries.map((entry) => ({ ...entry, proxy: kind }))
+)) {
   it.effect(
-    `Claude Code gets the sentence it was recorded acting on (${then}) for ${status} ${type}: ${provider.slice(0, 60)}`,
+    `${proxy}: Claude Code gets the sentence it was recorded acting on (${then}) for ${status} ${type}: ${provider.slice(0, 60)}`,
     () =>
       Effect.gen(function* recovery() {
         for (const text of [
           provider,
           `acct-fixture at internal.invalid: ${provider} (acct-fixture at internal.invalid)`,
         ]) {
-          const { error, status: answered } = yield* answer(messages, () =>
-            providerError(status, text, type)
+          const { error, status: answered } = yield* answer(
+            messages,
+            () => providerError(status, text, type),
+            proxy
           );
 
           expect(answered).toBe(status);
@@ -102,13 +118,14 @@ for (const { provider, sent, status, then, type } of recordings.recoveries) {
 
 const retried = Effect.fnUntraced(function* retried(
   route: typeof messages | typeof responses,
-  reply: () => Response
+  reply: () => Response,
+  proxy: ProxyKind = "sealed"
 ) {
-  const { post, sent } = yield* sealedProxy(reply);
+  const { post, sent } = yield* modelProxy(proxy, reply);
   const fiber = yield* Effect.forkChild(post(route, wires[route]));
   yield* TestClock.adjust("14 seconds");
   const response = yield* Fiber.join(fiber);
-  expect(yield* Ref.get(sent)).toHaveLength(4);
+  expect(yield* Ref.get(sent)).toHaveLength(proxy === "full" ? 1 : 4);
 
   return {
     ...response,
@@ -159,6 +176,149 @@ for (const {
   );
 }
 
+const assistantError = (errorMessage: string) => ({
+  api: "openai-responses" as const,
+  content: [],
+  errorMessage,
+  model: "gpt-6.1-sol",
+  provider: "peon",
+  role: "assistant" as const,
+  stopReason: "error" as const,
+  timestamp: 0,
+  usage: {
+    cacheRead: 0,
+    cacheWrite: 0,
+    cost: { cacheRead: 0, cacheWrite: 0, input: 0, output: 0, total: 0 },
+    input: 0,
+    output: 0,
+    totalTokens: 0,
+  },
+});
+
+const piReport = {
+  [messages]: ({ message }: { readonly message: string }) =>
+    `API Error: Request rejected (429) · ${message}`,
+  [responses]: (error: { readonly message: string }) =>
+    `peon API error (429): ${JSON.stringify(error)}`,
+};
+
+for (const { error: sent, name, retries } of [
+  {
+    error: {
+      message: "The usage limit has been reached",
+      type: "usage_limit_reached",
+    },
+    name: "usage_limit_reached",
+    retries: true,
+  },
+  {
+    error: {
+      code: "route_rate_limit_exceeded",
+      message: "Route rate limit exceeded",
+      type: "rate_limit_error",
+    },
+    name: "route_rate_limit_exceeded",
+    retries: true,
+  },
+  {
+    error: { message: "acct-fixture", type: "insufficient_quota" },
+    name: "insufficient_quota as its type",
+    retries: false,
+  },
+  {
+    error: {
+      code: "insufficient_quota",
+      message: "acct-fixture",
+      type: "rate_limit_error",
+    },
+    name: "insufficient_quota as its code",
+    retries: false,
+  },
+  {
+    error: { code: "insufficient_quota", message: "acct-fixture" },
+    name: "insufficient_quota and no type",
+    retries: false,
+  },
+  {
+    error: {
+      message:
+        "acct-fixture: You exceeded your current quota, please check your plan and billing details.",
+      type: "rate_limit_error",
+    },
+    name: "a spent quota only in its text",
+    retries: false,
+  },
+] as const) {
+  it.effect(
+    `Pi ${retries ? "retries" : "does not retry"} a 429 with ${name}, on both routes of both proxies`,
+    () =>
+      Effect.gen(function* kinds() {
+        for (const proxy of proxies) {
+          for (const route of [messages, responses] as const) {
+            const { error, status } = yield* retried(
+              route,
+              () => Response.json({ error: sent }, { status: 429 }),
+              proxy
+            );
+
+            const report = piReport[route](error);
+            expect(status).toBe(429);
+            expect(error.message).toContain("HTTP 429");
+            expect(error.message).not.toContain("acct-fixture");
+            expect(
+              isRetryableAssistantError(assistantError(report)),
+              report
+            ).toBe(retries);
+          }
+        }
+      })
+  );
+}
+
+it.effect(
+  "Pi retries an overloaded provider, on both routes of both proxies",
+  () =>
+    Effect.gen(function* overload() {
+      for (const proxy of proxies) {
+        for (const route of [messages, responses] as const) {
+          for (const [status, type] of [
+            [529, "overloaded_error"],
+            [529, undefined],
+            [500, "overloaded_error"],
+          ] as const) {
+            const { error } = yield* retried(
+              route,
+              () => Response.json({ error: { type } }, { status }),
+              proxy
+            );
+
+            expect(
+              isRetryableAssistantError(
+                assistantError(`API Error: ${status} ${error.message}`)
+              ),
+              error.message
+            ).toBe(true);
+          }
+        }
+      }
+    })
+);
+
+it.effect("a spent quota is only read under a 429", () =>
+  Effect.gen(function* otherStatus() {
+    for (const proxy of proxies) {
+      const { error } = yield* answer(
+        responses,
+        () => providerError(403, "x", "insufficient_quota"),
+        proxy
+      );
+
+      expect(error.message).toContain("HTTP 403");
+      expect(error.message).not.toContain("quota exceeded");
+    }
+  })
+);
+
 it("Pi recognises the overflow that Claude Code reports to it", () => {
   const reported = recordings.recoveries.filter(
     ({ then }) => then === recordings.overflow
@@ -167,22 +327,10 @@ it("Pi recognises the overflow that Claude Code reports to it", () => {
   expect(reported.length).toBeGreaterThan(0);
   expect(
     isContextOverflow({
+      ...assistantError(recordings.overflow),
       api: "claude-bridge",
-      content: [],
-      errorMessage: recordings.overflow,
       model: "claude-opus-5-6",
       provider: "claude-bridge",
-      role: "assistant",
-      stopReason: "error",
-      timestamp: 0,
-      usage: {
-        cacheRead: 0,
-        cacheWrite: 0,
-        cost: { cacheRead: 0, cacheWrite: 0, input: 0, output: 0, total: 0 },
-        input: 0,
-        output: 0,
-        totalTokens: 0,
-      },
     })
   ).toBe(true);
 });
@@ -282,6 +430,7 @@ it.effect.prop(
         "usage_limit_reached",
       ])
     ),
+    proxy: Arbitrary.schema(Schema.Literals(proxies)),
     route: Arbitrary.schema(Schema.Literals([messages, responses])),
     form: Arbitrary.schema(
       Schema.Literals(["listed", "unlisted", "text", "detail"])
@@ -290,7 +439,7 @@ it.effect.prop(
       Schema.Literals([400, 401, 402, 403, 404, 413, 500, 502, 504])
     ),
   },
-  ({ listed, route, form, status }) =>
+  ({ listed, proxy, route, form, status }) =>
     Effect.gen(function* passthrough() {
       const text = "acct-fixture@example.invalid on internal.invalid:8080";
 
@@ -298,24 +447,29 @@ it.effect.prop(
         error,
         headers,
         status: answered,
-      } = yield* answer(route, () => {
-        if (form === "text") {
-          return new Response(text, { status });
-        }
+      } = yield* answer(
+        route,
+        () => {
+          if (form === "text") {
+            return new Response(text, { status });
+          }
 
-        return form === "detail"
-          ? Response.json({ detail: text }, { status })
-          : providerError(
-              status,
-              text,
-              form === "listed" ? listed : `acct-fixture_${listed}`
-            );
-      });
+          return form === "detail"
+            ? Response.json({ detail: text }, { status })
+            : providerError(
+                status,
+                text,
+                form === "listed" ? listed : `acct-fixture_${listed}`
+              );
+        },
+        proxy
+      );
 
       expect(answered).toBe(status);
       expect(headers["content-type"]).toBe("application/json");
       expect(error.type).toBe(form === "listed" ? listed : undefined);
       expect(error.message).toContain(`HTTP ${status}`);
+      expect(error.message).toContain(advice[proxy]);
       expect(JSON.stringify({ error, headers })).not.toMatch(
         /fixture|invalid:|example/u
       );
@@ -359,20 +513,26 @@ it.effect("an error keeps only the rate limit headers Claude Code reads", () =>
       "x-account": "acct-fixture",
     };
 
-    const claude = yield* answer(messages, () =>
-      providerError(400, "x", invalid, upstream)
-    );
+    for (const proxy of proxies) {
+      const claude = yield* answer(
+        messages,
+        () => providerError(400, "x", invalid, upstream),
+        proxy
+      );
 
-    expect(claude.headers).toEqual({
-      "anthropic-ratelimit-unified-status": "rejected",
-      "content-type": "application/json",
-    });
+      expect(claude.headers).toEqual({
+        "anthropic-ratelimit-unified-status": "rejected",
+        "content-type": "application/json",
+      });
 
-    const pi = yield* answer(responses, () =>
-      providerError(400, "x", invalid, upstream)
-    );
+      const pi = yield* answer(
+        responses,
+        () => providerError(400, "x", invalid, upstream),
+        proxy
+      );
 
-    expect(pi.headers).toEqual({ "content-type": "application/json" });
+      expect(pi.headers).toEqual({ "content-type": "application/json" });
+    }
   })
 );
 

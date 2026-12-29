@@ -56,6 +56,7 @@ import {
 } from "./provider-errors.js";
 import { proxyHealthRoute } from "./proxy-health.js";
 import { isRedirect, withoutRedirects } from "./redirects.js";
+import { contentField, unsupportedNames } from "./refused-names.js";
 import { collectBytes } from "./runner.js";
 
 const MessageBody = ModelBodySchema;
@@ -182,11 +183,7 @@ const validateResponses = Effect.fn("PeonProxy.validateResponses")(
       Object.keys(request.headers ?? {}).some((key) => !PI_HEADERS.has(key))
     ) {
       return yield* refusal(
-        `Unsupported Responses headers: ${Object.keys(request.headers ?? {})
-          .filter((key) => !PI_HEADERS.has(key))
-          .join(
-            ", "
-          )}. Provider feature switches are not permitted; remove custom headers and use Pi's openai-responses provider.`,
+        `Unsupported Responses headers: ${unsupportedNames(Object.keys(request.headers ?? {}), PI_HEADERS)}. Provider feature switches are not permitted; remove custom headers and use Pi's openai-responses provider.`,
         403
       );
     }
@@ -251,38 +248,13 @@ const ProxyInput = Schema.Struct({
   ),
 });
 
-const CONTENT_FIELDS = new Set([
-  "content",
-  "file_id",
-  "file_url",
-  "image_url",
-  "input",
-  "mcp_servers",
-  "messages",
-  "output",
-  "source",
-  "system",
-  "tool",
-  "tool_choice",
-  "tools",
-  "type",
-  "url",
-]);
-
-const contentField = (path: string) =>
-  path
-    .slice(0, 256)
-    .replaceAll(/[^.[\]]+/gu, (part) =>
-      CONTENT_FIELDS.has(part) || /^\d{1,7}$/u.test(part) ? part : "*"
-    );
-
 const requireInlineContent = Effect.fn("PeonProxy.requireInlineContent")(
   function* requireInlineContent(body: ProxyBody, messages: boolean) {
     const rejected = inlineContentRefusal(body, messages);
 
     if (rejected !== null) {
       return yield* refusal(
-        `Refused ${contentField(rejected.field)}: a sealed checkout sends text, images, documents, thinking, and its own tool calls and results, all inline. Put an image or PDF there as base64 data, without an address or file ID, name tools only in the top-level tools field, and retry.`,
+        `Refused ${contentField(rejected.field)}: a sealed checkout sends text, images, documents, thinking, and its own tool calls and results, all inline. Put an image or PDF there as base64 data, without an address or file ID, name tools only in the top-level tools field, keep cache_control to type ephemeral with an optional ttl of 5m or 1h, and retry.`,
         403
       );
     }
@@ -313,7 +285,7 @@ const checkedWire = (body: ProxyBody) =>
   nestedDeeply(body)
     ? Effect.fail(
         refusal(
-          `The request nests JSON deeper than ${MAX_BODY_DEPTH} levels. Flatten the tool arguments or content and retry.`,
+          `Refused the request body as a whole: it nests JSON deeper than ${MAX_BODY_DEPTH} levels. Flatten the tool arguments or content and retry.`,
           403
         )
       )
@@ -670,7 +642,12 @@ export class Proxy extends Context.Service<
             const error = providerErrorOf(bytes, encoding);
 
             if (!retryableProvider(response.status, error) || delay === 8000) {
-              return yield* clientError(provider, response, error, messages);
+              return yield* clientError(
+                { provider, retry: "resume the think" },
+                response,
+                error,
+                messages
+              );
             }
           }
 

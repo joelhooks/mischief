@@ -3,6 +3,7 @@ import { Effect, Schema } from "effect";
 
 import { refusal } from "./protocol.js";
 import type { ProxyBody } from "./proxy.js";
+import { unsupportedNames } from "./refused-names.js";
 
 const MESSAGE_FIELDS = new Set([
   "context_management",
@@ -152,13 +153,7 @@ export const validateMessages = Effect.fn("PeonProxy.validateMessages")(
       Object.keys(headers).some((key) => !CLAUDE_HEADERS.has(key))
     ) {
       return yield* refusal(
-        `Unsupported Claude Messages fields: ${Object.keys(body)
-          .filter((key) => !MESSAGE_FIELDS.has(key))
-          .join(", ")}; headers: ${Object.keys(headers)
-          .filter((key) => !CLAUDE_HEADERS.has(key))
-          .join(
-            ", "
-          )}. Use the pinned claude-bridge provider without extra fields, headers, server tools or connectors and retry.`,
+        `Unsupported Claude Messages fields: ${unsupportedNames(Object.keys(body), MESSAGE_FIELDS)}; headers: ${unsupportedNames(Object.keys(headers), CLAUDE_HEADERS)}. Use the pinned claude-bridge provider without extra fields, headers, server tools or connectors and retry.`,
         403
       );
     }

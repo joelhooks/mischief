@@ -79,6 +79,37 @@ export const admitModel = Effect.fnUntraced(function* admitRequest(
 export const outputKeyFor = (messages: boolean) =>
   messages ? "max_tokens" : "max_output_tokens";
 
+const isBody = Schema.is(ModelBodySchema);
+
+const isList = Schema.is(Schema.Array(Schema.Unknown));
+
+const isMaxEffort = Schema.is(
+  Schema.String.check(Schema.isPattern(/^\s*max\s*$/iu))
+);
+
+const carriesMax = ({ output_config: config }: ModelBody) =>
+  isBody(config) && isMaxEffort(config.effort);
+
+const cappedEffort = (holder: ModelBody) =>
+  isBody(holder.output_config) && carriesMax(holder)
+    ? { ...holder, output_config: { ...holder.output_config, effort: "xhigh" } }
+    : holder;
+
+const opusBody = (body: ModelBody) => {
+  const { messages } = body;
+  const turns = isList(messages) ? messages : [];
+
+  return carriesMax(body) ||
+    turns.some((turn) => isBody(turn) && carriesMax(turn))
+    ? {
+        ...cappedEffort(body),
+        messages: isList(messages)
+          ? turns.map((turn) => (isBody(turn) ? cappedEffort(turn) : turn))
+          : messages,
+      }
+    : body;
+};
+
 export const modelWire = (
   wire: string,
   body: ModelBody,
@@ -90,19 +121,9 @@ export const modelWire = (
       ? { ...body, [outputKey]: meter.outputTokens }
       : body;
 
-  if (Schema.is(OpusModel)(body.model)) {
-    const key = outputKey === "max_tokens" ? "output_config" : "reasoning";
-    const config = body[key];
+  const outbound = Schema.is(OpusModel)(body.model) ? opusBody(capped) : capped;
 
-    if (Schema.is(ModelBodySchema)(config) && config.effort === "max") {
-      return JSON.stringify({
-        ...capped,
-        [key]: { ...config, effort: "xhigh" },
-      });
-    }
-  }
-
-  return capped === body ? wire : JSON.stringify(capped);
+  return outbound === body ? wire : JSON.stringify(outbound);
 };
 
 export const measuredRequest = (

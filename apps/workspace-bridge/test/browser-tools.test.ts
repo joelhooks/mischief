@@ -190,6 +190,29 @@ const messageBlock = (block: Schema.Json) => ({
   messages: [{ content: [block], role: "user" }],
 });
 
+const systemBlock = (block: Schema.Json) => ({ system: [block] });
+
+const toolResult = (content: Schema.Json) => ({
+  content,
+  tool_use_id: "fixture",
+  type: "tool_result",
+});
+
+const inlineImage = {
+  source: { data: "eA==", media_type: "image/png", type: "base64" },
+  type: "image",
+};
+
+const toolAddition = {
+  tool: { definition: { name: "read" }, type: "tool_definition" },
+  type: "tool_addition",
+};
+
+const toolRemoval = {
+  tool: { name: "read", type: "tool_reference" },
+  type: "tool_removal",
+};
+
 const responseBlock = (block: Schema.Json) => ({
   input: [{ content: [block], role: "user" }],
 });
@@ -426,6 +449,57 @@ const cases = [
         type
       )
   ),
+  ...[toolAddition, toolRemoval, { type: "future_block" }].flatMap((block) => [
+    refused(messages, systemBlock(block), "system[0].type", block.type),
+    refused(
+      messages,
+      systemBlock(toolResult([block])),
+      "system[0].content[0].type",
+      block.type
+    ),
+    refused(
+      messages,
+      messageBlock(toolResult([block])),
+      "messages[0].content[0].content[0].type",
+      block.type
+    ),
+  ]),
+  refused(messages, { system: toolAddition }, "system", "object"),
+  refused(messages, { system: null }, "system", "null"),
+  refused(messages, systemBlock("x"), "system[0]", "string"),
+  refused(messages, systemBlock({ text: "x" }), "system[0].type", "missing"),
+  refused(messages, { messages: [1] }, "messages[0].content", "number"),
+  refused(
+    messages,
+    { messages: [{ content: null, role: "user" }] },
+    "messages[0].content",
+    "null"
+  ),
+  refused(
+    messages,
+    { messages: [{ content: { text: "x", type: "text" }, role: "user" }] },
+    "messages[0].content",
+    "object"
+  ),
+  refused(messages, messageBlock("x"), "messages[0].content[0]", "string"),
+  refused(
+    messages,
+    messageBlock([{ text: "x", type: "text" }]),
+    "messages[0].content[0]",
+    "array"
+  ),
+  refused(
+    messages,
+    messageBlock({ content: "x", role: "user" }),
+    "messages[0].content[0].type",
+    "missing"
+  ),
+  refused(
+    messages,
+    messageBlock(toolResult({ text: "x", type: "text" })),
+    "messages[0].content[0].content",
+    "object"
+  ),
 ];
 
 const RefusalJson = Schema.fromJsonString(
@@ -516,6 +590,47 @@ it.effect(
             tool_choice: { type: "auto" },
           },
         },
+        { route: messages, body: { system: "Review the requested file." } },
+        {
+          route: messages,
+          body: {
+            messages: [
+              { content: "Look at the fixture.", role: "user" },
+              {
+                content: [],
+                output_config: { effort: "high" },
+                role: "system",
+              },
+              {
+                content: [
+                  { signature: "c2ln", thinking: "x", type: "thinking" },
+                  { data: "ZGF0YQ==", type: "redacted_thinking" },
+                  { id: "fixture", input: {}, name: "read", type: "tool_use" },
+                ],
+                role: "assistant",
+              },
+              {
+                content: [
+                  toolResult([{ text: "x", type: "text" }, inlineImage]),
+                  toolResult("x"),
+                  toolResult([]),
+                  { tool_use_id: "fixture", type: "tool_result" },
+                  inlineImage,
+                ],
+                role: "user",
+              },
+            ],
+            system: [
+              { text: "One.", type: "text" },
+              {
+                cache_control: { ttl: "1h", type: "ephemeral" },
+                text: "Two.",
+                type: "text",
+              },
+            ],
+          },
+        },
+        { route: responses, body: systemBlock(toolAddition) },
         {
           route: messages,
           body: messageBlock({

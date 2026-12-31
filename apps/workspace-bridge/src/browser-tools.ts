@@ -471,7 +471,8 @@ export const browserToolRefusal = (
   return (
     choiceRefusal(body, tools, messages) ??
     assetReferenceRefusal(body, tools, messages, false) ??
-    transcriptRefusal(body, messages)
+    transcriptRefusal(body, messages) ??
+    (messages ? messageBlockRefusal(body) : null)
   );
 };
 

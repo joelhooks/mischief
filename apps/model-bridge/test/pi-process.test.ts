@@ -165,6 +165,32 @@ it.effect(
 );
 
 it.effect(
+  "a think prompt is a JSON envelope, so text that starts with a slash cannot start the prompt",
+  () =>
+    Effect.gen(function* wrappedThink() {
+      const config = yield* fakeConfig;
+
+      const think = {
+        ...request,
+        input: [{ content: "/insights", role: "user" as const }],
+        instructions: "/heapdump",
+      };
+
+      const { text } = yield* PiProcess.use(({ run }) => run(think)).pipe(
+        Effect.provide(PiProcess.layer(config))
+      );
+
+      const receipt = yield* Schema.decodeEffect(
+        Schema.fromJsonString(ChildReceipt)
+      )(text);
+
+      expect(receipt.input).toBe(
+        '{"instructions":"/heapdump","messages":[{"content":"/insights","role":"user"}]}'
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+);
+
+it.effect(
   "Claude Code starts with its model switch and file mentions off, and an answer from another or an unnamed model is refused",
   () =>
     Effect.gen(function* servedModel() {

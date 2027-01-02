@@ -147,6 +147,46 @@ it.effect.prop(
 );
 
 it.effect(
+  "a checkout prompt is a JSON envelope, so text that starts with a slash cannot start the prompt",
+  () =>
+    Effect.gen(function* wrappedCheckout() {
+      const context = yield* fixture;
+      const inputs = yield* Ref.make<readonly (string | undefined)[]>([]);
+
+      const runner = Runner.of({
+        run: (command) =>
+          command.args[0] === "run"
+            ? Ref.update(inputs, (sent) => [...sent, command.input]).pipe(
+                Effect.as({ exit: 0, stdout: piOutput })
+              )
+            : Effect.succeed({ exit: 0, stdout: "" }),
+      });
+
+      yield* Sandbox.use(({ run }) =>
+        run({
+          ...request,
+          input: [{ content: "/insights", role: "user" }],
+          instructions: "/heapdump",
+          model: "opus",
+        })
+      ).pipe(
+        Effect.provide(Sandbox.layer(image)),
+        Effect.provideService(Exports, context.exports),
+        Effect.provideService(Runner, runner)
+      );
+
+      expect(yield* Ref.get(inputs)).toEqual([
+        '{"instructions":"/heapdump","messages":[{"content":"/insights","role":"user"}]}',
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto)
+      )
+    )
+);
+
+it.effect(
   "symlink exports, tool subsets, unavailable models and oversized stdin are refused before Docker starts",
   () =>
     Effect.gen(function* refusals() {

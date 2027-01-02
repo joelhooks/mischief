@@ -47,6 +47,7 @@ import { HttpApiBuilder } from "effect/http-api";
 import { TestClock } from "effect/testing";
 
 import { BoxTailCursorStale } from "../../worker/src/box-tail-cursor-stale.js";
+import { resolvePeonAddress } from "../../worker/src/peon-address.js";
 import { peonBox } from "../../worker/src/peon-box.js";
 import { hashPeonText } from "../../worker/src/peon-crypto.js";
 import { peonHost } from "../../worker/src/peon-host.js";
@@ -81,7 +82,7 @@ import { BoxLinkLedger } from "../src/box/link-ledger.js";
 import { nextState } from "../src/box/machine.js";
 import { Boxes, PROMPT_TIME_BUDGET } from "../src/box/manager.js";
 import type { BoxConfig } from "../src/box/manager.js";
-import { modelOf } from "../src/box/pi.js";
+import { modelOf, promptInput } from "../src/box/pi.js";
 import { PromptFailed } from "../src/box/prompt-failed.js";
 import {
   Metadata,
@@ -406,13 +407,15 @@ printf 'sync %s\\n' "$*" >> '${root}/commands'
     `#!/bin/sh
 set -eu
 id="$PEON_TEST_ID"
-input="$(cat)"
+sent="$(cat)"
+input="\${sent#Message:
+}"
 if [ "$input" = 'fail without new history' ]; then
   exit 7
 fi
 session='${root}/boxes/'"$id"'/home/session.jsonl'
 if [ ! -f "$session" ]; then printf '%s\\n' '${piHeader}' > "$session"; fi
-printf '%s\\n' "$input" >> "$session"
+printf '%s\\n' "$sent" >> "$session"
 mkdir -p '${root}/boxes/'"$id"'/home/tool/nested'
 for directory in .claude/projects .claude/sessions .claude/plugins .pi/agent/claude-bridge; do
   mkdir -p '${root}/boxes/'"$id"'/home/'"$directory"
@@ -3123,7 +3126,7 @@ it.effect(
           `${fixture.root}/boxes/source/home/session.jsonl`
         );
 
-        expect(session).toBe(`${piHeader}\nwrite then test\n`);
+        expect(session).toBe(`${piHeader}\nMessage:\nwrite then test\n`);
 
         const partial = yield* fixture.runner.run({
           executable: "docker",
@@ -3872,7 +3875,7 @@ it.effect(
       const pi = Runner.of({
         run: Effect.fnUntraced(function* runPrompt(command) {
           if (
-            command.input !== "capped model turn" ||
+            command.input !== promptInput("capped model turn") ||
             command.consumeStdout === undefined
           ) {
             return yield* fixture.runner.run(command);
@@ -4495,7 +4498,10 @@ it.effect(
 
       const runner = Runner.of({
         run: Effect.fnUntraced(function* runWithMeter(command) {
-          if (command.input === prompt && command.consumeStdout !== undefined) {
+          if (
+            command.input === promptInput(prompt) &&
+            command.consumeStdout !== undefined
+          ) {
             yield* Ref.update(calls, (count) => count + 1);
             const permit = yield* ledger.admit(owner, 10, 30);
 
@@ -4919,6 +4925,63 @@ const workerHost = Effect.fnUntraced(function* workerHost(
 const PromptSignature = Schema.fromJsonString(Claims);
 
 it.effect(
+  "mail that starts with a slash reaches Pi in the box as text under a fixed first line",
+  () =>
+    Effect.gen(function* slashMail() {
+      const fixture = yield* harness;
+      const fs = yield* FileSystem.FileSystem;
+      const peonId = "slash-mail-box";
+      const owner = "did:web:owner.test.invalid";
+      const body = "/config autoCompact=false";
+      const manager = yield* boxServer(fixture, fixture.runner, true);
+
+      const { boot, control } = yield* linkFixture(
+        manager,
+        `${fixture.root}/box-link.sqlite`
+      );
+
+      const port = yield* boot;
+      const { host } = yield* workerHost(control.link);
+
+      const entry = {
+        owner,
+        peonId,
+        state: "spawned",
+        template: { name: "full", version: 1 },
+        updatedAt: 0,
+      } as const;
+
+      yield* Effect.gen(function* deliver() {
+        yield* host().initialize(
+          entry,
+          { ...fullPeonTemplate, workspace: fixture.template.workspace },
+          false
+        );
+
+        const address = yield* Effect.fromOption(
+          resolvePeonAddress(`peon:${peonId}`, body)
+        );
+
+        yield* host().command("prompt", "slash-mail", "PROMPT", {
+          defer: true,
+          mail: true,
+          sender: owner,
+          text: address.text,
+        });
+        yield* host().idle("alarm");
+      }).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, loopbackFetch(port))
+      );
+
+      expect(
+        yield* fs.readFileString(
+          `${fixture.config.root}/${peonId}/home/session.jsonl`
+        )
+      ).toBe(`${piHeader}\nMessage:\n${body}\n`);
+    }).pipe(Effect.provide(liveBoxTest))
+);
+
+it.effect(
   "the Worker redrives an unacknowledged held reply once, then parks without another box effect",
   () =>
     Effect.gen(function* lostHeldReply() {
@@ -4931,7 +4994,8 @@ it.effect(
 
       const runner = Runner.of({
         run: (command) =>
-          command.input === text && command.consumeStdout !== undefined
+          command.input === promptInput(text) &&
+          command.consumeStdout !== undefined
             ? fixture.runner.run(command).pipe(
                 Effect.tap(() => Ref.update(effects, (count) => count + 1)),
                 Effect.andThen(
@@ -5424,7 +5488,7 @@ const endlessTurn = Effect.fnUntraced(function* endlessTurn(
 
   const runner = Runner.of({
     run: (command) =>
-      command.input === text && command.consumeStdout !== undefined
+      command.input === promptInput(text) && command.consumeStdout !== undefined
         ? Ref.update(turns, (count) => count + 1).pipe(
             Effect.andThen(Deferred.succeed(started, undefined)),
             Effect.andThen(whileRunning),
@@ -5558,7 +5622,10 @@ it.effect.each([
             );
           }
 
-          if (command.input === text && command.consumeStdout !== undefined) {
+          if (
+            command.input === promptInput(text) &&
+            command.consumeStdout !== undefined
+          ) {
             yield* Ref.update(started, (count) => count + 1);
             yield* TestClock.adjust(Duration.seconds(turn));
           }
@@ -5689,7 +5756,10 @@ const finishedTurn = Effect.fnUntraced(function* finishedTurn(
 
   const runner = Runner.of({
     run: (command) => {
-      if (command.input === text && command.consumeStdout !== undefined) {
+      if (
+        command.input === promptInput(text) &&
+        command.consumeStdout !== undefined
+      ) {
         return fixture.runner
           .run(command)
           .pipe(Effect.tap(() => Ref.update(turns, (count) => count + 1)));
@@ -5856,7 +5926,7 @@ it.effect.each([
 
           if (
             ending === "passed the limit" &&
-            command.input === text &&
+            command.input === promptInput(text) &&
             command.consumeStdout !== undefined
           ) {
             yield* TestClock.adjust("601 seconds");

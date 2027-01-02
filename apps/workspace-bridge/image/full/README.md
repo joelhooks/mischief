@@ -132,6 +132,8 @@ Each mutating call accepts any nonempty request id up to 512 characters. Receipt
 
 Suspend stops the container and checks Docker reports `Running=false` and `Pid=0`. Inspect reports zero processes for a stopped box; for a running box it counts Docker's process table. Prompt implicitly resumes suspended or hibernated boxes. Its `resumeMs` measures start-to-ready time, while `wallMs` includes that wake and the turn.
 
+Every prompt reaches Pi on stdin under a fixed first line, `Message:`, whether it came from a call or by mail. Without it, Pi and Claude Code run text that starts with a slash, even after blank space: a skill, a prompt template, or a command such as `/config`, which changes settings. With it the model gets the whole prompt as text, except that Pi still drops blank space at the end. To use a skill, name it in plain words. The line is added in `src/box/pi.ts`, so existing boxes get it with the service, and earlier turns of a session stay as they were.
+
 Hibernate stops the container, prepares readable files, archives `work` and `home`, measures bytes and SHA-256, records the snapshot, then removes the container and mounted directories. Restore checks that SHA before unpacking. Clone accepts idle, suspended or hibernated sources and leaves a new stopped container with the session bytes unchanged. Delete retains host metadata, request receipts and snapshots. A destroyed id is a tombstone; use a new peon id rather than overwriting it.
 
 Rollback: disable the flag in infra and both environment files, stop the two units through the desk's deploy flow, and leave box directories and snapshots intact. Turning off the manager does not stop existing containers. Suspend them first when zero processes is required.

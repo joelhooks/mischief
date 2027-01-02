@@ -15,6 +15,10 @@ const storedBoxModels = {
   "claude-opus-5-6": "claude-bridge/claude-opus-5-6",
 } as const;
 
+const PROMPT_HEADING = "Message:\n";
+
+export const promptInput = (text: string) => `${PROMPT_HEADING}${text}`;
+
 export const modelOf = (template: BoxTemplate) =>
   storedBoxModels[template.model];
 
@@ -80,7 +84,7 @@ export const promptPi = Effect.fn("Box.promptPi")(function* promptPi(
       ],
       consumeStdout: events.consume,
       executable: "docker",
-      input: text,
+      input: promptInput(text),
     })
   );
 

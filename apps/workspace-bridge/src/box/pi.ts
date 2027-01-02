@@ -57,6 +57,8 @@ export const promptPi = Effect.fn("Box.promptPi")(function* promptPi(
       args: [
         "exec",
         "-i",
+        "--env",
+        "CLAUDE_CODE_DISABLE_FILE_MENTIONS=1",
         "--workdir",
         "/work",
         container,

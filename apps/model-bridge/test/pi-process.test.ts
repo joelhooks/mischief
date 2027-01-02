@@ -27,6 +27,7 @@ const ChildReceipt = Schema.Struct({
   inheritedOwner: Schema.NullOr(Schema.String),
   input: Schema.String,
   maxTokens: Schema.String,
+  noFileMentions: Schema.NullOr(Schema.String),
   noModelFallback: Schema.NullOr(Schema.String),
   ratking: Schema.String,
   settings: Schema.Struct({
@@ -164,7 +165,7 @@ it.effect(
 );
 
 it.effect(
-  "Claude Code starts with its model switch off, and an answer from another or an unnamed model is refused",
+  "Claude Code starts with its model switch and file mentions off, and an answer from another or an unnamed model is refused",
   () =>
     Effect.gen(function* servedModel() {
       const config = yield* fakeConfig;
@@ -181,6 +182,7 @@ it.effect(
       )(text);
 
       expect(receipt.noModelFallback).toBe("1");
+      expect(receipt.noFileMentions).toBe("1");
 
       const switched = yield* Effect.flip(answered("/switched.ts"));
       expect(switched).toMatchObject({ status: 400 });

@@ -3463,9 +3463,20 @@ it.effect(
             "COREPACK_HOME=/home/peon/.cache/corepack",
             "CLAUDE_CONFIG_DIR=/home/peon/.claude",
             "CLAUDE_CODE_NO_MODEL_FALLBACK=1",
+            "CLAUDE_CODE_DISABLE_FILE_MENTIONS=1",
           ]) {
             expect(command).toContain(`--env ${value}`);
           }
+        }
+
+        const turns = commands
+          .split("\n")
+          .filter((line) => line.includes('exec pi "$@"'));
+
+        expect(turns.length).toBeGreaterThan(0);
+
+        for (const turn of turns) {
+          expect(turn).toContain("--env CLAUDE_CODE_DISABLE_FILE_MENTIONS=1 ");
         }
 
         expect(commands).toContain(

@@ -30,7 +30,7 @@ verify mischief-peon:pi111 readonly
 verify mischief-peon-full:pi111 full
 ```
 
-Rebuild any derived browser image against the new full digest and repeat `verify` in full mode. Record all digests. The script uses a loopback stand-in, temporary copies of baked settings and fresh homes. It checks Sol 6.1, then Sol 6.2 and Astra in full mode only, then both exact Opus IDs, catalogue limits, wire effort, tool exposure, the answering model Pi reports for Opus, and JSON completion. It does not run the real entrypoint or restore existing sessions. Prove those separately with the real manager and confinement checks, including read-only checkout, shell and browser tools, full-box writes, clone/restore, cleanup, memory and tmpfs headroom. A failure here means keep the previous image.
+Rebuild any derived browser image against the new full digest and repeat `verify` in full mode. Record all digests. The script uses a loopback stand-in, temporary copies of baked settings and fresh homes. It checks Sol 6.1, then Sol 6.2 and Astra in full mode only, then both exact Opus IDs, catalogue limits, wire effort, tool exposure, the answering model Pi reports for Opus, JSON completion, and that a path in the prompt does not attach the file. It reads the setting for that from the image itself. It does not start Pi through the real entrypoint or restore existing sessions. Prove those separately with the real manager and confinement checks, including read-only checkout, shell and browser tools, full-box writes, clone/restore, cleanup, memory and tmpfs headroom. A failure here means keep the previous image.
 
 ## Evidence and differences
 
@@ -62,6 +62,8 @@ Watch each proxy's startup error log for `peon_proxy_models_degraded`. One event
 ## Switch order and recovery
 
 `CLAUDE_CODE_NO_MODEL_FALLBACK=1` is part of the images: checkouts get it from `entrypoint.sh`, so only from a rebuilt checkout image. The box service also passes it to every full box container it creates; an existing container keeps the environment it was created with. Until then a declined request ends in the proxy's 403 for `claude-opus-4-8`. The check of the answering model depends on the images in the same way: it needs the extension they carry, and an existing container keeps the extension of its image.
+
+`CLAUDE_CODE_DISABLE_FILE_MENTIONS=1` is set in the same places. The box service also passes it with every prompt, so boxes created earlier get it as soon as the service is upgraded. Checkouts get it only from a rebuilt checkout image.
 
 **Do not merge either Worker change (packet B or the `spawnPeon` Worker half) until step 3 is complete. For `spawnPeon`, also upgrade the box service first.** The box decoder can merge early: it accepts the five exact IDs without changing how stored aliases resolve. Any Worker release from main, even an unrelated one, would otherwise send new `opus` jobs to 5.6 too soon. The old box service rejects exact model IDs with HTTP 400 before creating a box. The Worker records a terminal `BoxSpawnRejected` and leaves the peon suspended. After fixing the service, use a fresh peon ID.
 

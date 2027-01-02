@@ -49,6 +49,8 @@ Both IDs have a 1,000,000-token context and a 128,000-token output ceiling. List
 
 A think runs on the model its plan names. When Opus declines a request, Claude Code asks `claude-opus-4-8` instead unless `CLAUDE_CODE_NO_MODEL_FALLBACK=1` is set, so the bridge sets it on every child. All 29 Claude Code versions tried, from 2.1.325 to 2.1.358, honour it. Claude Code still retries once on the same model.
 
+Claude Code also attaches a local file by itself when a prompt holds an at sign directly followed by its path, and a prompt can hold text from outside. The bridge therefore sets `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1` on every child, so the provider gets the path but not the content.
+
 The bridge also compares the model named in Pi's `message_end` with the requested one. The exact name counts, or that name with a date, as `-20261201` or `-2026-12-01`. A different model gives a 400 that names both. Pi reports the answering model only with pi-claude-bridge `fb26fe8` or later. With an older extension every answer gets a 503 that names `MISCHIEF_OPUS_EXTENSION`, and the run is held.
 
 A declined request gives a 400 with a fixed text, so the Worker fails the step instead of holding and repeating it. The provider's explanation and category are not passed on. `test/claude-code-declines.json` holds the texts Claude Code 2.1.358 reports for a decline: `recorded` against a stand-in provider, `live` from a real one. Record them again at every Claude Code upgrade: a wording the bridge does not know becomes a 500, which is held and retried.

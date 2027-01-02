@@ -80,6 +80,7 @@ export const childEnvironment = (
   maxTokens: number
 ) => ({
   CLAUDE_BRIDGE_DEBUG: "0",
+  CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
   CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxTokens),
   CLAUDE_CODE_NO_MODEL_FALLBACK: "1",
   HOME: home,

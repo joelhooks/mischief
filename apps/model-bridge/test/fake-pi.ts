@@ -87,6 +87,7 @@ const text = JSON.stringify({
   inheritedOwner: process.env.MUSTER_OWNER_NAME ?? null,
   input,
   maxTokens: process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS,
+  noFileMentions: process.env.CLAUDE_CODE_DISABLE_FILE_MENTIONS ?? null,
   noModelFallback: process.env.CLAUDE_CODE_NO_MODEL_FALLBACK ?? null,
   ratking: process.env.RATKING_NAME,
   settings: Schema.decodeSync(Schema.fromJsonString(Schema.Json))(

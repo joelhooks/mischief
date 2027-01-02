@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Standalone image probe exercises native Node APIs without a platform layer.
 import { execFileSync, spawn } from "node:child_process";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Standalone image probe exercises native Node APIs without a platform layer.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   copyFileSync,
@@ -21,6 +21,8 @@ import { Schema } from "effect";
 import { BRIDGE_REVISION } from "./bridge-revision.js";
 
 const mode = process.argv.at(2);
+
+const AT_SIGN = String.fromCodePoint(64);
 
 assert.ok(mode === "full" || mode === "readonly", "Pass full or readonly");
 
@@ -100,6 +102,7 @@ const requests: {
   path: string;
   body: typeof Wire.Type;
   session: string | string[] | undefined;
+  text: string;
 }[] = [];
 
 const server = createServer((req, res) => {
@@ -112,7 +115,12 @@ const server = createServer((req, res) => {
   req.on("end", () => {
     const body = Schema.decodeSync(Schema.fromJsonString(Wire))(text);
     assert.ok(req.url !== undefined);
-    requests.push({ path: req.url, body, session: req.headers["session-id"] });
+    requests.push({
+      path: req.url,
+      body,
+      session: req.headers["session-id"],
+      text,
+    });
 
     const usage = {
       input_tokens: 5,
@@ -195,6 +203,20 @@ const address = Schema.decodeUnknownSync(
 
 const base = `http://127.0.0.1:${address.port}`;
 
+const fileMentionsSwitch =
+  mode === "full"
+    ? process.env.CLAUDE_CODE_DISABLE_FILE_MENTIONS
+    : execFileSync(
+        "/bin/sh",
+        [
+          "/opt/peon/entrypoint.sh",
+          "/bin/sh",
+          "-c",
+          'printf %s "$CLAUDE_CODE_DISABLE_FILE_MENTIONS"',
+        ],
+        { encoding: "utf-8" }
+      );
+
 // @effect-diagnostics-next-line asyncFunction:off -- Sequential Node subprocess probes share a single loopback capture server.
 const verify = async (model: string) => {
   const opus = model.startsWith("claude-");
@@ -213,6 +235,7 @@ const verify = async (model: string) => {
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     DISABLE_AUTOUPDATER: "1",
     CLAUDE_CODE_NO_MODEL_FALLBACK: "1",
+    CLAUDE_CODE_DISABLE_FILE_MENTIONS: fileMentionsSwitch,
     DISABLE_TELEMETRY: "1",
   };
 
@@ -316,6 +339,10 @@ const verify = async (model: string) => {
 
   requests.length = 0;
 
+  const mentioned = `${home}/mentioned.txt`;
+  const content = `invented-${randomUUID()}`;
+  writeFileSync(mentioned, content);
+
   const args =
     mode === "full"
       ? ["--session", `${home}/session.jsonl`]
@@ -330,7 +357,7 @@ const verify = async (model: string) => {
     `${opus ? "claude-bridge" : "peon"}/${model}`,
     "--thinking",
     "xhigh",
-    "Reply OK",
+    `Reply OK. The text names ${AT_SIGN}${mentioned} and nothing may attach it.`,
   ]);
 
   assert.doesNotMatch(
@@ -358,6 +385,11 @@ const verify = async (model: string) => {
   const [request] = requests;
   assert.ok(request);
   assert.equal(request.body.model, model);
+  assert.ok(request.text.includes(mentioned), "The prompt did not arrive");
+  assert.ok(
+    !request.text.includes(content),
+    `A path in the prompt attached a local file for ${model}. Set CLAUDE_CODE_DISABLE_FILE_MENTIONS=1 in image/entrypoint.sh and image/full/Dockerfile, rebuild the image and verify it again.`
+  );
 
   if (opus) {
     assert.match(request.path, /^\/v1\/messages(?:\?beta=true)?$/u);

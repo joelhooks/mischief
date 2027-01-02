@@ -177,7 +177,7 @@ const probe = [
   'const bridge = agent + "/claude-bridge.json";',
   'const bridgeText = fs.readFileSync(bridge, "utf8");',
   "fs.writeFileSync(bridge, bridgeText);",
-  'const providerEnv = Object.fromEntries(["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER", "DISABLE_TELEMETRY", "CLAUDE_CODE_MAX_RETRIES", "CLAUDE_CODE_NO_MODEL_FALLBACK"].map(key => [key, process.env[key]]));',
+  'const providerEnv = Object.fromEntries(["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER", "DISABLE_TELEMETRY", "CLAUDE_CODE_MAX_RETRIES", "CLAUDE_CODE_NO_MODEL_FALLBACK", "CLAUDE_CODE_DISABLE_FILE_MENTIONS"].map(key => [key, process.env[key]]));',
   'console.log(JSON.stringify({ agent, home: process.env.HOME, canary: process.env.ANTHROPIC_API_KEY ?? null, modelsMode: fs.statSync(models).mode & 0o777, settingsMode: fs.statSync(settings).mode & 0o777, modelsText, settingsText, bridgeText, bridgeMode: fs.statSync(bridge).mode & 0o777, providerEnv, bakedModelsMode: fs.statSync(process.argv[1] + "/models.json").mode & 0o777, bakedSettingsMode: fs.statSync(process.argv[1] + "/settings.json").mode & 0o777 }));',
 ].join("\n");
 
@@ -188,9 +188,9 @@ it.effect(
       const fs = yield* FileSystem.FileSystem;
       const recipe = yield* fs.readFileString("Dockerfile");
 
-      expect(yield* fs.readFileString("image/full/Dockerfile")).toMatch(
-        /^ENV .*\bCLAUDE_CODE_NO_MODEL_FALLBACK=1$/mu
-      );
+      const full = yield* fs.readFileString("image/full/Dockerfile");
+      expect(full).toMatch(/^ENV .*\bCLAUDE_CODE_NO_MODEL_FALLBACK=1$/mu);
+      expect(full).toMatch(/^ENV .*\bCLAUDE_CODE_DISABLE_FILE_MENTIONS=1\b/mu);
 
       const copies = recipe
         .split("\n")
@@ -277,6 +277,7 @@ it.effect(
         providerEnv: {
           ANTHROPIC_AUTH_TOKEN: "proxy",
           ANTHROPIC_BASE_URL: "http://192.0.2.1:28012",
+          CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
           CLAUDE_CODE_MAX_RETRIES: "1",
           CLAUDE_CODE_NO_MODEL_FALLBACK: "1",

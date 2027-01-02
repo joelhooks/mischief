@@ -978,6 +978,7 @@ export class Boxes extends Context.Service<
               "COREPACK_HOME=/home/peon/.cache/corepack",
               "DISABLE_AUTOUPDATER=1",
               "CLAUDE_CODE_NO_MODEL_FALLBACK=1",
+              "CLAUDE_CODE_DISABLE_FILE_MENTIONS=1",
               `GIT_AUTHOR_NAME=${gitName}`,
               `GIT_AUTHOR_EMAIL=${gitEmail}`,
               `GIT_COMMITTER_NAME=${gitName}`,
